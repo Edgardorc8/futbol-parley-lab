@@ -986,6 +986,8 @@ def registrar_jornada(fecha, partidos) -> dict:
     # Preparar registros en memoria antes de abrir transacción de escritura
     snapshots_lote = []
     picks_lote = []
+    capturas_lote = []
+    pred_at_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
     for a in partidos:
         g = a["g"]
@@ -1058,8 +1060,6 @@ def registrar_jornada(fecha, partidos) -> dict:
                 perdedor["es_recomendado"] = 0
                 perdedor["motivo_rechazo"] = "CORRELACION_MISMO_PARTIDO"
 
-        pred_at_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-        capturas_lote = []
         for ep in evaluados_partido:
             s = ep["s"]
             ln_clave = _linea_clave(ep["ln_canon"] if ep["ln_canon"] is not None else s.get("linea_alt"))
