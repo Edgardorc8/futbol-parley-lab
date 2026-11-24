@@ -107,6 +107,7 @@
     <button id="nav-clv" class="nav-btn" onclick="setVista('clv')">📈 Módulo CLV</button>
     <button id="nav-csv" class="nav-btn" onclick="setVista('csv')">⚙️ Editor CSV</button>
     <button id="nav-diag" class="nav-btn" onclick="setVista('diag')">🔬 Diagnóstico</button>
+    <button id="nav-obs" class="nav-btn" onclick="setVista('obs')">👁️ Observación Operativa</button>
   </nav>
 
   <div class="shell">
@@ -118,6 +119,7 @@
       <section id="v-clv" class="hide"></section>
       <section id="v-csv" class="hide"></section>
       <section id="v-diag" class="hide"></section>
+      <section id="v-obs" class="hide"></section>
     </main>
 
     <!-- COLUMNA LATERAL DE RIESGO, BANCA Y TICKETS -->
@@ -132,7 +134,7 @@
     // =========================================================================
     // ESTADO GLOBAL DE SOLO LECTURA (sin cálculos de Kelly, EV, CLV ni liquidación)
     // =========================================================================
-    let JORNADA = null, HIST = null, DIAG = null, CUOTAS_DATA = null;
+    let JORNADA = null, HIST = null, DIAG = null, CUOTAS_DATA = null, OBS_DATA = null;
     let VISTA = "univ", BUSY = false, UNIV_PAGE = 1;
     const UNIV_PAGE_SIZE = 25;
     let CSV_PREVIEW = null, CSV_TEXTO_ACTUAL = "";
@@ -196,7 +198,7 @@
 
     function setVista(v) {
       VISTA = v;
-      ["univ", "aut", "apos", "liq", "clv", "csv", "diag"].forEach(k => {
+      ["univ", "aut", "apos", "liq", "clv", "csv", "diag", "obs"].forEach(k => {
         $("v-" + k).classList.toggle("hide", k !== v);
         $("nav-" + k).classList.toggle("on", k === v);
       });
@@ -225,14 +227,16 @@
       try {
         const f = $("fecha-sel").value;
         const qJ = `/api/jornada?refrescar=${refrescar}` + (f ? `&fecha=${encodeURIComponent(f)}` : "");
-        const [jData, hData, dData] = await Promise.all([
+        const [jData, hData, dData, oData] = await Promise.all([
           apiJson(qJ),
           apiJson("/api/historial?verificar=false&incluir_bloqueados=true"),
           apiJson(`/api/diagnostico` + (f ? `?fecha=${encodeURIComponent(f)}` : "")),
+          apiJson("/api/observacion/resumen").catch(() => null),
         ]);
         JORNADA = jData;
         HIST = hData;
         DIAG = dData;
+        OBS_DATA = oData;
         $("fecha-sel").value = JORNADA.fecha || "";
         $("fecha-op").textContent = `Fecha Op. (VET): ${JORNADA.fecha_operativa || "SIN DATOS"}`;
         $("upd-hora").textContent = `Última actualización: ${JORNADA.actualizado || "—"} VET`;
@@ -248,7 +252,7 @@
           window._INIT_URL_DONE = true;
           const qp = new URLSearchParams(location.search);
           const vUrl = qp.get("vista");
-          if (vUrl && ["univ","aut","apos","liq","clv","csv","diag"].includes(vUrl)) setVista(vUrl);
+          if (vUrl && ["univ","aut","apos","liq","clv","csv","diag","obs"].includes(vUrl)) setVista(vUrl);
           if (qp.get("diag_open") === "1") { const det = document.querySelector("#v-diag details"); if (det) det.open = true; }
         }
       } catch (err) {
@@ -296,6 +300,7 @@
       else if (VISTA === "clv") renderCLV();
       else if (VISTA === "csv") renderCSV();
       else if (VISTA === "diag") renderDiagnostico();
+      else if (VISTA === "obs") renderObservacion();
     }
 
     // =========================================================================
@@ -908,7 +913,58 @@
     }
 
     // =========================================================================
-    // 9. MÓDULO LATERAL DE RIESGO, CARRITO DE TICKETS Y ESTADO DE INGESTA
+    // 13. PANEL DE OBSERVACIÓN OPERATIVA Y MADUREZ ESTADÍSTICA (SOLO LECTURA)
+    // =========================================================================
+    function renderObservacion() {
+      const o = OBS_DATA;
+      if (!o) {
+        $("v-obs").innerHTML = `<div class="panel"><div class="alert-box alert-warn">SIN DATOS de observación operativa del backend.</div></div>`;
+        return;
+      }
+      const cob = o.cobertura_liquidaciones || {};
+      const mad = o.madurez || {};
+      const mots = o.motivos_exclusion || {};
+      const nEval = Number(o.predicciones_evaluables || 0);
+
+      $("v-obs").innerHTML = `
+        <div class="panel">
+          <h2><span>👁️ Observación Operativa y Cobertura Estadística</span>
+            <span class="mut">Actualizado: ${esc(o.generado_at || "—")} · ${esc(o.version_informe || "")}</span></h2>
+          ${nEval === 0
+            ? `<div class="alert-box alert-warn"><b>SIN MUESTRA EVALUABLE — NO ES POSIBLE MEDIR LA CALIDAD PREDICTIVA</b><div class="mut" style="color:#fde68a;margin-top:4px">${esc(mad.advertencia || "")}</div></div>`
+            : `<div class="alert-box alert-ok"><b>Estado de Madurez: ${esc(mad.estado)} (${nEval} evaluables)</b><div class="mut" style="color:#a7f3d0;margin-top:4px">${esc(mad.advertencia || "")}</div></div>`}
+          <div class="grid2" style="margin-bottom:12px">
+            <div class="card">
+              <b>Capturas e Integridad</b>
+              <div class="table-wrap" style="margin-top:8px">
+                <table>
+                  <tbody>
+                    <tr><td class="mut">Capturas Iniciales (v1)</td><td><b>${esc(o.capturas_iniciales ?? 0)}</b></td></tr>
+                    <tr><td class="mut">Versiones Posteriores (v2+)</td><td><b>${esc(o.versiones_posteriores ?? 0)}</b></td></tr>
+                    <tr><td class="mut">Predicciones Pendientes</td><td><b>${esc(o.predicciones_pendientes ?? 0)}</b></td></tr>
+                    <tr><td class="mut">Predicciones Liquidadas</td><td><b>${esc(o.predicciones_liquidadas ?? 0)}</b></td></tr>
+                    <tr><td class="mut">Predicciones Evaluables</td><td><b>${nEval}</b></td></tr>
+                    <tr><td class="mut">Cobertura sobre Picks</td><td><b>${Number(cob.porcentaje_cobertura_sobre_picks || 0).toFixed(2)}%</b></td></tr>
+                    <tr><td class="mut">Estado de Madurez</td><td><span class="tag info">${esc(mad.estado || "SIN_DATOS")}</span></td></tr>
+                    <tr><td class="mut">Problemas de Integridad</td><td><b>${esc(o.problemas_integridad ?? 0)}</b></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card" style="border-left-color:var(--warn)">
+              <b>Motivos de Exclusión (Trazables, no mutuamente excluyentes)</b>
+              <div class="table-wrap" style="margin-top:8px">
+                <table>
+                  <thead><tr><th>Motivo</th><th>Conteo</th></tr></thead>
+                  <tbody>
+                    ${Object.entries(mots).map(([k, v]) => `<tr><td>${esc(k)}</td><td><b>${esc(v)}</b></td></tr>`).join("")}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
     // =========================================================================
     function renderRiesgoLateral() {
       const r = JORNADA?.riesgo || {};

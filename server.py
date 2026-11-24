@@ -4,6 +4,7 @@ import datetime as dt
 import hmac
 import io
 import os
+import sqlite3
 import statistics
 import sys
 import threading
@@ -23,6 +24,7 @@ import fuentes as F
 import gestion_riesgo as GR
 import historial as H
 import main as P
+import observacion_operativa as OO
 
 app = FastAPI(title="Fútbol Parley Lab V3")
 CACHE: dict[str, dict] = {}
@@ -600,6 +602,53 @@ def api_diagnostico(fecha: str = None):
         p["exposicion_proyectada"] = round(exp_res + stk_apr, 2)
         p["cap_diario_restante"] = exp_disp
     return diag
+
+
+@app.get("/api/observacion/resumen")
+def api_observacion_resumen():
+    """Informe operativo de solo lectura (sin modificar datos, sin liquidar ni capturar)."""
+    try:
+        return OO.generar_informe_observacion(persistir=False)
+    except (sqlite3.Error, FileNotFoundError) as e:
+        raise HTTPException(500, f"Error al consultar observación operativa: {F._sanitizar_texto(e)}")
+
+
+@app.get("/api/observacion/capturas")
+def api_observacion_capturas(game_id: str = None, fecha: str = None):
+    """Resumen y listado de solo lectura de capturas inmutables."""
+    try:
+        return {
+            "resumen": OO.obtener_resumen_capturas(),
+            "capturas": H.listar_capturas_prediccion(game_id=game_id, fecha=fecha),
+        }
+    except (sqlite3.Error, FileNotFoundError) as e:
+        raise HTTPException(500, f"Error al consultar capturas inmutables: {F._sanitizar_texto(e)}")
+
+
+@app.get("/api/observacion/exclusiones")
+def api_observacion_exclusiones():
+    """Conteo de motivos de exclusión y cobertura estadística de solo lectura."""
+    try:
+        cob = OO.obtener_cobertura_evaluable()
+        return {
+            "motivos_exclusion": OO.obtener_motivos_exclusion(),
+            "cobertura": {k: v for k, v in cob.items() if k != "observaciones_evaluables"},
+        }
+    except (sqlite3.Error, FileNotFoundError) as e:
+        raise HTTPException(500, f"Error al consultar exclusiones: {F._sanitizar_texto(e)}")
+
+
+@app.get("/api/observacion/madurez")
+def api_observacion_madurez():
+    """Indicadores de volumen muestral y temporalidad de solo lectura."""
+    try:
+        cob = OO.obtener_cobertura_evaluable()
+        return {
+            "madurez": OO.calcular_madurez_estadistica(cob["predicciones_evaluables"]),
+            "temporalidad": OO.obtener_resumen_temporalidad(),
+        }
+    except (sqlite3.Error, FileNotFoundError) as e:
+        raise HTTPException(500, f"Error al consultar madurez estadística: {F._sanitizar_texto(e)}")
 
 
 @app.get("/api/excel")
