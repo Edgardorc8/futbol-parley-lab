@@ -42,22 +42,44 @@ def construir_perfil_partido(a: dict) -> dict:
         return "MEDIA"
 
     ritmo = "ABIERTO / GOLES" if tot >= 2.75 else ("CERRADO / TÁCTICO" if tot <= 2.25 else "EQUILIBRADO")
+    ritmo_clasif = "Ritmo alto" if tot >= 2.75 else ("Ritmo bajo" if tot <= 2.20 else "Ritmo medio")
+    esc_base = "Partido abierto" if tot >= 2.75 else ("Partido cerrado" if tot <= 2.20 else "Encuentro equilibrado")
+    if cal_h - cal_a >= 0.45:
+        escenario_tactico = f"{esc_base} con ventaja ofensiva local"
+    elif cal_a - cal_h >= 0.45:
+        escenario_tactico = f"{esc_base} con ventaja ofensiva visitante"
+    else:
+        escenario_tactico = esc_base
+
     fat_txt = []
     if proy.get("fat_h"):
         fat_txt.append(f"Local con fatiga ({a.get('dias_h')}d)")
     if proy.get("fat_a"):
         fat_txt.append(f"Visita con fatiga ({a.get('dias_a')}d)")
 
+    atk_h = _nivel_atk(sh.get("gf_pg"), lg_h)
+    atk_a = _nivel_atk(sa.get("gf_pg"), lg_a)
+    def_h = _nivel_def(sh.get("gc_pg"), lg_a)
+    def_a = _nivel_def(sa.get("gc_pg"), lg_h)
+    lectura_tactica = (
+        f"{escenario_tactico} ({ritmo_clasif}, {tot:.2f} xG totales). "
+        f"Ofensiva local {atk_h.lower()} vs defensa visitante {def_a.lower()}; "
+        f"ofensiva visitante {atk_a.lower()} vs defensa local {def_h.lower()}."
+    )
+
     return {
-        "potencial_ofensivo_local": _nivel_atk(sh.get("gf_pg"), lg_h),
-        "potencial_ofensivo_visitante": _nivel_atk(sa.get("gf_pg"), lg_a),
-        "solidez_defensiva_local": _nivel_def(sh.get("gc_pg"), lg_a),
-        "solidez_defensiva_visitante": _nivel_def(sa.get("gc_pg"), lg_h),
+        "potencial_ofensivo_local": atk_h,
+        "potencial_ofensivo_visitante": atk_a,
+        "solidez_defensiva_local": def_h,
+        "solidez_defensiva_visitante": def_a,
         "gf_pg_local": sh.get("gf_pg"),
         "gc_pg_local": sh.get("gc_pg"),
         "gf_pg_visitante": sa.get("gf_pg"),
         "gc_pg_visitante": sa.get("gc_pg"),
         "ritmo_esperado": ritmo,
+        "ritmo_clasificacion": ritmo_clasif,
+        "escenario_tactico": escenario_tactico,
+        "lectura_tactica": lectura_tactica,
         "contexto_competicion": g.get("liga_nombre") or g.get("liga") or "Competición Europea",
         "contexto_fatiga": ", ".join(fat_txt) if fat_txt else "Sin alerta de fatiga <=72h",
         "goles_esperados_local": round(cal_h, 2),
@@ -71,7 +93,7 @@ def _resumir_equipo_l5(nombre: str, l5: list[dict], stats_temp: dict, condicion_
     recs = list((l5 or [])[-5:])
     partidos = []
     v = e = d = gf = gc = 0
-    o15 = o25 = o35 = u25 = u35 = btts = clean = 0
+    o15 = o25 = o35 = u15 = u25 = u35 = btts = clean = 0
     cond_recs = []
 
     for r in recs:
@@ -96,6 +118,8 @@ def _resumir_equipo_l5(nombre: str, l5: list[dict], stats_temp: dict, condicion_
             o25 += 1
         if tot_g > 3.5:
             o35 += 1
+        if tot_g < 1.5:
+            u15 += 1
         if tot_g < 2.5:
             u25 += 1
         if tot_g < 3.5:
@@ -155,6 +179,7 @@ def _resumir_equipo_l5(nombre: str, l5: list[dict], stats_temp: dict, condicion_
         "over_15": o15,
         "over_25": o25,
         "over_35": o35,
+        "under_15": u15,
         "under_25": u25,
         "under_35": u35,
         "btts_si": btts,
@@ -463,6 +488,7 @@ def seleccionar_pick_duro_partido(a: dict, mercados_eval: list[dict], analisis_p
                 break
         return {
             "disponible": False,
+            "estado_ejecutabilidad": "NO EJECUTABLE",
             "motivo": "No existe una selección individual autorizada con cuota directa vigente, coherencia válida y EV positivo.",
             "referencia_informativa": ref_info,
         }
@@ -478,16 +504,66 @@ def seleccionar_pick_duro_partido(a: dict, mercados_eval: list[dict], analisis_p
     top = dict(candidatos_ord[0])
     nivel = _nivel_confianza(top)
     score = _score_pick_duro(top, analisis_previo)
+    cuota_f = float(top["cuota_ejecutable"])
+    coh_est = (top.get("coherencia") or {}).get("estado")
+    if coh_est == "COHERENCIA PARCIAL":
+        riesgo_princ = "Margen táctico ajustado respecto a la proyección del partido."
+    elif cuota_f >= 2.60:
+        riesgo_princ = f"Varianza de cuota media-alta (@{cuota_f:.2f})."
+    elif float(top["probabilidad"]) < 0.55:
+        riesgo_princ = "Probabilidad moderada dependiente del precio de mercado."
+    else:
+        riesgo_princ = "Varianza natural del evento deportivo (sin alertas estructurales)."
+
     top["disponible"] = True
+    top["estado_ejecutabilidad"] = "EJECUTABLE"
+    top["riesgo_principal"] = riesgo_princ
     top["score_pick_duro"] = score
     top["confianza_nivel"] = nivel
     top["fuente_cuota"] = top.get("fuente_cuota") or top.get("bookmaker")
     top["explicacion"] = (
         f"Mejor equilibrio integral entre probabilidad ({float(top['probabilidad'])*100:.1f}%), "
-        f"valor esperado (EV +{float(top['ev_real'])*100:.1f}%), cuota ejecutable @{float(top['cuota_ejecutable']):.2f} "
-        f"y coherencia {top['coherencia']['estado'].lower()} ({analisis_previo.get('tendencia_goles', '').lower()})."
+        f"valor esperado (EV +{float(top['ev_real'])*100:.1f}%), cuota ejecutable @{cuota_f:.2f} "
+        f"y coherencia {coh_est.lower()} ({analisis_previo.get('tendencia_goles', '').lower()})."
     )
     return top
+
+
+def determinar_estado_tarjeta(mercados_eval: list[dict], pick_duro: dict) -> dict:
+    """Fuente de verdad única para el estado comprensible y sin contradicciones de la tarjeta."""
+    if pick_duro.get("disponible"):
+        return {
+            "estado": "RECOMENDADA",
+            "ejecutable": True,
+            "detalle": f"Selección ejecutable verificada ({pick_duro.get('mercado')}).",
+        }
+    if not mercados_eval:
+        return {
+            "estado": "SIN APUESTA",
+            "ejecutable": False,
+            "detalle": "Sin mercados disponibles para este partido.",
+        }
+    tiene_cuota_directa = any(
+        m.get("cuota_ejecutable") is not None and str(m.get("tipo_cuota") or "").upper() not in ("SINTETICA", "ESTIMADA", "OBSOLETA")
+        for m in mercados_eval
+    )
+    if not tiene_cuota_directa:
+        return {
+            "estado": "NO EJECUTABLE",
+            "ejecutable": False,
+            "detalle": "No hay cuota directa vigente utilizable en casas de apuestas.",
+        }
+    if pick_duro.get("referencia_informativa"):
+        return {
+            "estado": "EVALUADA",
+            "ejecutable": False,
+            "detalle": "Mercados evaluados sin valor esperado positivo (solo referencia informativa).",
+        }
+    return {
+        "estado": "DESCARTADA",
+        "ejecutable": False,
+        "detalle": "Las selecciones evaluadas no superaron los filtros de EV, probabilidad o coherencia.",
+    }
 
 
 def _prioridad_mercado_partido(s_view: dict) -> tuple:
@@ -676,6 +752,7 @@ def construir_centro_pronosticos(analisis: list[dict], riesgo: dict) -> dict:
             picks_duros_partidos.append(pick_duro)
 
         mejor = mercados_eval[0] if mercados_eval else None
+        estado_tarjeta = determinar_estado_tarjeta(mercados_eval, pick_duro)
         tarjetas_partidos.append({
             "game_id": g.get("id"),
             "partido": g.get("partido"),
@@ -687,6 +764,7 @@ def construir_centro_pronosticos(analisis: list[dict], riesgo: dict) -> dict:
             "perfil": perfil,
             "analisis_previo": analisis_previo,
             "pick_duro": pick_duro,
+            "estado_tarjeta": estado_tarjeta,
             "mejor_mercado": mejor,
             "mercados": mercados_eval,
         })
