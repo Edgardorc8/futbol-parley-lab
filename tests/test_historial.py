@@ -167,7 +167,8 @@ def test_05_restauracion_del_respaldo():
         # Respaldo completo tras Día 2 y restauración explícita en archivo nuevo verificando filas y campos
         bkp_post = env.dir / "backups" / "post_dia2.db"
         meta = realizar_backup_sqlite(H.DB, bkp_post, verificar_restauracion=True)
-        assert meta["conteos"] == {"odds_snapshots": 2, "picks": 2, "tickets": 0}
+        assert meta["conteos"]["odds_snapshots"] == 2 and meta["conteos"]["picks"] == 2 and meta["conteos"]["tickets"] == 0
+        assert "reservas_exposicion" in meta["conteos"]
 
         restaurada = env.dir / "restaurada_manual.db"
         src = sqlite3.connect(f"file:{bkp_post}?mode=ro", uri=True)

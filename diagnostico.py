@@ -1,94 +1,109 @@
-"""Auditoría matemática interna de Fútbol Parley Lab (V3 — Bloque 3).
-Consume directamente los campos estructurados del motor (`autorizado`, `motivo_rechazo`, `mejor_cuota_ejecutable`, `ev_real`)
-sin depender de parsear textos de estado.
+"""Auditoría matemática y operativa de Fútbol Parley Lab (V3 — Bloque 4).
+Muestra por separado lo que produjo el motor y lo que aprobó finalmente gestion_riesgo.py,
+identificando ev_ajustado exclusivamente como heurística de ordenamiento (no entrada de Kelly).
 Uso: python diagnostico.py [YYYY-MM-DD]
 """
 import datetime as dt
+import inspect
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import fuentes as F
+import gestion_riesgo as GR
+import historial as H
 import main as P
 
 
-def generar_diagnostico(fecha):
-    res = P.analizar(fecha, log=lambda *_: None)
+def generar_diagnostico(fecha, bankroll: float = 100.0):
+    params = inspect.signature(P.analizar).parameters
+    if "bankroll" in params:
+        res = P.analizar(fecha, log=lambda *_: None, bankroll=bankroll)
+    else:
+        res = P.analizar(fecha, log=lambda *_: None)
+    try:
+        exp_inicial = H.exposicion_diaria(str(fecha))
+    except Exception:
+        exp_inicial = 0.0
+    exp_acum = exp_inicial
+    partidos_comp: set[str] = set()
+
     filas = []
     for a in res["partidos"]:
         g = a["g"]
         n_m = min((a.get("sh") or {}).get("pj", 4) or 4, (a.get("sa") or {}).get("pj", 4) or 4)
-        for s in a["sel"]:
+        sels_ord = sorted(a["sel"], key=lambda x: (-(x.get("ev_real") or -999.0), -(x.get("probabilidad_final") or 0.0)))
+        for s in sels_ord:
             p_orig = s.get("prob_modelo_conservadora")
             if p_orig is None:
                 p_orig = round(min(s.get("p1", s["prob"]), s.get("p2", s["prob"])), 4)
             mejor_ejec = s.get("mejor_cuota_ejecutable")
             cuota_ref = s.get("cuota_referencia")
-            autorizado = bool(s.get("autorizado", False))
-            motivo = s.get("motivo_rechazo")
-            tp_cuota = s.get("tipo_cuota") or ("ESTIMADA" if s.get("cuota_est") else "DIRECTA")
-            c_directa = bool(s.get("cuota_directa", False))
-            c_sintetica = bool(s.get("cuota_sintetica", False))
-            c_fresca = bool(s.get("cuota_fresca", False))
-
-            cuota_mostrar = float(mejor_ejec) if mejor_ejec is not None else (float(cuota_ref) if cuota_ref else 0.0)
             p_imp = round(1.0 / float(mejor_ejec), 4) if (mejor_ejec and float(mejor_ejec) > 1.0) else 0.0
             p_nv = s.get("prob_mercado_novig") if "prob_mercado_novig" in s else s.get("prob_novig")
-            w = s.get("w_mod")
             p_fin = round(float(s.get("probabilidad_final", s["prob"])), 4)
-            ev = s.get("ev_real")
-            ev_adj = s.get("ev_ajustado")
+            ev_r = s.get("ev_real")
+            heur_ord = s.get("ev_ajustado")  # Heurística de ordenamiento únicamente (NO es esperanza matemática ni entrada de Kelly)
 
-            if autorizado and mejor_ejec is not None and ev is not None and ev > 0 and float(mejor_ejec) > 1.0:
-                kelly_full = round(ev / (float(mejor_ejec) - 1.0), 4)
-                stake_raw = round(min(0.05, kelly_full * 0.25) * 100, 2)
-            else:
-                kelly_full, stake_raw = 0.0, 0.0
+            # Evaluar mediante gestion_riesgo (sin duplicar lógica)
+            s_eval = dict(s, partido=g["partido"], game_id=g["id"])
+            op = GR.evaluar_elegibilidad_operativa(
+                s_eval,
+                contexto={"bankroll": bankroll, "partidos_comprometidos": partidos_comp, "fecha_operativa": str(fecha)},
+                exposicion_actual=exp_acum,
+            )
+            if op["autorizado_operativamente"]:
+                exp_acum = round(exp_acum + op["stake_aprobado"], 2)
+                partidos_comp.add(g["partido"])
 
+            cuota_mostrar = float(mejor_ejec) if mejor_ejec is not None else (float(cuota_ref) if cuota_ref else 0.0)
             filas.append(dict(
                 partido=g["partido"],
                 liga=g["liga"],
                 mercado=s["tipo"],
                 seleccion=s["seleccion"],
-                cuota=cuota_mostrar,
+                # Salida del motor
+                autorizado_motor=bool(s.get("autorizado", False)),
+                motivo_motor=s.get("motivo_rechazo"),
+                prob_modelo_orig=p_orig,
+                prob_mercado_devig=p_nv,
+                prob_final=p_fin,
                 cuota_referencia=cuota_ref,
                 mejor_cuota_ejecutable=mejor_ejec,
+                cuota=cuota_mostrar,
                 cuota_est=bool(mejor_ejec is None),
-                tipo_cuota=tp_cuota,
-                cuota_directa=c_directa,
-                cuota_sintetica=c_sintetica,
-                cuota_fresca=c_fresca,
+                prob_implicita=p_imp,
+                ev_real=ev_r,
+                heuristica_ordenamiento=heur_ord,
+                tipo_cuota=s.get("tipo_cuota") or "ESTIMADA",
                 bookmaker_referencia=s.get("bookmaker_referencia"),
                 bookmaker_ejecutable=s.get("bookmaker_ejecutable"),
-                prob_modelo_esc1=s.get("prob_modelo_esc1", s.get("p1")),
-                prob_modelo_esc2=s.get("prob_modelo_esc2", s.get("p2")),
-                prob_modelo_orig=p_orig,
-                prob_implicita=p_imp,
-                prob_mercado_devig=p_nv,
                 n_muestra=n_m,
-                w_modelo=w,
-                prob_final=p_fin,
-                ev_real=ev,
-                ev_ajustado=ev_adj,
-                autorizado=autorizado,
-                motivo_rechazo=motivo,
-                kelly_full_pct=round(kelly_full * 100, 2),
-                stake_025_pct=stake_raw,
-                estado=motivo or "AUTORIZADO",
+                w_modelo=s.get("w_mod"),
+                # Salida del gestor de riesgo
+                autorizado_operativamente=op["autorizado_operativamente"],
+                motivos_bloqueo=op["motivos_bloqueo"],
+                kelly_completo=op["kelly_completo"],
+                kelly_fraccionado=op["kelly_fraccionado"],
+                kelly_full_pct=round(op["kelly_completo"] * 100.0, 2),
+                stake_teorico=op["stake_teorico"],
+                stake_aprobado=op["stake_aprobado"],
+                porcentaje_banca=op["porcentaje_banca"],
+                stake_025_pct=op["porcentaje_banca"],
+                exposicion_acumulada=round(exp_acum, 2),
+                exposicion_disponible=op["exposicion_diaria_disponible"],
+                metodo_kelly=op["metodo_kelly"],
+                estado=", ".join(op["motivos_bloqueo"]) if op["motivos_bloqueo"] else "AUTORIZADO_OPERATIVO",
             ))
 
-    # Tope global diario del 5.00% de la banca sobre los stakes activos (se mantiene sin duplicar reglas en otro módulo)
-    tot_stk = sum(r["stake_025_pct"] for r in filas)
-    if tot_stk > 5.0:
-        escala = 5.0 / tot_stk
-        for r in filas:
-            if r["stake_025_pct"] > 0:
-                r["stake_025_pct"] = round(r["stake_025_pct"] * escala, 2)
     return dict(
         fecha=str(fecha),
+        bankroll=bankroll,
         total_picks=len(filas),
-        total_autorizados=sum(1 for r in filas if r["autorizado"]),
-        suma_stake_pct=round(sum(r["stake_025_pct"] for r in filas), 2),
+        total_autorizados_motor=sum(1 for r in filas if r["autorizado_motor"]),
+        total_autorizados=sum(1 for r in filas if r["autorizado_operativamente"]),
+        exposicion_acumulada=round(exp_acum, 2),
+        suma_stake_pct=round(sum(r["porcentaje_banca"] for r in filas), 2),
         picks=filas,
     )
 
@@ -96,16 +111,16 @@ def generar_diagnostico(fecha):
 if __name__ == "__main__":
     f = dt.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else dt.datetime.now(F.VET).date()
     d = generar_diagnostico(f)
-    print(f"=== DIAGNÓSTICO MATEMÁTICO FÚTBOL PARLEY LAB V3 | {d['fecha']} | {d['total_picks']} evaluados | {d['total_autorizados']} autorizados ===")
-    hdr = f"{'Partido':<12} | {'Selección':<26} | {'TipoC':<9} | {'C.Ej':>5} | {'P.Orig':>6} | {'P.Devig':>7} | {'P.Fin':>6} | {'EV%':>7} | {'Stk%':>5} | {'Motivo / Estado'}"
+    print(f"=== DIAGNÓSTICO V3 BLOQUE 4 | {d['fecha']} | {d['total_picks']} evaluados | Motor:{d['total_autorizados_motor']} | Riesgo:{d['total_autorizados']} | Exp:${d['exposicion_acumulada']:.2f} ({d['suma_stake_pct']:.2f}%) ===")
+    hdr = f"{'Partido':<11} | {'Selección':<24} | {'P.Fin':>5} | {'Ref':>5} | {'Ejec':>5} | {'EV%':>6} | {'K.Full':>6} | {'K.25%':>5} | {'StkT$':>5} | {'StkA$':>5} | {'%Bk':>4} | {'Bloqueo / Estado'}"
     print(hdr)
     print("-" * len(hdr))
     for r in d["picks"]:
-        pnv = f"{r['prob_mercado_devig']*100:6.1f}%" if r["prob_mercado_devig"] is not None else "    —  "
-        cej = f"{r['mejor_cuota_ejecutable']:5.2f}" if r["mejor_cuota_ejecutable"] is not None else "  —  "
-        evs = f"{r['ev_real']*100:+6.1f}%" if r["ev_real"] is not None else "   —   "
+        cref = f"{r['cuota_referencia']:5.2f}" if r["cuota_referencia"] else "  —  "
+        cej = f"{r['mejor_cuota_ejecutable']:5.2f}" if r["mejor_cuota_ejecutable"] else "  —  "
+        evs = f"{r['ev_real']*100:+5.1f}%" if r["ev_real"] is not None else "  —   "
         print(
-            f"{r['partido']:<12} | {r['seleccion'][:26]:<26} | {r['tipo_cuota'][:9]:<9} | {cej} | "
-            f"{r['prob_modelo_orig']*100:5.1f}% | {pnv} | {r['prob_final']*100:5.1f}% | "
-            f"{evs} | {r['stake_025_pct']:4.2f}% | {r['estado']}"
+            f"{r['partido']:<11} | {r['seleccion'][:24]:<24} | {r['prob_final']*100:4.1f}% | {cref} | {cej} | "
+            f"{evs} | {r['kelly_full_pct']:5.1f}% | {r['kelly_fraccionado']*100:4.2f}% | "
+            f"{r['stake_teorico']:5.2f} | {r['stake_aprobado']:5.2f} | {r['porcentaje_banca']:4.2f} | {r['estado']}"
         )

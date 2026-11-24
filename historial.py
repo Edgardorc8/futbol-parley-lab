@@ -12,6 +12,7 @@ if _ROOT_STR not in sys.path:
     sys.path.insert(0, _ROOT_STR)
 
 import fuentes as F
+import gestion_riesgo as GR
 import motor as M
 from scripts.backup_db import (
     es_backup_protegido,
@@ -25,7 +26,7 @@ BACKUPS = Path(__file__).parent / "backups"
 MODEL_VERSION = "fut_v2_ev_nb2"
 
 MERCADOS_AUTORIZADOS = frozenset({"Doble Oportunidad", "Ambos Marcan"})
-RESULTADOS_VALIDOS = frozenset({"PENDIENTE", "GANADA", "PERDIDA"})
+RESULTADOS_VALIDOS = GR.ESTADOS_LIQUIDACION
 
 _RE_OVER_LINE = re.compile(r"^Total\s+OVER\s+(\d+(?:\.\d+)?)$", re.IGNORECASE)
 _RE_UNDER_LINE = re.compile(r"^Total\s+UNDER\s+(\d+(?:\.\d+)?)$", re.IGNORECASE)
@@ -297,6 +298,32 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             ("bookmaker_cuota", "TEXT"),
             ("cuota_captured_at", "TEXT"),
             ("odds_event_id", "TEXT"),
+            ("stake_asignado", "REAL"),
+            ("importe_devuelto", "REAL"),
+            ("beneficio_neto", "REAL"),
+            ("fraccion_ganada", "REAL"),
+            ("fraccion_perdida", "REAL"),
+            ("fraccion_devuelta", "REAL"),
+            ("fuente_resultado", "TEXT"),
+            ("liquidado_at", "TEXT"),
+            ("regla_liquidacion_version", "TEXT"),
+            ("autorizado_operativo", "INTEGER DEFAULT 0"),
+            ("motivos_bloqueo_op", "TEXT"),
+            ("kelly_teorico", "REAL"),
+            ("stake_teorico", "REAL"),
+            ("stake_aprobado", "REAL"),
+            ("cuota_tomada", "REAL"),
+            ("cuota_apertura_at", "TEXT"),
+            ("cuota_tomada_at", "TEXT"),
+            ("cuota_cierre_at", "TEXT"),
+            ("prob_entrada_novig", "REAL"),
+            ("prob_cierre_novig", "REAL"),
+            ("clv_cuota_pct", "REAL"),
+            ("clv_prob", "REAL"),
+            ("movimiento_linea", "REAL"),
+            ("clv_metodo", "TEXT"),
+            ("clv_estado", "TEXT"),
+            ("clv_fuentes_json", "TEXT"),
         )
         for col, tipo in nuevas_cols:
             if col not in cols:
@@ -319,10 +346,58 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             beneficio REAL DEFAULT 0.0,
             notas TEXT DEFAULT ''
         )""")
+        cols_snap = {r[1] for r in c.execute("PRAGMA table_info(odds_snapshots)").fetchall()}
+        for sc, stp in (
+            ("mercado", "TEXT"),
+            ("seleccion", "TEXT"),
+            ("linea", "REAL"),
+            ("bookmaker", "TEXT"),
+            ("fuente", "TEXT"),
+            ("cuota", "REAL"),
+            ("captured_at_utc", "TEXT"),
+            ("estado_mercado", "TEXT"),
+            ("capture_id", "TEXT"),
+            ("es_valida_clv", "INTEGER DEFAULT 1"),
+            ("lados_json", "TEXT"),
+            ("inicio_iso", "TEXT"),
+        ):
+            if sc not in cols_snap:
+                c.execute(f"ALTER TABLE odds_snapshots ADD COLUMN {sc} {stp}")
+
+        cols_tk = {r[1] for r in c.execute("PRAGMA table_info(tickets)").fetchall()}
+        for tc, ttp in (
+            ("importe_devuelto", "REAL DEFAULT 0.0"),
+            ("liquidado_at", "TEXT"),
+            ("regla_liquidacion_version", "TEXT"),
+            ("idempotency_key", "TEXT"),
+            ("piernas_estado_json", "TEXT"),
+            ("es_activo", "INTEGER DEFAULT 1"),
+        ):
+            if tc not in cols_tk:
+                c.execute(f"ALTER TABLE tickets ADD COLUMN {tc} {ttp}")
+
+        c.execute("""CREATE TABLE IF NOT EXISTS reservas_exposicion (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            idempotency_key TEXT UNIQUE,
+            fecha TEXT NOT NULL,
+            partido_key TEXT NOT NULL,
+            game_id TEXT,
+            tipo_apuesta TEXT NOT NULL,
+            ref_id INTEGER,
+            stake_reservado REAL NOT NULL,
+            estado_reserva TEXT DEFAULT 'ACTIVA',
+            created_at TEXT,
+            released_at TEXT
+        )""")
+
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_fecha ON picks(fecha)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_cat ON picks(categoria, es_recomendado)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_mkt_canon ON picks(mercado_canonico)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_odds_game ON odds_snapshots(game_id)")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_capture_id ON odds_snapshots(capture_id) WHERE capture_id IS NOT NULL")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_snap_dedup ON odds_snapshots(game_id, mercado, seleccion, COALESCE(linea, -999.0), bookmaker, captured_at_utc) WHERE mercado IS NOT NULL")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_idemp ON tickets(idempotency_key) WHERE idempotency_key IS NOT NULL")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_res_exp_fecha ON reservas_exposicion(fecha, estado_reserva)")
 
         # Evaluar filas de picks de manera determinista e idempotente (sin tocar resultado, cuota ni marcador)
         rows = c.execute(
@@ -479,16 +554,130 @@ def _backup_diario(fecha, max_diarios: int = 14) -> dict | None:
     return meta
 
 
+def _normalizar_utc_iso(ts: str | dt.datetime | None) -> str | None:
+    """Normaliza cualquier timestamp ISO-8601 a UTC explícito (+00:00)."""
+    if ts is None:
+        return None
+    if isinstance(ts, dt.datetime):
+        d = ts if ts.tzinfo is not None else ts.replace(tzinfo=GR.ZONA_HORARIA_PROYECTO)
+        return d.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+    try:
+        d = dt.datetime.fromisoformat(str(ts).strip().replace("Z", "+00:00"))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=dt.timezone.utc)
+        return d.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+    except Exception:
+        return None
+
+
+def _exposicion_diaria_en_conn(c: sqlite3.Connection, f_str: str) -> float:
+    """Suma exposición comprometida activa de reservas y tickets activos sin reserva duplicada."""
+    r_res = float(
+        c.execute(
+            "SELECT COALESCE(SUM(stake_reservado), 0) FROM reservas_exposicion WHERE fecha=? AND estado_reserva='ACTIVA'",
+            (f_str,),
+        ).fetchone()[0]
+        or 0.0
+    )
+    r_tk_legacy = float(
+        c.execute(
+            """SELECT COALESCE(SUM(t.stake), 0) FROM tickets t
+               WHERE t.fecha=? AND COALESCE(t.es_activo, 1)=1 AND t.resultado='PENDIENTE'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM reservas_exposicion re
+                   WHERE re.tipo_apuesta='TICKET' AND re.ref_id=t.id AND re.estado_reserva='ACTIVA'
+                 )""",
+            (f_str,),
+        ).fetchone()[0]
+        or 0.0
+    )
+    return round(r_res + r_tk_legacy, 2)
+
+
 def exposicion_diaria(fecha: str) -> float:
     f_str = str(dt.date.fromisoformat(str(fecha)))
     with _conn() as c:
-        v = c.execute("SELECT COALESCE(SUM(stake), 0) FROM tickets WHERE fecha=?", (f_str,)).fetchone()[0]
-    return round(float(v or 0.0), 2)
+        return _exposicion_diaria_en_conn(c, f_str)
+
+
+def reservar_exposicion_atomica(
+    *,
+    idempotency_key: str,
+    fecha: str,
+    partido_key: str,
+    stake: float,
+    bankroll: float,
+    tipo_apuesta: str = "SIMPLE",
+    game_id: str | None = None,
+    ref_id: int | None = None,
+    permitir_reduccion: bool = False,
+) -> dict:
+    """Reserva exposición de forma atómica e idempotente en SQLite respetando el cap diario del 5%."""
+    f_str = str(dt.date.fromisoformat(str(fecha)))
+    stk = GR.truncar_a_centavos(float(stake))
+    if stk <= 0:
+        return {"ok": False, "motivo": "STAKE_NO_POSITIVO", "stake_reservado": 0.0}
+
+    ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        prev = c.execute(
+            "SELECT id, stake_reservado, estado_reserva FROM reservas_exposicion WHERE idempotency_key=?",
+            (idempotency_key,),
+        ).fetchone()
+        if prev is not None:
+            return {
+                "ok": True,
+                "idempotente": True,
+                "reserva_id": int(prev["id"]),
+                "stake_reservado": float(prev["stake_reservado"]),
+                "estado_reserva": prev["estado_reserva"],
+            }
+
+        # Prevenir exposición duplicada sobre el mismo partido en apuestas simples activas
+        if tipo_apuesta == "SIMPLE" and partido_key:
+            dup = c.execute(
+                "SELECT id FROM reservas_exposicion WHERE fecha=? AND partido_key=? AND tipo_apuesta='SIMPLE' AND estado_reserva='ACTIVA'",
+                (f_str, partido_key),
+            ).fetchone()
+            if dup is not None:
+                return {"ok": False, "motivo": "EXPOSICION_DUPLICADA_PARTIDO", "stake_reservado": 0.0}
+
+        exp_act = _exposicion_diaria_en_conn(c, f_str)
+        info_cap = GR.calcular_exposicion_disponible(bankroll, exp_act)
+        disp = info_cap["exposicion_disponible"]
+
+        if bankroll > 0:
+            if disp <= 0.0:
+                return {"ok": False, "motivo": "LIMITE_DIARIO_5PCT_AGOTADO", "stake_reservado": 0.0, "disponible": 0.0}
+            if stk > disp:
+                if permitir_reduccion:
+                    stk = GR.truncar_a_centavos(disp)
+                else:
+                    return {"ok": False, "motivo": "CAP_DIARIO_5PCT_EXCEDIDO", "stake_reservado": 0.0, "disponible": disp}
+
+        if stk <= 0.0:
+            return {"ok": False, "motivo": "DISPONIBLE_INSUFICIENTE", "stake_reservado": 0.0}
+
+        cur = c.execute(
+            """INSERT INTO reservas_exposicion
+               (idempotency_key, fecha, partido_key, game_id, tipo_apuesta, ref_id, stake_reservado, estado_reserva, created_at)
+               VALUES (?,?,?,?,?,?,?,'ACTIVA',?)""",
+            (idempotency_key, f_str, partido_key, game_id, tipo_apuesta, ref_id, stk, ahora_utc),
+        )
+        return {
+            "ok": True,
+            "idempotente": False,
+            "reserva_id": int(cur.lastrowid),
+            "stake_reservado": stk,
+            "exposicion_anterior": exp_act,
+            "exposicion_posterior": round(exp_act + stk, 2),
+        }
 
 
 def guardar_ticket(data: dict) -> int:
     f_str = str(dt.date.fromisoformat(str(data["fecha"])))
-    stake = float(data.get("stake") if data.get("stake") is not None else 10.0)
+    stake = GR.truncar_a_centavos(float(data.get("stake") if data.get("stake") is not None else 10.0))
     if stake <= 0:
         raise ValueError("El stake debe ser mayor a 0.")
     bankroll = float(data.get("bankroll") or 0.0)
@@ -499,27 +688,56 @@ def guardar_ticket(data: dict) -> int:
     res = str(data.get("resultado") or "PENDIENTE").strip().upper()
     if res not in RESULTADOS_VALIDOS:
         raise ValueError(f"Resultado de ticket inválido: {res}")
-    ben = round(stake * (cuota - 1.0), 2) if res == "GANADA" else (round(-stake, 2) if res == "PERDIDA" else 0.0)
-    patas_str = json.dumps(data.get("patas") or [], ensure_ascii=False)
+
+    patas = data.get("patas") or []
+    patas_str = json.dumps(patas, ensure_ascii=False)
     notas = str(data.get("notas") or "").strip()
+    idemp_key = data.get("idempotency_key")
+
+    liq_init = GR._resultado_simple_liquidador(res, cuota, stake) if res in GR.ESTADOS_TERMINALES else None
+    ben = round(liq_init["beneficio_neto"], 2) if liq_init else 0.0
+    imp_dev = round(liq_init["importe_devuelto"], 2) if liq_init else 0.0
+    es_activo = 0 if res in GR.ESTADOS_TERMINALES else 1
+    ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
-        if bankroll > 0:
-            exp_actual = round(
-                float(c.execute("SELECT COALESCE(SUM(stake), 0) FROM tickets WHERE fecha=?", (f_str,)).fetchone()[0] or 0.0),
-                2,
-            )
-            limite = round(bankroll * 0.05, 2)
-            if exp_actual + stake > limite + 0.01:
+        if idemp_key:
+            prev_tk = c.execute("SELECT id FROM tickets WHERE idempotency_key=?", (idemp_key,)).fetchone()
+            if prev_tk is not None:
+                return int(prev_tk["id"])
+
+        if bankroll > 0 and es_activo == 1:
+            exp_actual = _exposicion_diaria_en_conn(c, f_str)
+            info_cap = GR.calcular_exposicion_disponible(bankroll, exp_actual)
+            if stake > info_cap["exposicion_disponible"] + 1e-9:
                 raise ValueError(
-                    f"Cap diario 5% excedido: ya llevas ${exp_actual:.2f} hoy (máx ${limite:.2f} de banca ${bankroll:.0f})."
+                    f"Cap diario 5% excedido: ya llevas ${exp_actual:.2f} hoy (máx ${info_cap['riesgo_maximo_diario']:.2f} de banca ${bankroll:.0f})."
                 )
+
         cur = c.execute(
-            "INSERT INTO tickets (fecha, stake, cuota_total, prob_conjunta, patas_json, resultado, beneficio, notas) VALUES (?,?,?,?,?,?,?,?)",
-            (f_str, stake, cuota, prob, patas_str, res, ben, notas),
+            """INSERT INTO tickets
+               (fecha, stake, cuota_total, prob_conjunta, patas_json, resultado, beneficio, notas,
+                importe_devuelto, liquidado_at, regla_liquidacion_version, idempotency_key, es_activo)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                f_str, stake, cuota, prob, patas_str, res, ben, notas,
+                imp_dev, ahora_utc if es_activo == 0 else None,
+                GR.REGLA_LIQUIDACION_VERSION if es_activo == 0 else None,
+                idemp_key, es_activo,
+            ),
         )
-        return int(cur.lastrowid)
+        tid = int(cur.lastrowid)
+        if es_activo == 1:
+            rk = idemp_key or f"ticket:{tid}"
+            p_key = "|".join(str(p.get("partido") or "") for p in patas) or f"ticket_{tid}"
+            c.execute(
+                """INSERT OR IGNORE INTO reservas_exposicion
+                   (idempotency_key, fecha, partido_key, game_id, tipo_apuesta, ref_id, stake_reservado, estado_reserva, created_at)
+                   VALUES (?,?,?,NULL,'TICKET',?,?,'ACTIVA',?)""",
+                (rk, f_str, p_key, tid, stake, ahora_utc),
+            )
+        return tid
 
 
 def listar_tickets() -> dict:
@@ -527,10 +745,12 @@ def listar_tickets() -> dict:
         rows = [dict(r) for r in c.execute("SELECT * FROM tickets ORDER BY fecha DESC, id DESC").fetchall()]
     for r in rows:
         r["patas"] = json.loads(r.pop("patas_json", "[]"))
+        if r.get("piernas_estado_json"):
+            r["piernas_estado"] = json.loads(r["piernas_estado_json"])
     gan = sum(1 for r in rows if r["resultado"] == "GANADA")
     per = sum(1 for r in rows if r["resultado"] == "PERDIDA")
     pen = sum(1 for r in rows if r["resultado"] == "PENDIENTE")
-    ben = round(sum(r["beneficio"] for r in rows), 2)
+    ben = round(sum(float(r["beneficio"] or 0.0) for r in rows), 2)
     return dict(total=len(rows), ganadas=gan, perdidas=per, pendientes=pen, beneficio=ben, tickets=rows)
 
 
@@ -538,20 +758,42 @@ def estado_ticket(tid: int, resultado: str, notas: str = None) -> bool:
     res = str(resultado or "").strip().upper()
     if res not in RESULTADOS_VALIDOS:
         raise ValueError(f"Estado de ticket inválido: {res}")
+    ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
         r = c.execute("SELECT stake, cuota_total, notas FROM tickets WHERE id=?", (int(tid),)).fetchone()
         if not r:
             return False
-        ben = round(r["stake"] * (r["cuota_total"] - 1.0), 2) if res == "GANADA" else (round(-r["stake"], 2) if res == "PERDIDA" else 0.0)
+        if res in GR.ESTADOS_TERMINALES:
+            liq = GR._resultado_simple_liquidador(res, r["cuota_total"], r["stake"])
+            ben = round(liq["beneficio_neto"], 2)
+            imp_dev = round(liq["importe_devuelto"], 2)
+            es_act = 0
+            liq_at = ahora_utc
+        else:
+            ben, imp_dev, es_act, liq_at = 0.0, 0.0, 1, None
         n_txt = r["notas"] if notas is None else str(notas).strip()
-        c.execute("UPDATE tickets SET resultado=?, beneficio=?, notas=? WHERE id=?", (res, ben, n_txt, int(tid)))
+        c.execute(
+            """UPDATE tickets SET resultado=?, beneficio=?, importe_devuelto=?, notas=?,
+               liquidado_at=?, regla_liquidacion_version=?, es_activo=? WHERE id=?""",
+            (res, ben, imp_dev, n_txt, liq_at, GR.REGLA_LIQUIDACION_VERSION if es_act == 0 else None, es_act, int(tid)),
+        )
+        if es_act == 0:
+            c.execute(
+                "UPDATE reservas_exposicion SET estado_reserva='LIBERADA', released_at=? WHERE tipo_apuesta='TICKET' AND ref_id=? AND estado_reserva='ACTIVA'",
+                (ahora_utc, int(tid)),
+            )
     return True
 
 
 def borrar_ticket(tid: int) -> bool:
+    ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
+        c.execute(
+            "UPDATE reservas_exposicion SET estado_reserva='LIBERADA', released_at=? WHERE tipo_apuesta='TICKET' AND ref_id=? AND estado_reserva='ACTIVA'",
+            (ahora_utc, int(tid)),
+        )
         cur = c.execute("DELETE FROM tickets WHERE id=?", (int(tid),))
         return cur.rowcount > 0
 
@@ -614,11 +856,17 @@ def registrar_jornada(fecha, partidos) -> dict:
             c_ap = ev_info["cuota_ejecutable"]
             c_ci = ev_info["cuota_ejecutable"]
             ev_ord = float(s.get("ev_ajustado") if s.get("ev_ajustado") is not None else (ev_info["ev_real"] or -999.0))
+            aut_op_i = 1 if s.get("autorizado_operativamente") else 0
+            mot_op_s = json.dumps(s.get("motivos_bloqueo") or [], ensure_ascii=False) if "motivos_bloqueo" in s else None
+            kelly_t = s.get("kelly_completo")
+            stk_t = s.get("stake_teorico")
+            stk_a = s.get("stake_aprobado")
             evaluados_partido.append(dict(
                 idx=idx, s=s, mkt_orig=mkt_orig, mkt_canon=mkt_canon, ln_canon=ln_canon,
                 n_m=n_m, c_ap=c_ap, c_ci=c_ci, ev_ord=ev_ord,
                 tp_fin=tp_fin, es_dir_i=es_dir_i, es_sint_i=es_sint_i, es_fres_i=es_fres_i,
                 fnt_c=fnt_c, bm_c=bm_c, cap_c=cap_c, eid_c=eid_c,
+                aut_op_i=aut_op_i, mot_op_s=mot_op_s, kelly_t=kelly_t, stk_t=stk_t, stk_a=stk_a,
                 **ev_info,
             ))
 
@@ -644,6 +892,8 @@ def registrar_jornada(fecha, partidos) -> dict:
                 ep["categoria"], ep["es_recomendado"], ep["motivo_rechazo"],
                 ep["tp_fin"], ep["es_dir_i"], ep["es_sint_i"], ep["es_fres_i"],
                 ep["fnt_c"], ep["bm_c"], ep["cap_c"], ep["eid_c"],
+                ep["aut_op_i"], ep["mot_op_s"], ep["kelly_t"], ep["stk_t"], ep["stk_a"],
+                ep["c_ap"], s.get("prob_novig"),
             ))
 
     with _conn() as c:
@@ -669,8 +919,10 @@ def registrar_jornada(fecha, partidos) -> dict:
                      cuota_ejecutable, ev_real,
                      categoria, es_recomendado, motivo_rechazo,
                      tipo_cuota, cuota_es_directa, cuota_es_sintetica, cuota_fresca,
-                     fuente_cuota, bookmaker_cuota, cuota_captured_at, odds_event_id
-                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     fuente_cuota, bookmaker_cuota, cuota_captured_at, odds_event_id,
+                     autorizado_operativo, motivos_bloqueo_op, kelly_teorico, stake_teorico, stake_aprobado,
+                     cuota_tomada, prob_entrada_novig
+                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(fecha, game_id, mercado) DO UPDATE SET
                      seleccion = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.seleccion ELSE excluded.seleccion END,
                      cuota = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.cuota ELSE excluded.cuota END,
@@ -698,13 +950,24 @@ def registrar_jornada(fecha, partidos) -> dict:
                      fuente_cuota = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.fuente_cuota ELSE COALESCE(excluded.fuente_cuota, picks.fuente_cuota) END,
                      bookmaker_cuota = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.bookmaker_cuota ELSE COALESCE(excluded.bookmaker_cuota, picks.bookmaker_cuota) END,
                      cuota_captured_at = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.cuota_captured_at ELSE COALESCE(excluded.cuota_captured_at, picks.cuota_captured_at) END,
-                     odds_event_id = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.odds_event_id ELSE COALESCE(excluded.odds_event_id, picks.odds_event_id) END
+                     odds_event_id = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.odds_event_id ELSE COALESCE(excluded.odds_event_id, picks.odds_event_id) END,
+                     autorizado_operativo = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.autorizado_operativo ELSE excluded.autorizado_operativo END,
+                     motivos_bloqueo_op = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.motivos_bloqueo_op ELSE excluded.motivos_bloqueo_op END,
+                     kelly_teorico = COALESCE(excluded.kelly_teorico, picks.kelly_teorico),
+                     stake_teorico = COALESCE(excluded.stake_teorico, picks.stake_teorico),
+                     stake_aprobado = COALESCE(excluded.stake_aprobado, picks.stake_aprobado),
+                     cuota_tomada = COALESCE(picks.cuota_tomada, excluded.cuota_tomada),
+                     prob_entrada_novig = COALESCE(picks.prob_entrada_novig, excluded.prob_entrada_novig)
                    WHERE picks.resultado = 'PENDIENTE'""",
                 pk,
             )
 
+    snaps_clv = registrar_snapshots_clv(f_str, partidos)
+    actualizar_clv_picks(f_str)
+
     return dict(
         fecha=f_str,
+        snapshots_clv=snaps_clv,
         snapshots=len(snapshots_lote),
         observados=len(picks_lote),
         recomendados=sum(1 for p in picks_lote if p[26] == 1),
@@ -712,22 +975,375 @@ def registrar_jornada(fecha, partidos) -> dict:
     )
 
 
+
+
+def registrar_snapshots_clv(fecha, partidos, captured_at_utc: str | None = None) -> int:
+    """Guarda snapshots granulares UTC (prepartido vs en directo) para cálculo de CLV real sin duplicados."""
+    f_str = str(dt.date.fromisoformat(str(fecha)) if isinstance(fecha, str) else fecha)
+    cap_fallback = _normalizar_utc_iso(captured_at_utc) or dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    lote = []
+    for a in partidos or []:
+        g = a["g"]
+        ini_utc = _normalizar_utc_iso(g.get("inicio_iso"))
+        cat = a.get("catalogo_cuotas") or {}
+        for k_c, cot in cat.items():
+            if not isinstance(cot, dict) or not cot.get("es_directa") or cot.get("es_obsoleta"):
+                continue
+            cap_u = _normalizar_utc_iso(cot.get("captured_at")) or cap_fallback
+            es_pre = True
+            if ini_utc and cap_u:
+                es_pre = cap_u < ini_utc
+            est_g = str(g.get("estado") or "").lower()
+            if any(x in est_g for x in ("in progress", "halftime", "first half", "second half", "full time", "final", "ft")):
+                es_pre = False
+            est_mkt = "PREPARTIDO" if es_pre else "EN_DIRECTO"
+            val_c = float(cot.get("valor") or 0.0)
+            if val_c <= 1.0:
+                continue
+            lados_s = json.dumps(cot.get("lados_operador"), ensure_ascii=False) if cot.get("lados_operador") else None
+            bm_s = str(cot.get("bookmaker") or "desconocido")
+            sel_s = str(cot.get("seleccion") or k_c)
+            ln_s = cot.get("linea")
+            cap_id = f"{g['id']}|{k_c}|{ln_s}|{bm_s}|{cap_u}"
+            lote.append((
+                f_str, str(g["id"]), g["liga"], g["partido"], cap_u,
+                None, None, None, ln_s,
+                str(cot.get("mercado") or k_c), sel_s, ln_s, bm_s, str(cot.get("fuente") or ""),
+                val_c, cap_u, est_mkt, cap_id, 1 if es_pre else 0, lados_s, ini_utc,
+            ))
+    if not lote:
+        return 0
+    insertados = 0
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        for row in lote:
+            cur = c.execute(
+                """INSERT OR IGNORE INTO odds_snapshots
+                   (fecha, game_id, liga, partido, captured_at, ml_home, ml_draw, ml_away, total_line,
+                    mercado, seleccion, linea, bookmaker, fuente, cuota, captured_at_utc,
+                    estado_mercado, capture_id, es_valida_clv, lados_json, inicio_iso)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                row,
+            )
+            insertados += cur.rowcount
+    return insertados
+
+
+def calcular_clv_desde_snapshots(
+    c: sqlite3.Connection,
+    *,
+    game_id: str,
+    mercado: str,
+    seleccion: str,
+    linea: float | None,
+    cuota_tomada: float | None,
+    prob_entrada_novig: float | None = None,
+    inicio_iso: str | None = None,
+) -> dict:
+    """Calcula apertura, cierre prepartido, CLV de cuota y CLV de probabilidad sin mezclar líneas ni casas."""
+    ini_utc = _normalizar_utc_iso(inicio_iso)
+    params: list = [str(game_id), str(seleccion)]
+    q = """SELECT cuota, linea, bookmaker, fuente, captured_at_utc, lados_json, inicio_iso
+           FROM odds_snapshots
+           WHERE game_id=? AND seleccion=? AND es_valida_clv=1 AND estado_mercado='PREPARTIDO'
+             AND cuota IS NOT NULL AND cuota > 1.0"""
+    if ini_utc:
+        q += " AND captured_at_utc < ?"
+        params.append(ini_utc)
+    else:
+        q += " AND (inicio_iso IS NULL OR captured_at_utc < inicio_iso)"
+    q += " ORDER BY captured_at_utc ASC, id ASC"
+
+    snaps = [dict(r) for r in c.execute(q, params).fetchall()]
+    if not snaps:
+        return {"clv_estado": "NO_DISPONIBLE", "clv_cuota_pct": None, "clv_prob": None}
+
+    ap = snaps[0]
+    ci = snaps[-1]
+    o_ap = float(ap["cuota"])
+    o_ci = float(ci["cuota"])
+    ln_ap = float(ap["linea"]) if ap["linea"] is not None else None
+    ln_ci = float(ci["linea"]) if ci["linea"] is not None else None
+    ln_ref = float(linea) if linea is not None else None
+
+    mov_linea = None
+    if ln_ap is not None and ln_ci is not None:
+        mov_linea = round(ln_ci - ln_ap, 2)
+
+    # Regla 7.1: no comparar silenciosamente cuotas si cambió la línea
+    if (ln_ref is not None and ln_ci is not None and abs(ln_ci - ln_ref) > 1e-6) or (
+        ln_ap is not None and ln_ci is not None and abs(ln_ci - ln_ap) > 1e-6
+    ):
+        return {
+            "clv_estado": "LINEA_MODIFICADA",
+            "cuota_apertura": o_ap,
+            "cuota_apertura_at": ap["captured_at_utc"],
+            "cuota_cierre": None,
+            "cuota_cierre_at": ci["captured_at_utc"],
+            "movimiento_linea": mov_linea,
+            "clv_cuota_pct": None,
+            "clv_prob": None,
+            "prob_cierre_novig": None,
+            "clv_metodo": "bloqueado_cambio_de_linea",
+            "clv_fuentes_json": json.dumps({"apertura": ap, "cierre": ci}, ensure_ascii=False),
+        }
+
+    # Calcular CLV de precio usando cuota_tomada real (si falta cuota_tomada o cierre, NO fabricar)
+    if cuota_tomada is None or float(cuota_tomada) <= 1.0 or len(snaps) < 2 and o_ap == o_ci and ap["captured_at_utc"] == ci["captured_at_utc"] and cuota_tomada is None:
+        return {"clv_estado": "NO_DISPONIBLE", "clv_cuota_pct": None, "clv_prob": None}
+
+    o_tom = float(cuota_tomada)
+    clv_cuota_pct = round(((o_tom / o_ci) - 1.0) * 100.0, 2)
+
+    # Calcular probabilidad de cierre sin margen SOLO con lados completos del mismo bookmaker en el snapshot de cierre
+    p_ci_nv = None
+    clv_prob = None
+    metodo_clv = "solo_cuota_directa"
+    if ci.get("lados_json"):
+        try:
+            lados = json.loads(ci["lados_json"])
+            if isinstance(lados, dict):
+                if {"local", "empate", "visita"}.issubset(lados.keys()):
+                    n1, nx, n2, _ = M.devig_1x2(lados["local"], lados["empate"], lados["visita"])
+                    if n1 is not None:
+                        if "(1X)" in seleccion:
+                            p_ci_nv = round(n1 + nx, 4)
+                        elif "(X2)" in seleccion:
+                            p_ci_nv = round(n2 + nx, 4)
+                        elif "Empate" in seleccion:
+                            p_ci_nv = nx
+                elif {"over", "under"}.issubset(lados.keys()):
+                    po, pu, _ = M.devig_2way(lados["over"], lados["under"])
+                    if po is not None:
+                        p_ci_nv = po if "over" in seleccion.lower() else pu
+                elif {"si", "no"}.issubset(lados.keys()):
+                    psi, pno, _ = M.devig_2way(lados["si"], lados["no"])
+                    if psi is not None:
+                        p_ci_nv = psi if ("SÍ" in seleccion or "SI" in seleccion.upper()) else pno
+        except Exception:
+            p_ci_nv = None
+
+    if p_ci_nv is not None and prob_entrada_novig is not None and 0.0 < float(prob_entrada_novig) < 1.0:
+        # P_entrada_novig - P_cierre_novig: positivo cuando el mercado se movió a favor (cierre más probable que entrada)
+        clv_prob = round(float(prob_entrada_novig) - float(p_ci_nv), 4)
+        metodo_clv = f"devig_cierre_{ci.get('bookmaker') or 'misma_casa'}"
+
+    fuentes_meta = {
+        "apertura": {"cuota": o_ap, "bookmaker": ap["bookmaker"], "ts": ap["captured_at_utc"], "linea": ln_ap},
+        "cierre": {"cuota": o_ci, "bookmaker": ci["bookmaker"], "ts": ci["captured_at_utc"], "linea": ln_ci},
+        "tomada": {"cuota": o_tom},
+    }
+    return {
+        "clv_estado": "CALCULADO",
+        "cuota_apertura": o_ap,
+        "cuota_apertura_at": ap["captured_at_utc"],
+        "cuota_cierre": o_ci,
+        "cuota_cierre_at": ci["captured_at_utc"],
+        "movimiento_linea": mov_linea,
+        "clv_cuota_pct": clv_cuota_pct,
+        "prob_cierre_novig": p_ci_nv,
+        "clv_prob": clv_prob,
+        "clv_metodo": metodo_clv,
+        "clv_fuentes_json": json.dumps(fuentes_meta, ensure_ascii=False),
+    }
+
+
+def actualizar_clv_picks(fecha: str | None = None) -> int:
+    """Actualiza métricas CLV desde snapshots válidos prepartido sin fabricar datos faltantes."""
+    actualizados = 0
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        q = """SELECT id, game_id, mercado_canonico, seleccion, linea_canonica,
+                      COALESCE(cuota_tomada, cuota_ejecutable) AS o_tom,
+                      COALESCE(prob_entrada_novig, prob_mercado_novig) AS p_ent
+               FROM picks WHERE COALESCE(is_legacy, 0)=0"""
+        params = []
+        if fecha:
+            q += " AND fecha=?"
+            params.append(str(fecha))
+        rows = [dict(r) for r in c.execute(q, params).fetchall()]
+        for r in rows:
+            res_clv = calcular_clv_desde_snapshots(
+                c,
+                game_id=r["game_id"],
+                mercado=r["mercado_canonico"] or "",
+                seleccion=r["seleccion"],
+                linea=r["linea_canonica"],
+                cuota_tomada=r["o_tom"],
+                prob_entrada_novig=r["p_ent"],
+            )
+            if res_clv["clv_estado"] in ("CALCULADO", "LINEA_MODIFICADA"):
+                c.execute(
+                    """UPDATE picks SET
+                         cuota_apertura=COALESCE(?, cuota_apertura),
+                         cuota_apertura_at=?,
+                         cuota_cierre=?,
+                         cuota_cierre_at=?,
+                         movimiento_linea=?,
+                         clv_cuota_pct=?,
+                         prob_cierre_novig=?,
+                         clv_prob=?,
+                         clv_metodo=?,
+                         clv_estado=?,
+                         clv_fuentes_json=?
+                       WHERE id=?""",
+                    (
+                        res_clv.get("cuota_apertura"), res_clv.get("cuota_apertura_at"),
+                        res_clv.get("cuota_cierre"), res_clv.get("cuota_cierre_at"),
+                        res_clv.get("movimiento_linea"), res_clv.get("clv_cuota_pct"),
+                        res_clv.get("prob_cierre_novig"), res_clv.get("clv_prob"),
+                        res_clv.get("clv_metodo"), res_clv["clv_estado"],
+                        res_clv.get("clv_fuentes_json"), r["id"],
+                    ),
+                )
+                actualizados += 1
+            else:
+                c.execute("UPDATE picks SET clv_estado='NO_DISPONIBLE' WHERE id=? AND clv_estado IS NULL", (r["id"],))
+    return actualizados
+
+
+def _extraer_eventos_espn(sb: dict) -> dict[str, dict]:
+    """Extrae estado y marcador confirmado por game_id sin inventar resultados si falta información."""
+    mapa = {}
+    for e in sb.get("events", []) or []:
+        comp = (e.get("competitions") or [{}])[0]
+        st_type = (comp.get("status") or {}).get("type") or {}
+        completed = bool(st_type.get("completed"))
+        desc = str(st_type.get("description") or st_type.get("name") or "").strip()
+        teams = {x.get("homeAway"): x for x in (comp.get("competitors") or [])}
+        sh = sa = None
+        if completed and "home" in teams and "away" in teams:
+            try:
+                sh = int(float(teams["home"]["score"]))
+                sa = int(float(teams["away"]["score"]))
+            except Exception:
+                sh = sa = None
+        mapa[str(e["id"])] = {
+            "completed": completed,
+            "estado_texto": desc,
+            "marcador": (sh, sa) if (sh is not None and sa is not None) else None,
+        }
+    return mapa
+
+
+def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None) -> int:
+    """Liquida tickets activos a partir del resultado individual de cada pierna de forma idempotente."""
+    with _conn() as c:
+        tickets_pend = [
+            dict(r)
+            for r in c.execute(
+                "SELECT * FROM tickets WHERE resultado='PENDIENTE' AND COALESCE(es_activo, 1)=1"
+            ).fetchall()
+        ]
+    if not tickets_pend:
+        return 0
+
+    eventos = eventos_por_juego or {}
+    ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    actualizaciones_tk = []
+
+    with _conn() as c:
+        for tk in tickets_pend:
+            patas = json.loads(tk.get("patas_json") or "[]")
+            if not patas:
+                continue
+            piernas_eval = []
+            for pt in patas:
+                est_p = pt.get("estado_liquidacion") or pt.get("resultado")
+                fp_p = pt.get("factor_pago")
+                cuo_p = float(pt.get("cuota") or 1.0)
+                if est_p and str(est_p).upper() != "PENDIENTE":
+                    est_u = str(est_p).upper()
+                    if fp_p is None and est_u in GR.ESTADOS_TERMINALES:
+                        fp_p = GR.factor_pago_unitario(est_u, cuo_p)
+                    piernas_eval.append(dict(pt, estado_liquidacion=est_u, factor_pago=fp_p))
+                    continue
+
+                gid = str(pt.get("game_id") or "")
+                mkt_p = str(pt.get("mercado") or "")
+                sel_p = str(pt.get("seleccion") or "")
+                ln_p = pt.get("linea")
+
+                # Intentar primero desde evento provisto o desde pick ya liquidado en BD
+                ev_info = eventos.get(gid) if gid else None
+                if ev_info is not None:
+                    estado_ev = "completed" if ev_info.get("completed") else (ev_info.get("estado_texto") or "scheduled")
+                    liq_p = GR.liquidar_mercado_asiatico(
+                        mercado=mkt_p, seleccion=sel_p, linea=ln_p,
+                        marcador_final=ev_info.get("marcador"), cuota=cuo_p, stake=1.0,
+                        home_nombre=str(pt.get("home_nombre") or ""),
+                        away_nombre=str(pt.get("away_nombre") or ""),
+                        estado_evento=estado_ev,
+                    )
+                    piernas_eval.append(dict(pt, estado_liquidacion=liq_p["estado_liquidacion"], factor_pago=liq_p["factor_pago"]))
+                elif gid and mkt_p:
+                    row_pk = c.execute(
+                        "SELECT resultado, cuota FROM picks WHERE fecha=? AND game_id=? AND (mercado=? OR mercado_canonico=?) LIMIT 1",
+                        (tk["fecha"], gid, mkt_p, mkt_p),
+                    ).fetchone()
+                    if row_pk and row_pk["resultado"] in GR.ESTADOS_TERMINALES:
+                        est_db = str(row_pk["resultado"]).upper()
+                        piernas_eval.append(dict(pt, estado_liquidacion=est_db, factor_pago=GR.factor_pago_unitario(est_db, cuo_p)))
+                    elif row_pk and row_pk["resultado"] == "REVISION_MANUAL":
+                        piernas_eval.append(dict(pt, estado_liquidacion="REVISION_MANUAL", factor_pago=0.0))
+                    else:
+                        piernas_eval.append(dict(pt, estado_liquidacion="PENDIENTE", factor_pago=0.0))
+                else:
+                    piernas_eval.append(dict(pt, estado_liquidacion="PENDIENTE", factor_pago=0.0))
+
+            res_tk = GR.liquidar_ticket_por_piernas(piernas_eval, float(tk["stake"]))
+            if res_tk["estado_liquidacion"] in GR.ESTADOS_TERMINALES or res_tk["estado_liquidacion"] == "REVISION_MANUAL":
+                actualizaciones_tk.append((
+                    res_tk["estado_liquidacion"],
+                    res_tk["beneficio_neto"],
+                    res_tk["importe_devuelto"],
+                    json.dumps(piernas_eval, ensure_ascii=False),
+                    ahora_utc,
+                    GR.REGLA_LIQUIDACION_VERSION,
+                    0 if res_tk["estado_liquidacion"] in GR.ESTADOS_TERMINALES else 1,
+                    int(tk["id"]),
+                ))
+
+    if not actualizaciones_tk:
+        return 0
+
+    liquidados = 0
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        for est, ben, imp, p_json, liq_at, reg_v, activo, tid in actualizaciones_tk:
+            cur = c.execute(
+                """UPDATE tickets SET
+                     resultado=?, beneficio=?, importe_devuelto=?, piernas_estado_json=?,
+                     liquidado_at=?, regla_liquidacion_version=?, es_activo=?
+                   WHERE id=? AND resultado='PENDIENTE' AND COALESCE(es_activo, 1)=1""",
+                (est, ben, imp, p_json, liq_at, reg_v, activo, tid),
+            )
+            if cur.rowcount > 0:
+                liquidados += cur.rowcount
+                if activo == 0:
+                    c.execute(
+                        "UPDATE reservas_exposicion SET estado_reserva='LIBERADA', released_at=? WHERE tipo_apuesta='TICKET' AND ref_id=? AND estado_reserva='ACTIVA'",
+                        (ahora_utc, tid),
+                    )
+    return liquidados
+
+
 def verificar_resultados() -> int:
-    """Liquida picks pendientes contra ESPN Scoreboard sin retener conexiones abiertas durante llamadas HTTP."""
+    """Liquida picks pendientes (binarios y asiáticos) y tickets combinados de forma atómica e idempotente."""
     with _conn() as c:
         pendientes = [
             dict(r)
             for r in c.execute(
                 """SELECT id, fecha, liga, game_id, mercado, mercado_canonico,
-                          seleccion, linea_alt, linea_canonica, home_nombre
+                          seleccion, linea_alt, linea_canonica, home_nombre, away_nombre,
+                          cuota, cuota_ejecutable, stake_aprobado, stake_asignado
                    FROM picks WHERE resultado='PENDIENTE'"""
             ).fetchall()
         ]
-    if not pendientes:
-        return 0
 
     pares = sorted({(r["fecha"], r["liga"]) for r in pendientes})
-    finales_por_liga: dict[tuple[str, str], dict[str, tuple[int, int, int]]] = {}
+    eventos_por_liga: dict[tuple[str, str], dict[str, dict]] = {}
+    eventos_global: dict[str, dict] = {}
 
     for f_str, liga in pares:
         try:
@@ -735,69 +1351,79 @@ def verificar_resultados() -> int:
             sb = F.http(f"{F.ESPN}/{liga}/scoreboard?dates={f:%Y%m%d}", ttl=300)
         except Exception:
             continue
-        finales = {}
-        for e in sb.get("events", []):
-            comp = e["competitions"][0]
-            if not comp["status"]["type"].get("completed"):
-                continue
-            teams = {x["homeAway"]: x for x in comp["competitors"]}
-            sh = int(float(teams["home"]["score"]))
-            sa = int(float(teams["away"]["score"]))
-            finales[str(e["id"])] = (sh, sa, sh + sa)
-        if finales:
-            finales_por_liga[(f_str, liga)] = finales
+        ev_map = _extraer_eventos_espn(sb)
+        if ev_map:
+            eventos_por_liga[(f_str, liga)] = ev_map
+            eventos_global.update(ev_map)
 
-    if not finales_por_liga:
-        return 0
-
+    ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     actualizaciones = []
+
     for r in pendientes:
-        finales = finales_por_liga.get((r["fecha"], r["liga"]))
-        if not finales or str(r["game_id"]) not in finales:
+        ev_map = eventos_por_liga.get((r["fecha"], r["liga"]))
+        if not ev_map:
             continue
-        sh, sa, tot = finales[str(r["game_id"])]
-        marc = f"{sh}-{sa} ({tot})"
+        gid = str(r["game_id"])
+        if gid not in ev_map:
+            # Evento no identificable en el scoreboard -> enviar a revisión manual sin inventar
+            actualizaciones.append((
+                "REVISION_MANUAL", "", 0.0, 0.0, 0.0, 0.0, 0.0,
+                "espn_scoreboard", ahora_utc, GR.REGLA_LIQUIDACION_VERSION, r["id"],
+            ))
+            continue
+
+        ev_info = ev_map[gid]
+        est_ev = "completed" if ev_info["completed"] else (ev_info["estado_texto"] or "scheduled")
         mkt = r.get("mercado_canonico") or r["mercado"] or ""
         ln = r["linea_canonica"] if r.get("linea_canonica") is not None else r.get("linea_alt")
-        res = "PENDIENTE"
+        stk = float(r.get("stake_aprobado") or r.get("stake_asignado") or 1.0)
+        cuo = float(r.get("cuota_ejecutable") or r.get("cuota") or 0.0)
 
-        if mkt == "Doble Oportunidad":
-            if "(1X)" in r["seleccion"]:
-                res = "GANADA" if sh >= sa else "PERDIDA"
-            else:
-                res = "GANADA" if sa >= sh else "PERDIDA"
-        elif mkt == "Ganador (2 Goles)":
-            eligio_home = r["home_nombre"] in r["seleccion"]
-            res = "GANADA" if ((sh > sa) if eligio_home else (sa > sh)) else "PERDIDA"
-        elif mkt.startswith("Total UNDER") and ln is not None:
-            res = "GANADA" if tot < float(ln) else "PERDIDA"
-        elif mkt.startswith("Total OVER") and ln is not None:
-            res = "GANADA" if tot > float(ln) else "PERDIDA"
-        elif mkt == "Ambos Marcan":
-            ambos = (sh >= 1 and sa >= 1)
-            eligio_si = "SÍ" in r["seleccion"]
-            res = "GANADA" if (ambos if eligio_si else not ambos) else "PERDIDA"
-        elif mkt.startswith("Hándicap"):
-            h_ln = float(ln) if ln is not None else 1.5
-            eligio_home = r["home_nombre"] in r["seleccion"]
-            diff = (sh - sa) if eligio_home else (sa - sh)
-            res = "GANADA" if (diff + h_ln) > 0 else "PERDIDA"
+        liq = GR.liquidar_mercado_asiatico(
+            mercado=mkt,
+            seleccion=r["seleccion"],
+            linea=ln,
+            marcador_final=ev_info["marcador"],
+            cuota=cuo,
+            stake=stk,
+            home_nombre=r.get("home_nombre") or "",
+            away_nombre=r.get("away_nombre") or "",
+            estado_evento=est_ev,
+        )
+        est_liq = liq["estado_liquidacion"]
+        if est_liq == "PENDIENTE":
+            continue
 
-        if res in ("GANADA", "PERDIDA"):
-            actualizaciones.append((res, marc, r["id"]))
-
-    if not actualizaciones:
-        return 0
+        marc_str = f"{ev_info['marcador'][0]}-{ev_info['marcador'][1]} ({sum(ev_info['marcador'])})" if ev_info["marcador"] else ""
+        actualizaciones.append((
+            est_liq, marc_str,
+            liq["importe_devuelto"], liq["beneficio_neto"],
+            liq["fraccion_ganada"], liq["fraccion_perdida"], liq["fraccion_devuelta"],
+            "espn_scoreboard", ahora_utc, GR.REGLA_LIQUIDACION_VERSION, r["id"],
+        ))
 
     liquidados = 0
-    with _conn() as c:
-        c.execute("BEGIN IMMEDIATE")
-        for res, marc, rid in actualizaciones:
-            cur = c.execute(
-                "UPDATE picks SET resultado=?, marcador=? WHERE id=? AND resultado='PENDIENTE'",
-                (res, marc, rid),
-            )
-            liquidados += cur.rowcount
+    if actualizaciones:
+        with _conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            for est_liq, marc, imp, ben, fg, fp, fd, fnt, liq_at, reg_v, rid in actualizaciones:
+                cur = c.execute(
+                    """UPDATE picks SET
+                         resultado=?, marcador=?, importe_devuelto=?, beneficio_neto=?,
+                         fraccion_ganada=?, fraccion_perdida=?, fraccion_devuelta=?,
+                         fuente_resultado=?, liquidado_at=?, regla_liquidacion_version=?
+                       WHERE id=? AND resultado='PENDIENTE'""",
+                    (est_liq, marc, imp, ben, fg, fp, fd, fnt, liq_at, reg_v, rid),
+                )
+                if cur.rowcount > 0:
+                    liquidados += cur.rowcount
+                    if est_liq in GR.ESTADOS_TERMINALES:
+                        c.execute(
+                            "UPDATE reservas_exposicion SET estado_reserva='LIBERADA', released_at=? WHERE tipo_apuesta='SIMPLE' AND ref_id=? AND estado_reserva='ACTIVA'",
+                            (ahora_utc, rid),
+                        )
+
+    liquidados += liquidar_tickets_pendientes(eventos_global)
     return liquidados
 
 
@@ -854,6 +1480,9 @@ def resumen(
     # Desglose explícito de las 3 capas (Tarea 4): A. Universo Analítico, B. Estrategia Autorizada, C. Rechazados
     universo_stats = _metricas_subconjunto(all_rows)
     recomendados_rows = [r for r in all_rows if r.get("es_recomendado") == 1]
+    autorizados_op_rows = [r for r in all_rows if r.get("autorizado_operativo") == 1]
+    apostados_rows = [r for r in all_rows if float(r.get("stake_aprobado") or 0.0) > 0.0]
+    liquidados_rows = [r for r in all_rows if r.get("resultado") in GR.ESTADOS_TERMINALES]
     estrategia_stats = _metricas_subconjunto(recomendados_rows)
     rechazados_rows = [r for r in all_rows if r.get("categoria") == "RECHAZADO"]
     por_motivo: dict[str, int] = {}
@@ -963,6 +1592,9 @@ def resumen(
         muestra_limpia=muestra_limpia,
         universo_analitico=universo_stats,
         estrategia_autorizada=estrategia_stats,
+        autorizados_operativos=_metricas_subconjunto(autorizados_op_rows),
+        apostados=_metricas_subconjunto(apostados_rows),
+        liquidados=_metricas_subconjunto(liquidados_rows),
         rechazados=dict(total=len(rechazados_rows), por_motivo=por_motivo),
         por_fecha=por_fecha,
         por_mercado=diag_mercados,

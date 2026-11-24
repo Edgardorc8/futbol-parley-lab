@@ -15,6 +15,7 @@ if _ROOT_STR not in sys.path:
     sys.path.insert(0, _ROOT_STR)
 
 import fuentes as F
+import gestion_riesgo as GR
 import historial as H
 import motor as M
 from excel import generar_excel
@@ -382,7 +383,7 @@ def fusionar_catalogos_partido(*capas: dict[str, dict]) -> tuple[dict[str, dict]
     return vigentes, obsoletas
 
 
-def analizar(fecha, log=print):
+def analizar(fecha, log=print, bankroll: float = 100.0):
     juegos = F.partidos(fecha)
     if not juegos:
         return dict(fecha=str(fecha), partidos=[], top_parley=[])
@@ -479,8 +480,15 @@ def analizar(fecha, log=print):
             cuotas_obsoletas=obsoletas_p,
         ))
 
-    # Top Parley y Menú: consume directamente s["autorizado"] del motor sin parsear textos LUZ VERDE / AVISO
+    # Top Parley, Menú y Autorización Operativa delegada íntegramente a gestion_riesgo.py
     ahora_utc = dt.datetime.now(dt.timezone.utc)
+    try:
+        exp_inicial = H.exposicion_diaria(str(fecha))
+    except Exception:
+        exp_inicial = 0.0
+    exp_acum = exp_inicial
+    partidos_comp: set[str] = set()
+
     eleg = []
     descartados_ev = 0
     sinteticas_ev = 0
@@ -494,11 +502,32 @@ def analizar(fecha, log=print):
                     ya_empezo = True
             except Exception:
                 pass
-        if ya_empezo:
-            continue
-        for s in a["sel"]:
+
+        # Evaluar cada selección en orden de EV real descendente para asignar exposición al mejor pick del partido
+        sels_ord = sorted(a["sel"], key=lambda x: (-(x.get("ev_real") or -999.0), -(x.get("probabilidad_final") or 0.0)))
+        for s in sels_ord:
+            s["partido"] = a["g"]["partido"]
+            s["game_id"] = a["g"]["id"]
+            s["liga_slug"] = a["g"]["liga"]
+            op = GR.evaluar_elegibilidad_operativa(
+                s,
+                contexto={
+                    "bankroll": bankroll,
+                    "partidos_comprometidos": partidos_comp,
+                    "fecha_operativa": str(fecha),
+                    "game_id": a["g"]["id"],
+                },
+                exposicion_actual=exp_acum,
+            )
+            s.update(op)
             s["bloqueado_por_cuota_est"] = bool(not s.get("cuota_directa") or not s.get("cuota_fresca"))
-            if s.get("autorizado") is True and s.get("mejor_cuota_ejecutable") is not None:
+
+            if ya_empezo:
+                continue
+
+            if s.get("autorizado_operativamente") is True and s.get("mejor_cuota_ejecutable") is not None:
+                exp_acum = round(exp_acum + float(s["stake_aprobado"]), 2)
+                partidos_comp.add(a["g"]["partido"])
                 eleg.append(dict(
                     id=f"{a['g']['id']}|{s['tipo']}", liga_slug=a["g"]["liga"],
                     partido=a["g"]["partido"], liga=a["g"]["liga_nombre"], hora=a["g"]["hora"],
@@ -510,12 +539,21 @@ def analizar(fecha, log=print):
                     ev_ajustado=s["ev_ajustado"] if s.get("ev_ajustado") is not None else s["ev_real"],
                     cuota_est=False,
                     autorizado=True,
+                    autorizado_operativamente=True,
+                    motivos_bloqueo=s["motivos_bloqueo"],
                     motivo_rechazo=None,
                     tipo_cuota=s["tipo_cuota"],
+                    cuota_directa=s["cuota_directa"],
+                    cuota_fresca=s["cuota_fresca"],
                     fuente_cuota=s.get("fuente_cuota"),
                     bookmaker_referencia=s.get("bookmaker_referencia"),
                     bookmaker_ejecutable=s.get("bookmaker_ejecutable"),
                     mejor_cuota_ejecutable=s["mejor_cuota_ejecutable"],
+                    kelly_completo=s["kelly_completo"],
+                    kelly_fraccionado=s["kelly_fraccionado"],
+                    stake_teorico=s["stake_teorico"],
+                    stake_aprobado=s["stake_aprobado"],
+                    porcentaje_banca=s["porcentaje_banca"],
                     estado=s["estado"],
                 ))
             else:
@@ -538,23 +576,10 @@ def analizar(fecha, log=print):
             unicos.append(x)
     top = unicos[:4]
 
-    def _combo(patas, k_mult):
+    def _combo(patas):
         if not patas:
             return None
-        cuo, pr_raw = 1.0, 1.0
-        for p in patas:
-            cuo *= p["cuota"]
-            pr_raw *= p["prob"]
-        corr = 0.92 ** max(0, len(patas) - 1)
-        pr_adj = pr_raw * corr
-        ev_c = pr_adj * cuo - 1.0
-        kelly = max(0.0, min(0.05, (ev_c / max(0.01, cuo - 1.0)) * k_mult)) if ev_c > 0 else 0.0
-        return dict(
-            patas=patas, picks_ids=[p["partido"] for p in patas],
-            cuota=round(cuo, 2), prob_raw=round(pr_raw, 4),
-            prob_adj=round(pr_adj, 4), ev=round(ev_c, 4),
-            kelly_mult=k_mult, stake_pct=round(kelly * 100, 2),
-        )
+        return GR.evaluar_combinada(patas, contexto={"bankroll": bankroll}, exposicion_actual=exp_inicial)
 
     dob_patas = unicos[2:4] if len(unicos) >= 4 else (unicos[:2] if len(unicos) >= 2 else [])
     tri_patas = unicos[2:5] if len(unicos) >= 5 else (unicos[:3] if len(unicos) >= 3 else [])
@@ -570,9 +595,9 @@ def analizar(fecha, log=print):
         sinteticas_ev=sinteticas_ev,
         mensaje_fijas=msg_fijas,
         fijas=unicos[:3],
-        dobles=_combo(dob_patas, 0.15) if dob_patas else None,
-        triples=_combo(tri_patas, 0.05) if tri_patas else None,
-        cuadruples=_combo(cua_patas, 0.02) if cua_patas else None,
+        dobles=_combo(dob_patas) if dob_patas else None,
+        triples=_combo(tri_patas) if tri_patas else None,
+        cuadruples=_combo(cua_patas) if cua_patas else None,
     )
 
     return dict(
