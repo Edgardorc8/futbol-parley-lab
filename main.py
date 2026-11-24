@@ -382,94 +382,6 @@ def fusionar_catalogos_partido(*capas: dict[str, dict]) -> tuple[dict[str, dict]
     return vigentes, obsoletas
 
 
-def _clave_catalogo_de_seleccion(s: dict, g: dict) -> str | None:
-    tp = s.get("tipo") or ""
-    sel_txt = s.get("seleccion") or ""
-    if tp == "Doble Oportunidad":
-        return "dc_1x" if "(1X)" in sel_txt else "dc_x2"
-    if tp == "Ganador (2 Goles)":
-        return "ml_local" if g["home"]["nombre"] in sel_txt else "ml_visita"
-    if tp.startswith("Total UNDER") and s.get("linea_alt") is not None:
-        return f"under{int(float(s['linea_alt']) * 10)}"
-    if tp.startswith("Total OVER") and s.get("linea_alt") is not None:
-        return f"over{int(float(s['linea_alt']) * 10)}"
-    if tp == "Ambos Marcan":
-        return "btts_si" if "SÍ" in sel_txt else "btts_no"
-    return None
-
-
-def _enriquecer_selecciones_con_procedencia(
-    sel_list: list[dict],
-    g: dict,
-    cat_vigente: dict[str, dict],
-    obsoletas: list[dict],
-) -> None:
-    obs_por_clave = {o["clave"]: o for o in obsoletas if isinstance(o, dict) and o.get("clave")}
-    ahora_iso = F._ahora_utc().isoformat(timespec="seconds")
-
-    for s in sel_list:
-        k_cat = _clave_catalogo_de_seleccion(s, g)
-        cot = cat_vigente.get(k_cat) if k_cat else None
-
-        # Caso especial Ganador (2 Goles): puede caer en fallback g["dk"]["ml_home"] de ESPN/DraftKings
-        if cot is None and s.get("tipo") == "Ganador (2 Goles)" and not s.get("cuota_est"):
-            cot = F.construir_cotizacion(
-                valor=s.get("cuota"), fuente="espn_dk", bookmaker="draftkings_espn",
-                mercado="h2h", clave=k_cat or "ml_local", linea=None, seleccion=s.get("seleccion", ""),
-                captured_at=ahora_iso, es_directa=True, es_sintetica=False,
-                event_id=str(g["id"]), mercado_completo=bool(g["dk"].get("ml_home") and g["dk"].get("ml_draw") and g["dk"].get("ml_away")),
-            )
-
-        if cot is not None:
-            s["cotizacion"] = cot
-            s["tipo_cuota"] = cot["tipo_cuota"]
-            s["cuota_directa"] = cot["es_directa"]
-            s["cuota_sintetica"] = cot["es_sintetica"]
-            s["cuota_obsoleta"] = cot["es_obsoleta"]
-            s["fuente_cuota"] = cot["fuente"]
-            s["bookmaker"] = cot["bookmaker"]
-            s["cuota_captured_at"] = cot["captured_at"]
-            s["event_id_cuota"] = cot["event_id"]
-            s["mercado_completo"] = cot["mercado_completo"]
-            s["mejor_cuota_ejecutable"] = cot["mejor_ejecutable"]
-            s["mejor_bookmaker"] = cot["mejor_bookmaker"]
-        else:
-            obs = obs_por_clave.get(k_cat) if k_cat else None
-            if obs is not None:
-                s["cotizacion"] = obs
-                s["tipo_cuota"] = "OBSOLETA"
-                s["cuota_directa"] = False
-                s["cuota_sintetica"] = bool(obs.get("es_sintetica"))
-                s["cuota_obsoleta"] = True
-                s["fuente_cuota"] = obs.get("fuente")
-                s["bookmaker"] = obs.get("bookmaker")
-                s["cuota_captured_at"] = obs.get("captured_at")
-                s["event_id_cuota"] = obs.get("event_id")
-                s["mercado_completo"] = False
-                s["mejor_cuota_ejecutable"] = None
-                s["mejor_bookmaker"] = None
-            else:
-                cot_est = F.construir_cotizacion(
-                    valor=s.get("cuota"), fuente="modelo_estimado", bookmaker="sintetico_modelo",
-                    mercado=str(s.get("tipo") or ""), clave=k_cat or "estimada",
-                    linea=s.get("linea_alt"), seleccion=s.get("seleccion", ""),
-                    captured_at=ahora_iso, es_directa=False, es_sintetica=False, es_estimada=True,
-                    event_id=str(g["id"]), mercado_completo=False,
-                )
-                s["cotizacion"] = cot_est
-                s["tipo_cuota"] = "ESTIMADA"
-                s["cuota_directa"] = False
-                s["cuota_sintetica"] = False
-                s["cuota_obsoleta"] = False
-                s["fuente_cuota"] = "modelo_estimado"
-                s["bookmaker"] = None
-                s["cuota_captured_at"] = ahora_iso
-                s["event_id_cuota"] = None
-                s["mercado_completo"] = False
-                s["mejor_cuota_ejecutable"] = None
-                s["mejor_bookmaker"] = None
-
-
 def analizar(fecha, log=print):
     juegos = F.partidos(fecha)
     if not juegos:
@@ -552,24 +464,22 @@ def analizar(fecha, log=print):
             bzz_det.get(g["partido"], {}),
             casa_det.get(g["partido"], {}),
         )
-        # Mapa plano para motor.py: incluye sintéticas para análisis, excluye SIEMPRE obsoletas
-        cc = F.extraer_mapa_plano(cat_vigente, incluir_sinteticas=True, incluir_obsoletas=False)
+        cc_plano = F.extraer_mapa_plano(cat_vigente, incluir_sinteticas=False, incluir_obsoletas=False)
 
         n_muestra = min(sh.get("pj", 4) or 4, sa.get("pj", 4) or 4)
-        sel, p1, p2 = M.evaluar_partido(g, proy, cc, n_muestra=n_muestra)
-        _enriquecer_selecciones_con_procedencia(sel, g, cat_vigente, obsoletas_p)
+        # Bloque 3: el motor consume directamente el catálogo estructurado y expone autorizado / motivo_rechazo
+        sel, p1, p2 = M.evaluar_partido(g, proy, cat_vigente, n_muestra=n_muestra, obsoletas=obsoletas_p)
         props = M.sugerir_props(g, proy, pl_h, pl_a, lg)
 
         analisis.append(dict(
             g=g, sh=sh, sa=sa, lg=lg, l5h=l5h, l5a=l5a,
             dias_h=dh, dias_a=da, proy=proy, sel=sel, props=props,
-            p1=p1, p2=p2, casa=cc,
+            p1=p1, p2=p2, casa=cc_plano,
             catalogo_cuotas=cat_vigente,
             cuotas_obsoletas=obsoletas_p,
         ))
 
-    # Top Parley de élite: exige CUOTA DIRECTA FRESCA (las sintéticas dutching no se presentan como directas ejecutables)
-    MERCADOS_ELITE = {"Doble Oportunidad", "Ambos Marcan"}
+    # Top Parley y Menú: consume directamente s["autorizado"] del motor sin parsear textos LUZ VERDE / AVISO
     ahora_utc = dt.datetime.now(dt.timezone.utc)
     eleg = []
     descartados_ev = 0
@@ -587,34 +497,35 @@ def analizar(fecha, log=print):
         if ya_empezo:
             continue
         for s in a["sel"]:
-            es_dir = bool(s.get("cuota_directa", not s.get("cuota_est", False)))
-            es_obs = bool(s.get("cuota_obsoleta", False))
-            s["bloqueado_por_cuota_est"] = bool(s.get("cuota_est", False) or es_obs)
-            if (
-                not M.bloqueado(s["estado"])
-                and es_dir
-                and not es_obs
-                and "DISCREPANCIA EXTREMA" not in s["estado"]
-                and s["tipo"] in MERCADOS_ELITE
-                and s["prob"] >= 0.50
-                and s["ventaja"] >= M.MIN_EV
-            ):
+            s["bloqueado_por_cuota_est"] = bool(not s.get("cuota_directa") or not s.get("cuota_fresca"))
+            if s.get("autorizado") is True and s.get("mejor_cuota_ejecutable") is not None:
                 eleg.append(dict(
                     id=f"{a['g']['id']}|{s['tipo']}", liga_slug=a["g"]["liga"],
                     partido=a["g"]["partido"], liga=a["g"]["liga_nombre"], hora=a["g"]["hora"],
-                    mercado=s["tipo"], seleccion=s["seleccion"], cuota=s["cuota"],
-                    prob=s["prob"], ventaja=s["ventaja"], ev_ajustado=s.get("ev_ajustado", s["ventaja"]),
-                    cuota_est=s.get("cuota_est", False), tipo_cuota=s.get("tipo_cuota", "DIRECTA"),
-                    fuente_cuota=s.get("fuente_cuota"), bookmaker=s.get("bookmaker"),
-                    mejor_cuota_ejecutable=s.get("mejor_cuota_ejecutable"),
+                    mercado=s["tipo"], seleccion=s["seleccion"],
+                    cuota=s["mejor_cuota_ejecutable"],
+                    prob=s["probabilidad_final"],
+                    ventaja=s["ev_real"],
+                    ev_real=s["ev_real"],
+                    ev_ajustado=s["ev_ajustado"] if s.get("ev_ajustado") is not None else s["ev_real"],
+                    cuota_est=False,
+                    autorizado=True,
+                    motivo_rechazo=None,
+                    tipo_cuota=s["tipo_cuota"],
+                    fuente_cuota=s.get("fuente_cuota"),
+                    bookmaker_referencia=s.get("bookmaker_referencia"),
+                    bookmaker_ejecutable=s.get("bookmaker_ejecutable"),
+                    mejor_cuota_ejecutable=s["mejor_cuota_ejecutable"],
                     estado=s["estado"],
                 ))
-            elif not s["bloqueado_por_cuota_est"] and s["ventaja"] >= M.MIN_EV:
-                descartados_ev += 1
-                if s.get("cuota_sintetica"):
-                    sinteticas_ev += 1
+            else:
+                ev_an = s.get("ev_real") if s.get("ev_real") is not None else s.get("ev_dutching_analitico")
+                if ev_an is not None and ev_an >= M.MIN_EV:
+                    descartados_ev += 1
+                    if s.get("cuota_sintetica"):
+                        sinteticas_ev += 1
 
-    eleg.sort(key=lambda x: (0 if x["estado"].startswith("LUZ") else 1, -x["ev_ajustado"]))
+    eleg.sort(key=lambda x: (-(x["ev_ajustado"] or 0.0), -(x["ev_real"] or 0.0)))
     solo_uefa = all(g["liga"] in ("uefa.champions", "uefa.europa") for g in juegos)
     max_uefa = 3 if solo_uefa else 2
     vistos, unicos, uefa_cnt = set(), [], 0

@@ -1,15 +1,34 @@
-"""Motor cuantitativo Fútbol Europeo: 65/35 + Poisson Dixon-Coles + Devigging 3-way + Gestión de Riesgo."""
+"""Motor cuantitativo Fútbol Europeo V3:
+65/35 + Poisson Dixon-Coles + Catálogo Estructurado Bloque 2 + Devigging Coherente + Estructura de Estados.
+"""
 import datetime as dt
 import math
+import re
 
-RHO_DC = -0.11       # Correlación Dixon-Coles para marcadores bajos (0-0, 1-0, 0-1, 1-1)
-LOW_LINE = 2.25      # Candado de línea baja de goles
-DISC_TOTAL = 0.50    # Alerta si modelo difiere > 0.50 goles de la línea de mercado
-ADJ_CAP = 0.03       # Ajuste situacional acotado a ±3%
+# Parámetros estadísticos congelados por restricción de calibración
+RHO_DC = -0.11         # Correlación Dixon-Coles para marcadores bajos (0-0, 1-0, 0-1, 1-1)
+LOW_LINE = 2.25        # Umbral de partido cerrado para mercados Over estándar/altos (línea >= 2.25)
+LOW_LINE_OVER15 = 1.75 # Umbral extremo de partido ultra-cerrado para Over 1.5 protegido
+DISC_TOTAL = 0.50      # Alerta si modelo difiere > 0.50 goles de la línea principal de mercado
+ADJ_CAP = 0.03         # Ajuste situacional acotado a ±3%
 ODDS_MIN, ODDS_MAX = 1.22, 6.00
-MIN_EV = 0.02        # Filtro de ruido: exigir EV >= +2.0% para asignar stake
-FATIGA_LOCAL = 0.92  # -8% ofensivo si jugó hace <= 3 días
-FATIGA_VISITA = 0.88 # -12% ofensivo si jugó hace <= 3 días
+MIN_EV = 0.02          # Filtro de ruido: exigir EV real >= +2.0%
+MIN_PROB_AUT = 0.50    # Piso de probabilidad final para autorización directa
+MAX_EDGE_PP = 0.15     # Sanity check de discrepancia extrema modelo vs mercado sin margen
+FATIGA_LOCAL = 0.92    # -8% ofensivo si jugó hace <= 3 días
+FATIGA_VISITA = 0.88   # -12% ofensivo si jugó hace <= 3 días
+
+# Mercados binarios directos autorizables cuando existen datos completos, probabilidad >= 50% y EV >= 2%
+MERCADOS_AUTORIZABLES = frozenset({
+    "Doble Oportunidad",
+    "Ambos Marcan",
+    "Total OVER 1.5",
+    "Total OVER 2.5",
+    "Total UNDER 2.5",
+    "Total UNDER 3.5",
+})
+
+_RE_AH_KEY = re.compile(r"^ah_(home|away)_([+-]?\d+(?:\.\d+)?)$", re.IGNORECASE)
 
 
 def _avg(lst, k):
@@ -26,16 +45,14 @@ def dias_descanso(l5, fecha):
 
 
 def proyectar(sh, sa, l5h, l5a, lg, fat_h=False, fat_a=False):
-    """Calcula lambdas calibrados 65/35 (Modelo Multiplicativo + Entorno L5)."""
+    """Calcula lambdas calibrados 65/35 (Modelo Multiplicativo 80/20 + Entorno L5)."""
     lh_lg, la_lg = lg["lg_home"], lg["lg_away"]
 
-    # Fallback si un equipo aún no tiene suficientes PJ en tabla (ej. inicio de Champions)
     gf_h = sh["gf_pg"] if sh and sh.get("pj", 0) >= 2 else (_avg(l5h, "pf") or lh_lg)
     gc_h = sh["gc_pg"] if sh and sh.get("pj", 0) >= 2 else (_avg(l5h, "pa") or la_lg)
     gf_a = sa["gf_pg"] if sa and sa.get("pj", 0) >= 2 else (_avg(l5a, "pf") or la_lg)
     gc_a = sa["gc_pg"] if sa and sa.get("pj", 0) >= 2 else (_avg(l5a, "pa") or lh_lg)
 
-    # 1. Modelo Multiplicativo (65%) con regresión del 20% a la media de liga (evita sobreconfianza)
     avg_lg = max(0.5, (lh_lg + la_lg) / 2)
     atk_h = gf_h / avg_lg
     def_a = gc_a / avg_lg
@@ -47,11 +64,9 @@ def proyectar(sh, sa, l5h, l5a, lg, fat_h=False, fat_a=False):
     mult_h = max(0.35, min(2.85, 0.80 * raw_h + 0.20 * lh_lg))
     mult_a = max(0.25, min(2.45, 0.80 * raw_a + 0.20 * la_lg))
 
-    # 2. Entorno Real L5 (35%)
     l5_h = (_avg(l5h, "pf") + _avg(l5a, "pa")) / 2 if (l5h and l5a) else mult_h
     l5_a = (_avg(l5a, "pf") + _avg(l5h, "pa")) / 2 if (l5h and l5a) else mult_a
 
-    # 3. Calibración Final 65/35 + Fatiga (<72h) + topes realistas
     cal_h = min(2.85, 0.65 * mult_h + 0.35 * l5_h)
     cal_a = min(2.45, 0.65 * mult_a + 0.35 * l5_a)
     if fat_h:
@@ -73,9 +88,8 @@ def _pois(k, lam):
 
 
 def matriz_dixon_coles(lam_h, lam_a, rho=RHO_DC, max_g=8):
-    """Matriz de probabilidades de marcador exacto con corrección Dixon-Coles."""
+    """Matriz de probabilidades de marcador exacto con corrección Dixon-Coles normalizada a 1.0."""
     m = [[_pois(i, lam_h) * _pois(j, lam_a) for j in range(max_g + 1)] for i in range(max_g + 1)]
-    # Corrección Dixon-Coles en marcadores bajos
     m[0][0] *= max(0.01, 1.0 - lam_h * lam_a * rho)
     m[1][0] *= max(0.01, 1.0 + lam_a * rho)
     m[0][1] *= max(0.01, 1.0 + lam_h * rho)
@@ -85,7 +99,7 @@ def matriz_dixon_coles(lam_h, lam_a, rho=RHO_DC, max_g=8):
 
 
 def probs_matriz(m):
-    """Extrae probabilidades 1X2, Doble Oportunidad, Over 1.5/2.5, Under 2.5/3.5 y BTTS."""
+    """Extrae probabilidades coherentes 1X2, Doble Oportunidad, Over 1.5/2.5, Under 2.5/3.5 y BTTS."""
     p_h = p_d = p_a = p_o15 = p_o25 = p_u25 = p_u35 = p_btts = 0.0
     n = len(m)
     for i in range(n):
@@ -107,35 +121,56 @@ def probs_matriz(m):
                 p_u35 += p
             if i >= 1 and j >= 1:
                 p_btts += p
+    # Normalización defensiva contra residuo de punto flotante
+    s_1x2 = p_h + p_d + p_a
+    if s_1x2 > 0:
+        p_h, p_d, p_a = p_h / s_1x2, p_d / s_1x2, p_a / s_1x2
     return dict(
         p_home=p_h, p_draw=p_d, p_away=p_a,
         p_1x=p_h + p_d, p_x2=p_a + p_d,
         p_o15=p_o15, p_o25=p_o25, p_u25=p_u25, p_u35=p_u35, p_btts=p_btts,
-        # Pago Anticipado (2 Goles de Ventaja): bonus conservador +3.5% si es favorito
+        # Referencia heurística exploratoria (NO ejecutable sin modelo estocástico temporal)
         p_home_2g=min(0.92, p_h + (0.035 if p_h >= 0.50 else 0.015)),
         p_away_2g=min(0.92, p_a + (0.035 if p_a >= 0.50 else 0.015)),
     )
 
 
 def devig_1x2(ml_h, ml_d, ml_a):
-    """Power Method Devigging para 1X2: resuelve sum((1/O_i)^k) = 1 (corrige sesgo favorito-underdog)."""
+    """Power Method Devigging para 1X2 sobre un mercado completo: resuelve sum((1/O_i)^k) = 1."""
     if not (ml_h and ml_d and ml_a) or min(ml_h, ml_d, ml_a) <= 1.0:
         return None, None, None, None
-    ih, id_, ia = 1 / ml_h, 1 / ml_d, 1 / ml_a
+    ih, id_, ia = 1.0 / float(ml_h), 1.0 / float(ml_d), 1.0 / float(ml_a)
     vig = round((ih + id_ + ia) - 1.0, 4)
-    lo, hi = 1.0, 3.0
-    for _ in range(40):
-        mid = (lo + hi) / 2
+    lo, hi = 0.5, 4.0
+    for _ in range(50):
+        mid = (lo + hi) / 2.0
         if (ih ** mid + id_ ** mid + ia ** mid) > 1.0:
             lo = mid
         else:
             hi = mid
-    k = (lo + hi) / 2
-    return round(ih ** k, 4), round(id_ ** k, 4), round(ia ** k, 4), vig
+    k = (lo + hi) / 2.0
+    ph_r, pd_r, pa_r = ih ** k, id_ ** k, ia ** k
+    tot = ph_r + pd_r + pa_r
+    ph = round(ph_r / tot, 4)
+    pd = round(pd_r / tot, 4)
+    pa = round(1.0 - ph - pd, 4)
+    return ph, pd, pa, vig
+
+
+def devig_2way(o_a, o_b):
+    """Devigging proporcional exacto para un par 2-way del mismo operador y misma línea."""
+    if not (o_a and o_b) or min(float(o_a), float(o_b)) <= 1.0:
+        return None, None, None
+    ia, ib = 1.0 / float(o_a), 1.0 / float(o_b)
+    s = ia + ib
+    vig = round(s - 1.0, 4)
+    pa = round(ia / s, 4)
+    pb = round(1.0 - pa, 4)
+    return pa, pb, vig
 
 
 def nb2_over(k_min, mu, r=4.0):
-    """Probabilidad P(X >= k_min) bajo Binomial Negativa NB2 (maneja sobredispersión Var = mu + mu^2/r)."""
+    """Probabilidad P(X >= k_min) bajo Binomial Negativa NB2 (Var = mu + mu^2/r)."""
     if mu <= 0:
         return 0.0
     p = r / (r + mu)
@@ -162,195 +197,836 @@ def ajuste_situacional(lado, proy, linea):
     return max(-ADJ_CAP, min(ADJ_CAP, a)), ", ".join(mot) or "neutral"
 
 
-def evaluar_partido(g, proy, cc, n_muestra=10):
-    """Evalúa mercados con Dixon-Coles + Shrinkage Jerárquico w = n/(n+k) + EV real (p*O - 1)."""
-    m1 = matriz_dixon_coles(proy["cal_h"], proy["cal_a"])
-    m2 = matriz_dixon_coles(proy["l5_h"], proy["l5_a"])
-    p1, p2 = probs_matriz(m1), probs_matriz(m2)
-    linea = g["dk"]["total"] or 2.5
-    disc = round(proy["total"] - linea, 2)
-    alerta_tot = f"AVISO modelo difiere {disc:+.2f} goles de la línea" if abs(disc) > DISC_TOTAL else None
-
-    nvh, nvd, nva, vig = devig_1x2(g["dk"]["ml_home"], g["dk"]["ml_draw"], g["dk"]["ml_away"])
-
-    # Shrinkage jerárquico por tamaño de muestra: w = n / (n + k) — k=14 en UCL/UEL, k=8 en ligas domésticas
-    n_eff = max(1, int(n_muestra or 4))
-    k_liga = 14.0 if g.get("liga") in ("uefa.champions", "uefa.europa") else 8.0
-    w_mod = round(n_eff / (n_eff + k_liga), 4)
-
-    # Anclaje al mercado: matriz Dixon-Coles implícita en la línea oficial + 1X2 sin vig
-    share_h = (nvh / (nvh + nva)) if (nvh and nva and (nvh + nva) > 0) else 0.55
-    mkt_h = max(0.40, linea * share_h)
-    mkt_a = max(0.35, linea * (1.0 - share_h))
-    mm = matriz_dixon_coles(mkt_h, mkt_a)
-    pm = probs_matriz(mm)
-    vig_m = 1.055  # margen estándar de casa ~5.5%
-
-    def _shrink(p_mod, p_mkt):
-        return round(w_mod * p_mod + (1.0 - w_mod) * p_mkt, 4)
-
-    def _ev(p_real, cuota):
-        return round(p_real * cuota - 1.0, 4)
-
-    def _devig2(o_a, o_b, fallback):
-        """Devigging proporcional 2-way exacto: P_a = (1/O_a) / (1/O_a + 1/O_b) -> suma 100%."""
-        if o_a and o_b and o_a > 1.0 and o_b > 1.0:
-            ia, ib = 1.0 / o_a, 1.0 / o_b
-            return round(ia / (ia + ib), 4)
-        return fallback
-
-    sel = []
-
-    # 1. Lado Protegido: Doble Oportunidad (1X o X2) o Ganador Pago Anticipado 2G
-    fav_home = p1["p_home"] >= p1["p_away"]
-    t_fav = g["home"]["nombre"] if fav_home else g["away"]["nombre"]
-    if fav_home:
-        pm_dc = round(nvh + nvd, 4) if (nvh and nvd) else pm["p_1x"]
-        prob_dc = _shrink(min(p1["p_1x"], p2["p_1x"]), pm_dc)
-        cuota_dc = cc.get("dc_1x") or round(max(1.12, 1 / min(0.89, pm_dc * vig_m)), 2)
-        est_dc = "dc_1x" not in cc
-        ev_dc = _ev(prob_dc, cuota_dc)
-        sel.append(dict(
-            tipo="Doble Oportunidad", seleccion=f"{t_fav} o Empate (1X)",
-            p1=p1["p_1x"], p2=p2["p_1x"], prob=prob_dc, prob_novig=pm_dc,
-            cuota=cuota_dc, cuota_est=est_dc, implicita=1 / cuota_dc,
-            edge_pp=round(prob_dc - pm_dc, 4), ventaja=ev_dc, ev_ajustado=round(ev_dc * w_mod, 4), w_mod=w_mod,
-            estado=estado_sel("lado", linea, cuota_dc, est_dc, ventaja=ev_dc, edge_pp=prob_dc - pm_dc), vig=vig,
-        ))
-        if p1["p_home_2g"] >= 0.68:
-            pm_2g = nvh or pm["p_home"]
-            cuota_ml = cc.get("ml_local") or g["dk"]["ml_home"] or 1.45
-            est_ml = "ml_local" not in cc and not g["dk"]["ml_home"]
-            prob_2g = _shrink(min(p1["p_home_2g"], p2["p_home_2g"]), min(0.92, pm_2g + 0.03))
-            ev_2g = _ev(prob_2g, cuota_ml)
-            sel.append(dict(
-                tipo="Ganador (2 Goles)", seleccion=f"{t_fav} Ganador (Pago Ant. 2G)",
-                p1=p1["p_home_2g"], p2=p2["p_home_2g"], prob=prob_2g, prob_novig=pm_2g,
-                cuota=cuota_ml, cuota_est=est_ml, implicita=1 / cuota_ml,
-                edge_pp=round(prob_2g - pm_2g, 4), ventaja=ev_2g, ev_ajustado=round(ev_2g * w_mod, 4), w_mod=w_mod,
-                estado=estado_sel("lado", linea, cuota_ml, est_ml, ventaja=ev_2g, edge_pp=prob_2g - pm_2g), vig=vig,
-            ))
-    else:
-        pm_dc = round(nva + nvd, 4) if (nva and nvd) else pm["p_x2"]
-        prob_dc = _shrink(min(p1["p_x2"], p2["p_x2"]), pm_dc)
-        cuota_dc = cc.get("dc_x2") or round(max(1.12, 1 / min(0.89, pm_dc * vig_m)), 2)
-        est_dc = "dc_x2" not in cc
-        ev_dc = _ev(prob_dc, cuota_dc)
-        sel.append(dict(
-            tipo="Doble Oportunidad", seleccion=f"{t_fav} o Empate (X2)",
-            p1=p1["p_x2"], p2=p2["p_x2"], prob=prob_dc, prob_novig=pm_dc,
-            cuota=cuota_dc, cuota_est=est_dc, implicita=1 / cuota_dc,
-            edge_pp=round(prob_dc - pm_dc, 4), ventaja=ev_dc, ev_ajustado=round(ev_dc * w_mod, 4), w_mod=w_mod,
-            estado=estado_sel("lado", linea, cuota_dc, est_dc, ventaja=ev_dc, edge_pp=prob_dc - pm_dc), vig=vig,
-        ))
-
-    # 2. Totales UNDER (Under 3.5 Protegido + Under 2.5 Estándar) — con devig 2-way real
-    adj_u, mot_u = ajuste_situacional("under", proy, linea)
-    for ln_u, key_u, tipo_u, lbl_u in (
-        (3.5, "p_u35", "Total UNDER 3.5", "Under 3.5 Goles"),
-        (2.5, "p_u25", "Total UNDER 2.5", "Under 2.5 Goles"),
-    ):
-        pu1, pu2 = min(0.92, p1[key_u] + adj_u), min(0.92, p2[key_u] + adj_u)
-        suf = int(ln_u * 10)
-        pm_u = _devig2(cc.get(f"under{suf}"), cc.get(f"over{suf}"), pm[key_u])
-        prob_u = _shrink(min(pu1, pu2), pm_u)
-        cuota_u = cc.get(f"under{suf}") or round(max(1.12, 1 / min(0.90, max(0.20, pm_u) * vig_m)), 2)
-        est_u = f"under{suf}" not in cc
-        ev_u = _ev(prob_u, cuota_u)
-        sel.append(dict(
-            tipo=tipo_u, seleccion=lbl_u, linea_alt=ln_u,
-            base1=p1[key_u], base2=p2[key_u], adj=adj_u, motivo=mot_u,
-            p1=pu1, p2=pu2, prob=prob_u, prob_novig=round(pm_u, 4), cuota=cuota_u, cuota_est=est_u,
-            implicita=1 / cuota_u, edge_pp=round(prob_u - pm_u, 4), ventaja=ev_u,
-            ev_ajustado=round(ev_u * w_mod, 4), w_mod=w_mod,
-            estado=estado_sel("under", linea, cuota_u, est_u, disc=alerta_tot, ventaja=ev_u, edge_pp=prob_u - pm_u),
-        ))
-
-    # 3. Totales OVER (Over 1.5 Protegido + Over 2.5 Estándar) — con devig 2-way real
-    adj_o, mot_o = ajuste_situacional("over", proy, linea)
-    for ln_o, key_o, tipo_o, lbl_o in (
-        (1.5, "p_o15", "Total OVER 1.5", "Over 1.5 Goles"),
-        (2.5, "p_o25", "Total OVER 2.5", "Over 2.5 Goles"),
-    ):
-        po1, po2 = min(0.92, p1[key_o] + adj_o), min(0.92, p2[key_o] + adj_o)
-        suf = int(ln_o * 10)
-        pm_o = _devig2(cc.get(f"over{suf}"), cc.get(f"under{suf}"), pm[key_o])
-        prob_o = _shrink(min(po1, po2), pm_o)
-        cuota_o = cc.get(f"over{suf}") or round(max(1.12, 1 / min(0.90, max(0.20, pm_o) * vig_m)), 2)
-        est_o = f"over{suf}" not in cc
-        ev_o = _ev(prob_o, cuota_o)
-        sel.append(dict(
-            tipo=tipo_o, seleccion=lbl_o, linea_alt=ln_o,
-            base1=p1[key_o], base2=p2[key_o], adj=adj_o, motivo=mot_o,
-            p1=po1, p2=po2, prob=prob_o, prob_novig=round(pm_o, 4), cuota=cuota_o, cuota_est=est_o,
-            implicita=1 / cuota_o, edge_pp=round(prob_o - pm_o, 4), ventaja=ev_o,
-            ev_ajustado=round(ev_o * w_mod, 4), w_mod=w_mod,
-            estado=estado_sel("over", linea, cuota_o, est_o, disc=alerta_tot, ventaja=ev_o, edge_pp=prob_o - pm_o),
-        ))
-
-    # 4. Ambos Marcan (BTTS Sí / No) — con devig 2-way real de Bzzoiro / The Odds API
-    btts_si = p1["p_btts"] >= 0.50
-    pb1 = p1["p_btts"] if btts_si else (1.0 - p1["p_btts"])
-    pb2 = p2["p_btts"] if btts_si else (1.0 - p2["p_btts"])
-    pm_btts_fb = pm["p_btts"] if btts_si else (1.0 - pm["p_btts"])
-    pm_btts = _devig2(cc.get("btts_si"), cc.get("btts_no"), pm_btts_fb) if btts_si else _devig2(cc.get("btts_no"), cc.get("btts_si"), pm_btts_fb)
-    prob_btts = _shrink(min(pb1, pb2), pm_btts)
-    k_btts = "btts_si" if btts_si else "btts_no"
-    cuota_btts = cc.get(k_btts) or round(max(1.20, 1 / min(0.86, max(0.20, pm_btts) * vig_m)), 2)
-    est_btts = k_btts not in cc
-    ev_btts = _ev(prob_btts, cuota_btts)
-    sel.append(dict(
-        tipo="Ambos Marcan", seleccion="Ambos Marcan — SÍ" if btts_si else "Ambos Marcan — NO",
-        p1=pb1, p2=pb2, prob=prob_btts, prob_novig=round(pm_btts, 4), cuota=cuota_btts, cuota_est=est_btts,
-        implicita=1 / cuota_btts, edge_pp=round(prob_btts - pm_btts, 4),
-        ventaja=ev_btts, ev_ajustado=round(ev_btts * w_mod, 4), w_mod=w_mod,
-        estado=estado_sel("btts", linea, cuota_btts, est_btts, ventaja=ev_btts, edge_pp=prob_btts - pm_btts),
-    ))
-
-    # 5. Hándicap Protegido (+1.5 al underdog) — con shrinkage y EV real
-    p_dog1 = sum(m1[i][j] for i in range(len(m1)) for j in range(len(m1)) if ((j - i) >= -1 if fav_home else (i - j) >= -1))
-    p_dog2 = sum(m2[i][j] for i in range(len(m2)) for j in range(len(m2)) if ((j - i) >= -1 if fav_home else (i - j) >= -1))
-    pm_dog = sum(mm[i][j] for i in range(len(mm)) for j in range(len(mm)) if ((j - i) >= -1 if fav_home else (i - j) >= -1))
-    dog_nom = g["away"]["nombre"] if fav_home else g["home"]["nombre"]
-    prob_ah = _shrink(min(p_dog1, p_dog2), pm_dog)
-    cuota_ah = round(max(1.18, 1 / min(0.86, max(0.20, pm_dog) * vig_m)), 2)
-    ev_ah = _ev(prob_ah, cuota_ah)
-    sel.append(dict(
-        tipo="Hándicap +1.5", seleccion=f"{dog_nom} +1.5 Goles",
-        p1=p_dog1, p2=p_dog2, prob=prob_ah, prob_novig=round(pm_dog, 4), cuota=cuota_ah, cuota_est=True,
-        implicita=1 / cuota_ah, edge_pp=round(prob_ah - pm_dog, 4),
-        ventaja=ev_ah, ev_ajustado=round(ev_ah * w_mod, 4), w_mod=w_mod,
-        estado=estado_sel("ah", linea, cuota_ah, True, ventaja=ev_ah, edge_pp=prob_ah - pm_dog),
-    ))
-
-    return sel, p1, p2
+def evaluar_candado_low_line(linea_principal: float, linea_mercado: float | None) -> tuple[bool, str | None]:
+    """Evalúa el candado de línea baja diferenciando la línea de equilibrio del partido y la línea apostada.
+    - Para mercados Over estándar/altos (linea_mercado >= 2.25, ej. Over 2.5): bloquea cuando la línea
+      principal del partido es <= 2.25 (partido defensivo donde apostar a >=3 goles contradice el entorno).
+    - Para Over 1.5 protegido (linea_mercado == 1.5 < 2.25): 2 goles sigue por debajo del equilibrio 2.25,
+      por lo que NO se bloquea en 2.25; solo se bloquea en partidos ultra-defensivos (linea_principal <= 1.75).
+    """
+    lp = float(linea_principal)
+    lm = float(linea_mercado) if linea_mercado is not None else lp
+    if lm >= LOW_LINE:
+        if lp <= LOW_LINE:
+            return True, f"BLOQUEADO LÍNEA BAJA (partido ≤{LOW_LINE} goles para Over {lm:g})"
+        return False, None
+    if lp <= LOW_LINE_OVER15:
+        return True, f"BLOQUEADO LÍNEA BAJA EXTREMA (partido ≤{LOW_LINE_OVER15} goles para Over {lm:g})"
+    return False, None
 
 
-def estado_sel(tipo, linea, cuota, cuota_est=False, disc=None, ventaja=None, edge_pp=None):
-    if cuota_est:
+def calcular_ev_binario(prob_final: float | None, mejor_cuota_ejecutable: float | None) -> float | None:
+    """EV exacto para apuestas binarias de liquidación completa usando EXCLUSIVAMENTE mejor_cuota_ejecutable."""
+    if prob_final is None or mejor_cuota_ejecutable is None:
+        return None
+    if float(mejor_cuota_ejecutable) <= 1.0 or not (0.0 < float(prob_final) < 1.0):
+        return None
+    return round(float(prob_final) * float(mejor_cuota_ejecutable) - 1.0, 4)
+
+
+def calcular_ev_ajustado(
+    ev_real: float | None,
+    prob_final: float | None,
+    prob_esc1: float | None,
+    prob_esc2: float | None,
+) -> float | None:
+    """EV ajustado por incertidumbre de régimen y varianza para ordenamiento (sin doble castigo de w_mod).
+    Nota matemática: `prob_final` ya contrajo el borde por tamaño de muestra una vez mediante `w_mod`.
+    Multiplicar de nuevo por `w_mod` introducía un castigo cuadrático w_mod^2 e incluso encogía bordes de precio.
+    Aquí se penaliza únicamente:
+      1) La divergencia entre el escenario 65/35 y el escenario L5: (1 + |P1 - P2|).
+      2) La mayor dispersión Bernoulli de cuotas altas frente a probabilidades sólidas: sqrt(prob_final).
+    """
+    if ev_real is None or prob_final is None or prob_final <= 0.0:
+        return None
+    div = abs(float(prob_esc1 or prob_final) - float(prob_esc2 or prob_final))
+    factor = math.sqrt(max(0.01, min(0.99, float(prob_final)))) / (1.0 + div)
+    return round(float(ev_real) * factor, 4)
+
+
+def _normalizar_entrada_catalogo(catalogo_o_plano: dict | None, obsoletas: list[dict] | None = None) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Acepta tanto el catálogo estructurado del Bloque 2 como un dict plano {clave: float} heredado."""
+    vigentes: dict[str, dict] = {}
+    obs_map: dict[str, dict] = {
+        str(o["clave"]): o for o in (obsoletas or []) if isinstance(o, dict) and o.get("clave")
+    }
+    if not catalogo_o_plano:
+        return vigentes, obs_map
+
+    # Detectar si los valores ya son contratos de cotización del Bloque 2
+    valores = list(catalogo_o_plano.values())
+    es_estructurado = any(isinstance(v, dict) and "tipo_cuota" in v for v in valores)
+    if es_estructurado:
+        for k, cot in catalogo_o_plano.items():
+            if not isinstance(cot, dict):
+                continue
+            if cot.get("es_obsoleta") or cot.get("tipo_cuota") == "OBSOLETA" or not cot.get("es_fresca", True):
+                obs_map[str(k)] = cot
+            else:
+                vigentes[str(k)] = cot
+        return vigentes, obs_map
+
+    # Adaptador limpio para llamadas heredadas con dict plano {clave: float} (ej. tests unitarios antiguos)
+    _LINEA_DE_CLAVE = {"over15": 1.5, "under15": 1.5, "over25": 2.5, "under25": 2.5, "over35": 3.5, "under35": 3.5}
+    for k, v in catalogo_o_plano.items():
+        if v is None:
+            continue
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            continue
+        if fv <= 1.0:
+            continue
+        ks = str(k)
+        ln = _LINEA_DE_CLAVE.get(ks)
+        m_ah = _RE_AH_KEY.match(ks)
+        if m_ah:
+            ln = float(m_ah.group(2))
+        vigentes[ks] = {
+            "valor": fv,
+            "fuente": "plano_compat",
+            "bookmaker": "compat_bookmaker",
+            "mercado": "compat",
+            "clave": ks,
+            "linea": ln,
+            "seleccion": ks,
+            "captured_at": None,
+            "es_directa": True,
+            "es_sintetica": False,
+            "es_estimada": False,
+            "es_fresca": True,
+            "es_obsoleta": False,
+            "tipo_cuota": "DIRECTA",
+            "event_id": "compat_ev",
+            "mercado_completo": True,
+            "lados_operador": None,
+            "mejor_ejecutable": fv,
+            "mejor_bookmaker": "compat_bookmaker",
+        }
+    return vigentes, obs_map
+
+
+def resolver_devig_1x2(cat: dict[str, dict], g_dk: dict | None = None) -> dict:
+    """Resuelve el devigging 1X2 priorizando un único bookmaker fresco del catálogo antes que ESPN/DK."""
+    # 1. Buscar mercado 1X2 completo de un MISMO bookmaker en el catálogo (vía lados_operador o 3 claves coherentes)
+    for k_probe in ("ml_local", "ml_empate", "ml_visita", "dc_1x", "dc_x2"):
+        cot = cat.get(k_probe)
+        if not cot or not cot.get("es_fresca") or cot.get("es_obsoleta") or not cot.get("mercado_completo"):
+            continue
+        lados = cot.get("lados_operador") or {}
+        o1 = lados.get("local") or lados.get("ml_local")
+        ox = lados.get("empate") or lados.get("ml_empate")
+        o2 = lados.get("visita") or lados.get("ml_visita")
+        if o1 and ox and o2 and min(float(o1), float(ox), float(o2)) > 1.0:
+            ph, pd, pa, vig = devig_1x2(o1, ox, o2)
+            if ph is not None:
+                return dict(
+                    p_home=ph, p_draw=pd, p_away=pa, vig=vig,
+                    o1=float(o1), ox=float(ox), o2=float(o2),
+                    metodo="power_1x2_mismo_bookmaker",
+                    bookmaker=cot.get("bookmaker"),
+                    fuente=cot.get("fuente"),
+                    event_id=cot.get("event_id"),
+                    captured_at=cot.get("captured_at"),
+                    completo=True,
+                )
+
+    c1, cx, c2 = cat.get("ml_local"), cat.get("ml_empate"), cat.get("ml_visita")
+    if c1 and cx and c2 and all(c.get("es_fresca") and not c.get("es_obsoleta") for c in (c1, cx, c2)):
+        bm_set = {c1.get("bookmaker"), cx.get("bookmaker"), c2.get("bookmaker")}
+        ev_set = {c1.get("event_id"), cx.get("event_id"), c2.get("event_id")}
+        cap_set = {c1.get("captured_at"), cx.get("captured_at"), c2.get("captured_at")}
+        # Prohibido mezclar local de una casa, empate de otra y visitante de una tercera
+        if len(bm_set) == 1 and None not in bm_set and len(ev_set) == 1 and len(cap_set) == 1:
+            o1, ox, o2 = float(c1["valor"]), float(cx["valor"]), float(c2["valor"])
+            ph, pd, pa, vig = devig_1x2(o1, ox, o2)
+            if ph is not None:
+                return dict(
+                    p_home=ph, p_draw=pd, p_away=pa, vig=vig,
+                    o1=o1, ox=ox, o2=o2,
+                    metodo="power_1x2_mismo_bookmaker",
+                    bookmaker=c1.get("bookmaker"),
+                    fuente=c1.get("fuente"),
+                    event_id=c1.get("event_id"),
+                    captured_at=c1.get("captured_at"),
+                    completo=True,
+                )
+
+    # 2. Fallback explícito a ESPN/DraftKings SOLO cuando el catálogo no trae un 1X2 completo coherente
+    dk = g_dk or {}
+    if dk.get("ml_home") and dk.get("ml_draw") and dk.get("ml_away"):
+        ph, pd, pa, vig = devig_1x2(dk["ml_home"], dk["ml_draw"], dk["ml_away"])
+        if ph is not None:
+            return dict(
+                p_home=ph, p_draw=pd, p_away=pa, vig=vig,
+                o1=float(dk["ml_home"]), ox=float(dk["ml_draw"]), o2=float(dk["ml_away"]),
+                metodo="fallback_espn_dk",
+                bookmaker="espn_draftkings",
+                fuente="espn_dk",
+                event_id=None,
+                captured_at=None,
+                completo=True,
+            )
+
+    return dict(
+        p_home=None, p_draw=None, p_away=None, vig=None,
+        o1=None, ox=None, o2=None,
+        metodo="sin_mercado_1x2_completo",
+        bookmaker=None, fuente=None, event_id=None, captured_at=None,
+        completo=False,
+    )
+
+
+def resolver_par_2way(
+    cat: dict[str, dict],
+    clave_a: str,
+    clave_b: str,
+    *,
+    lado_op_a: str,
+    lado_op_b: str,
+    linea_esperada: float | None = None,
+) -> dict:
+    """Extrae y desmargina un mercado 2-way exigiendo el MISMO bookmaker y LÍNEA IDÉNTICA."""
+    ca = cat.get(clave_a)
+    cb = cat.get(clave_b)
+
+    # Validar que si ambos existen con línea explícita, jamás tengan líneas distintas
+    if ca and ca.get("linea") is not None and linea_esperada is not None:
+        if abs(float(ca["linea"]) - float(linea_esperada)) > 1e-6:
+            return {"completo": False, "motivo": "LINEA_DISTINTA_EN_CATALOGO", "p_a": None, "p_b": None, "vig": None, "bookmaker_ref": None}
+    if cb and cb.get("linea") is not None and linea_esperada is not None:
+        if abs(float(cb["linea"]) - float(linea_esperada)) > 1e-6:
+            return {"completo": False, "motivo": "LINEA_DISTINTA_EN_CATALOGO", "p_a": None, "p_b": None, "vig": None, "bookmaker_ref": None}
+    if ca and cb and ca.get("linea") is not None and cb.get("linea") is not None:
+        if abs(float(ca["linea"]) - float(cb["linea"])) > 1e-6:
+            return {"completo": False, "motivo": "LINEAS_INCONSISTENTES_ENTRE_LADOS", "p_a": None, "p_b": None, "vig": None, "bookmaker_ref": None}
+
+    # 1. Usar lados_operador adjuntos a una cotización fresca y completa del mismo operador
+    for probe in (ca, cb):
+        if probe and probe.get("es_fresca") and not probe.get("es_obsoleta") and probe.get("mercado_completo"):
+            lados = probe.get("lados_operador") or {}
+            oa = lados.get(lado_op_a)
+            ob = lados.get(lado_op_b)
+            if oa and ob and min(float(oa), float(ob)) > 1.0:
+                pa, pb, vig = devig_2way(oa, ob)
+                if pa is not None:
+                    return {
+                        "completo": True, "motivo": None,
+                        "p_a": pa, "p_b": pb, "vig": vig,
+                        "o_ref_a": float(oa), "o_ref_b": float(ob),
+                        "bookmaker_ref": probe.get("bookmaker"),
+                        "fuente_ref": probe.get("fuente"),
+                        "metodo": "proporcional_2way_mismo_bookmaker",
+                    }
+
+    # 2. Ambos presentes directamente en el catálogo: exigir mismo bookmaker y misma captura/evento
+    if ca and cb and ca.get("es_fresca") and cb.get("es_fresca") and not ca.get("es_obsoleta") and not cb.get("es_obsoleta"):
+        if ca.get("bookmaker") and ca.get("bookmaker") == cb.get("bookmaker") and ca.get("event_id") == cb.get("event_id"):
+            pa, pb, vig = devig_2way(ca["valor"], cb["valor"])
+            if pa is not None:
+                return {
+                    "completo": True, "motivo": None,
+                    "p_a": pa, "p_b": pb, "vig": vig,
+                    "o_ref_a": float(ca["valor"]), "o_ref_b": float(cb["valor"]),
+                    "bookmaker_ref": ca.get("bookmaker"),
+                    "fuente_ref": ca.get("fuente"),
+                    "metodo": "proporcional_2way_mismo_bookmaker",
+                }
+        return {
+            "completo": False, "motivo": "BOOKMAKERS_DISTINTOS_EN_2WAY",
+            "p_a": None, "p_b": None, "vig": None, "bookmaker_ref": None,
+        }
+
+    return {
+        "completo": False, "motivo": "MERCADO_2WAY_INCOMPLETO",
+        "p_a": None, "p_b": None, "vig": None, "bookmaker_ref": None,
+    }
+
+
+def estado_sel(
+    tipo,
+    linea,
+    cuota,
+    cuota_est=False,
+    disc=None,
+    ventaja=None,
+    edge_pp=None,
+    *,
+    linea_mercado=None,
+    tipo_cuota=None,
+    motivo_rechazo=None,
+):
+    """Genera etiqueta legible manteniendo compatibilidad con tests heredados."""
+    tp_c = str(tipo_cuota or "").upper()
+    if tp_c == "OBSOLETA" or motivo_rechazo == "CUOTA_OBSOLETA":
+        return "BLOQUEADO_CUOTA_OBSOLETA"
+    if motivo_rechazo == "PAGO_ANTICIPADO_SIN_MODELO_TEMPORAL":
+        return "BLOQUEADO_SIN_MODELO_TEMPORAL_2G"
+    if motivo_rechazo == "HANDICAP_CON_PUSH_O_MEDIA_LIQUIDACION_NO_HABILITADO":
+        return "BLOQUEADO_LIQUIDACION_NO_BINARIA"
+    if motivo_rechazo in ("MERCADO_2WAY_INCOMPLETO", "BOOKMAKERS_DISTINTOS_EN_2WAY", "LINEAS_INCONSISTENTES_ENTRE_LADOS", "LINEA_DISTINTA_EN_CATALOGO"):
+        return f"BLOQUEADO_{motivo_rechazo}"
+    if tp_c == "SINTETICA" or motivo_rechazo == "CUOTA_SINTETICA_NO_EJECUTABLE":
+        return "AVISO: CUOTA_SINTETICA_NO_EJECUTABLE (solo análisis)"
+    if cuota_est or cuota is None or float(cuota) <= 1.0:
         return "BLOQUEADO_SIN_CUOTA_REAL"
-    if tipo == "over" and linea <= LOW_LINE:
-        return f"BLOQUEADO LÍNEA BAJA (≤{LOW_LINE} goles)"
-    if cuota < ODDS_MIN or cuota > ODDS_MAX:
-        return f"BLOQUEADO FUERA DE RANGO ({cuota:.2f})"
+    if tipo == "over":
+        bloq_ll, msg_ll = evaluar_candado_low_line(linea, linea_mercado)
+        if bloq_ll:
+            return msg_ll
+    if float(cuota) < ODDS_MIN or float(cuota) > ODDS_MAX:
+        return f"BLOQUEADO FUERA DE RANGO ({float(cuota):.2f})"
     av = []
     if disc:
         av.append(disc)
-    if edge_pp is not None and abs(edge_pp) > 0.15:
+    if edge_pp is not None and abs(edge_pp) > MAX_EDGE_PP:
         av.append(f"DISCREPANCIA EXTREMA ({edge_pp*100:+.1f} pp)")
     if ventaja is not None and ventaja <= 0:
         av.append(f"sin +EV ({ventaja*100:+.1f}%)")
     elif ventaja is not None and ventaja < MIN_EV:
         av.append(f"DESCARTADO_POR_EV_BAJO ({ventaja*100:+.1f}%)")
+    if motivo_rechazo == "PROBABILIDAD_MENOR_50PCT":
+        av.append("prob < 50%")
+    elif motivo_rechazo == "CORRELACION_MISMO_PARTIDO":
+        av.append("DESCARTADO_CORRELACION_PARTIDO")
     return ("AVISO: " + "; ".join(av)) if av else "LUZ VERDE"
 
 
 def bloqueado(est):
-    return est.startswith("BLOQUEADO") or est.startswith("EN CUARENTENA")
+    s = str(est or "")
+    return s.startswith("BLOQUEADO") or s.startswith("EN CUARENTENA")
+
+
+def _armar_registro_seleccion(
+    *,
+    tipo: str,
+    seleccion: str,
+    categoria_regla: str,
+    linea_principal: float,
+    linea_mercado: float | None,
+    p_esc1: float,
+    p_esc2: float,
+    prob_novig: float | None,
+    w_mod: float,
+    cot: dict | None,
+    cot_obs: dict | None,
+    bookmaker_ref: str | None,
+    cuota_ref: float | None,
+    metodo_devig: str,
+    mercado_completo_devig: bool,
+    motivo_incompleto: str | None = None,
+    alerta_tot: str | None = None,
+    vig: float | None = None,
+    forzar_rechazo: str | None = None,
+    cuota_sintetica_dutching: float | None = None,
+    extra: dict | None = None,
+) -> dict:
+    """Construye una selección con todos los campos estructurados de las Tareas 9 y 10 sin inventar precios."""
+    p_cons = min(float(p_esc1), float(p_esc2))
+    if prob_novig is not None and 0.0 < float(prob_novig) < 1.0:
+        p_final = round(w_mod * p_cons + (1.0 - w_mod) * float(prob_novig), 4)
+        edge_pp = round(p_final - float(prob_novig), 4)
+    else:
+        p_final = round(p_cons, 4)
+        edge_pp = None
+
+    # Determinar estado de la cotización según el catálogo estructurado
+    if cot is not None:
+        tp_cuota = str(cot.get("tipo_cuota") or "DIRECTA").upper()
+        c_dir = bool(cot.get("es_directa") and not cot.get("es_sintetica") and not cot.get("es_obsoleta"))
+        c_sint = bool(cot.get("es_sintetica"))
+        c_fres = bool(cot.get("es_fresca") and not cot.get("es_obsoleta"))
+        c_obs = bool(cot.get("es_obsoleta") or not c_fres)
+        fuente = cot.get("fuente")
+        ev_id = cot.get("event_id")
+        cap_at = cot.get("captured_at")
+        bm_ref = bookmaker_ref or cot.get("bookmaker")
+        if c_dir and c_fres:
+            c_ref = float(cuota_ref) if cuota_ref is not None else float(cot["valor"])
+            mejor_ejec = float(cot.get("mejor_ejecutable") or cot["valor"])
+            bm_ejec = str(cot.get("mejor_bookmaker") or cot.get("bookmaker") or "") or None
+        else:
+            # Si es sintética u obsoleta, jamás simular que existe una cotización individual directa
+            c_ref = float(cuota_ref) if cuota_ref is not None else None
+            mejor_ejec = None
+            bm_ejec = None
+    elif cot_obs is not None:
+        tp_cuota = "OBSOLETA"
+        c_dir = False
+        c_sint = bool(cot_obs.get("es_sintetica"))
+        c_fres = False
+        c_obs = True
+        fuente = cot_obs.get("fuente")
+        ev_id = cot_obs.get("event_id")
+        cap_at = cot_obs.get("captured_at")
+        c_ref = None
+        bm_ref = bookmaker_ref or cot_obs.get("bookmaker")
+        mejor_ejec = None
+        bm_ejec = None
+    else:
+        tp_cuota = "ESTIMADA"
+        c_dir = False
+        c_sint = False
+        c_fres = False
+        c_obs = False
+        fuente = None
+        ev_id = None
+        cap_at = None
+        c_ref = float(cuota_ref) if cuota_ref is not None else None
+        bm_ref = bookmaker_ref
+        mejor_ejec = None
+        bm_ejec = None
+
+    # Verificar coherencia de línea en la cotización si el mercado tiene línea específica
+    linea_invalida = False
+    if cot is not None and linea_mercado is not None and cot.get("linea") is not None:
+        if abs(float(cot["linea"]) - float(linea_mercado)) > 1e-6:
+            linea_invalida = True
+            mejor_ejec = None
+            bm_ejec = None
+
+    # EV real SOLO cuando hay mejor_cuota_ejecutable directa, fresca, mercado completo y liquidación binaria válida
+    if forzar_rechazo == "HANDICAP_CON_PUSH_O_MEDIA_LIQUIDACION_NO_HABILITADO":
+        ev_real = None
+        ev_adj = None
+    elif forzar_rechazo == "PAGO_ANTICIPADO_SIN_MODELO_TEMPORAL":
+        ev_real = None
+        ev_adj = None
+    elif not mercado_completo_devig and categoria_regla in ("over", "under", "btts"):
+        ev_real = None
+        ev_adj = None
+    else:
+        ev_real = calcular_ev_binario(p_final, mejor_ejec)
+        ev_adj = calcular_ev_ajustado(ev_real, p_final, p_esc1, p_esc2)
+
+    # Árbol determinista de autorización y motivo_rechazo (Tarea 10)
+    autorizado = False
+    motivo = None
+
+    if forzar_rechazo:
+        motivo = forzar_rechazo
+    elif linea_invalida:
+        motivo = "LINEA_DISTINTA_EN_CATALOGO"
+    elif c_obs or tp_cuota == "OBSOLETA":
+        motivo = "CUOTA_OBSOLETA"
+    elif motivo_incompleto and not mercado_completo_devig:
+        motivo = motivo_incompleto
+    elif c_sint or tp_cuota == "SINTETICA":
+        motivo = "CUOTA_SINTETICA_NO_EJECUTABLE"
+    elif not c_dir or not c_fres or mejor_ejec is None:
+        motivo = "SIN_CUOTA_REAL"
+    elif categoria_regla == "over" and evaluar_candado_low_line(linea_principal, linea_mercado)[0]:
+        motivo = "BLOQUEADO_LINEA_BAJA"
+    elif mejor_ejec < ODDS_MIN or mejor_ejec > ODDS_MAX:
+        motivo = "BLOQUEADO_FUERA_DE_RANGO"
+    elif prob_novig is None or not (0.0 < float(prob_novig) < 1.0):
+        motivo = "SIN_PROBABILIDAD_MERCADO_NOVIG"
+    elif edge_pp is not None and abs(edge_pp) > MAX_EDGE_PP:
+        motivo = "DISCREPANCIA_EXTREMA"
+    elif ev_real is None or ev_real <= 0.0:
+        motivo = "EV_NO_POSITIVO"
+    elif ev_real < MIN_EV:
+        motivo = "EV_MENOR_MINIMO_2PCT"
+    elif p_final < MIN_PROB_AUT:
+        motivo = "PROBABILIDAD_MENOR_50PCT"
+    elif tipo not in MERCADOS_AUTORIZABLES and categoria_regla != "ah_binario":
+        motivo = "MERCADO_NO_AUTORIZADO"
+    else:
+        autorizado = True
+        motivo = None
+
+    # Compatibilidad numérica sin inventar ni simular cuotas individuales inexistentes:
+    # Solo cuando existe mejor_ejec directa y fresca se expone cuota ejecutable; en cualquier otro caso 0.0 + cuota_est=True.
+    if mejor_ejec is not None:
+        cuota_compat = round(mejor_ejec, 2)
+        cuota_est_compat = False
+    else:
+        cuota_compat = 0.0
+        cuota_est_compat = True
+
+    imp_compat = round(1.0 / mejor_ejec, 4) if mejor_ejec else (round(1.0 / c_ref, 4) if (c_ref and c_ref > 1.0) else 0.0)
+    ventaja_compat = ev_real if ev_real is not None else 0.0
+
+    est_txt = estado_sel(
+        categoria_regla, linea_principal, mejor_ejec, cuota_est_compat,
+        disc=alerta_tot, ventaja=ev_real, edge_pp=edge_pp,
+        linea_mercado=linea_mercado, tipo_cuota=tp_cuota, motivo_rechazo=motivo,
+    )
+
+    out = dict(
+        tipo=tipo,
+        seleccion=seleccion,
+        linea_alt=linea_mercado,
+        # Campos explícitos Tarea 9
+        prob_modelo_esc1=round(float(p_esc1), 4),
+        prob_modelo_esc2=round(float(p_esc2), 4),
+        prob_modelo_conservadora=round(p_cons, 4),
+        prob_mercado_novig=round(float(prob_novig), 4) if prob_novig is not None else None,
+        probabilidad_final=p_final,
+        cuota_referencia=round(c_ref, 3) if c_ref is not None else None,
+        mejor_cuota_ejecutable=round(mejor_ejec, 3) if mejor_ejec is not None else None,
+        ev_real=ev_real,
+        ev_ajustado=ev_adj,
+        # Campos explícitos Tarea 10
+        autorizado=autorizado,
+        motivo_rechazo=motivo,
+        tipo_cuota=tp_cuota,
+        cuota_directa=c_dir,
+        cuota_sintetica=c_sint,
+        cuota_fresca=c_fres,
+        cuota_obsoleta=c_obs,
+        bookmaker_referencia=bm_ref,
+        bookmaker_ejecutable=bm_ejec,
+        # Trazabilidad adicional catálogo Bloque 2
+        fuente_cuota=fuente,
+        bookmaker=bm_ejec or bm_ref,
+        cuota_captured_at=cap_at,
+        event_id_cuota=ev_id,
+        metodo_devig=metodo_devig,
+        mercado_completo=mercado_completo_devig,
+        cotizacion=cot if cot is not None else cot_obs,
+        # Campos heredados compatibles (historial.py, excel.py, index.html)
+        p1=round(float(p_esc1), 4),
+        p2=round(float(p_esc2), 4),
+        prob=p_final,
+        prob_novig=round(float(prob_novig), 4) if prob_novig is not None else None,
+        cuota=cuota_compat,
+        cuota_est=cuota_est_compat,
+        implicita=imp_compat,
+        edge_pp=edge_pp,
+        ventaja=ventaja_compat,
+        w_mod=w_mod,
+        vig=vig,
+        estado=est_txt,
+    )
+    if cuota_sintetica_dutching is not None:
+        out["cuota_sintetica_dutching"] = round(float(cuota_sintetica_dutching), 3)
+        out["ev_dutching_analitico"] = round(p_final * float(cuota_sintetica_dutching) - 1.0, 4)
+    if extra:
+        out.update(extra)
+    return out
+
+
+def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None):
+    """Evalúa todos los mercados consumiendo directamente el catálogo estructurado del Bloque 2."""
+    cat, obs_map = _normalizar_entrada_catalogo(catalogo_o_plano, obsoletas=obsoletas)
+
+    m1 = matriz_dixon_coles(proy["cal_h"], proy["cal_a"])
+    m2 = matriz_dixon_coles(proy["l5_h"], proy["l5_a"])
+    p1, p2 = probs_matriz(m1), probs_matriz(m2)
+    linea = float(g["dk"]["total"] or 2.5)
+    disc = round(proy["total"] - linea, 2)
+    alerta_tot = f"AVISO modelo difiere {disc:+.2f} goles de la línea" if abs(disc) > DISC_TOTAL else None
+
+    # TAREA 2: Devigging 1X2 respetando la jerarquía del catálogo y un único bookmaker
+    res_1x2 = resolver_devig_1x2(cat, g.get("dk"))
+    nvh, nvd, nva, vig = res_1x2["p_home"], res_1x2["p_draw"], res_1x2["p_away"], res_1x2["vig"]
+
+    n_eff = max(1, int(n_muestra or 4))
+    k_liga = 14.0 if g.get("liga") in ("uefa.champions", "uefa.europa") else 8.0
+    w_mod = round(n_eff / (n_eff + k_liga), 4)
+
+    # Matriz implícita de anclaje cuando no existe mercado 2-way específico
+    share_h = (nvh / (nvh + nva)) if (nvh and nva and (nvh + nva) > 0) else 0.55
+    mkt_h = max(0.40, linea * share_h)
+    mkt_a = max(0.35, linea * (1.0 - share_h))
+    mm = matriz_dixon_coles(mkt_h, mkt_a)
+    pm = probs_matriz(mm)
+
+    sel = []
+
+    # 1. TAREA 3: Doble Oportunidad (separa estrictamente probabilidad 1X2 sin margen, dutching sintético y mercado directo)
+    fav_home = p1["p_home"] >= p1["p_away"]
+    t_fav = g["home"]["nombre"] if fav_home else g["away"]["nombre"]
+    k_dc = "dc_1x" if fav_home else "dc_x2"
+    lbl_dc = f"{t_fav} o Empate (1X)" if fav_home else f"{t_fav} o Empate (X2)"
+    p1_dc = p1["p_1x"] if fav_home else p1["p_x2"]
+    p2_dc = p2["p_1x"] if fav_home else p2["p_x2"]
+
+    if nvh is not None and nvd is not None and nva is not None:
+        pm_dc = round((nvh + nvd) if fav_home else (nva + nvd), 4)
+        met_dc = res_1x2["metodo"]
+        bm_dc_ref = res_1x2["bookmaker"]
+        comp_dc = True
+    else:
+        pm_dc = round(pm["p_1x"] if fav_home else pm["p_x2"], 4)
+        met_dc = "fallback_matriz_linea"
+        bm_dc_ref = None
+        comp_dc = False
+
+    o1_ref, ox_ref, o2_ref = res_1x2["o1"], res_1x2["ox"], res_1x2["o2"]
+    dutch_val = None
+    if fav_home and o1_ref and ox_ref:
+        dutch_val = (o1_ref * ox_ref) / (o1_ref + ox_ref)
+    elif (not fav_home) and o2_ref and ox_ref:
+        dutch_val = (o2_ref * ox_ref) / (o2_ref + ox_ref)
+
+    cot_dc = cat.get(k_dc)
+    if cot_dc and cot_dc.get("es_sintetica") and dutch_val is None:
+        dutch_val = cot_dc.get("valor")
+    cuota_directa_dc = float(cot_dc["valor"]) if (cot_dc and cot_dc.get("es_directa") and cot_dc.get("es_fresca")) else None
+
+    sel.append(_armar_registro_seleccion(
+        tipo="Doble Oportunidad",
+        seleccion=lbl_dc,
+        categoria_regla="lado",
+        linea_principal=linea,
+        linea_mercado=None,
+        p_esc1=p1_dc,
+        p_esc2=p2_dc,
+        prob_novig=pm_dc if comp_dc or cot_dc else None,
+        w_mod=w_mod,
+        cot=cot_dc,
+        cot_obs=obs_map.get(k_dc),
+        bookmaker_ref=bm_dc_ref,
+        cuota_ref=cuota_directa_dc,
+        metodo_devig=met_dc,
+        mercado_completo_devig=bool(comp_dc or (cot_dc and cot_dc.get("mercado_completo"))),
+        vig=vig,
+        cuota_sintetica_dutching=dutch_val,
+        extra={"cuota_directa_mercado": cuota_directa_dc},
+    ))
+
+    # 2. TAREA 6: Pago Anticipado 2G — Simétrico para favorito local Y visitante, pero DESACTIVADO como ejecutable
+    p1_2g = p1["p_home_2g"] if fav_home else p1["p_away_2g"]
+    p2_2g = p2["p_home_2g"] if fav_home else p2["p_away_2g"]
+    p_win_90_1 = p1["p_home"] if fav_home else p1["p_away"]
+    p_win_90_2 = p2["p_home"] if fav_home else p2["p_away"]
+    if p1_2g >= 0.68:
+        k_ml = "ml_local" if fav_home else "ml_visita"
+        pm_ml = (nvh if fav_home else nva) if res_1x2["completo"] else (pm["p_home"] if fav_home else pm["p_away"])
+        cot_ml = cat.get(k_ml)
+        sel.append(_armar_registro_seleccion(
+            tipo="Ganador (2 Goles)",
+            seleccion=f"{t_fav} Ganador (Pago Ant. 2G)",
+            categoria_regla="lado_2g",
+            linea_principal=linea,
+            linea_mercado=None,
+            p_esc1=p_win_90_1,
+            p_esc2=p_win_90_2,
+            prob_novig=pm_ml,
+            w_mod=w_mod,
+            cot=cot_ml,
+            cot_obs=obs_map.get(k_ml),
+            bookmaker_ref=res_1x2["bookmaker"],
+            cuota_ref=cot_ml["valor"] if cot_ml else None,
+            metodo_devig=res_1x2["metodo"],
+            mercado_completo_devig=res_1x2["completo"],
+            vig=vig,
+            forzar_rechazo="PAGO_ANTICIPADO_SIN_MODELO_TEMPORAL",
+            extra={
+                "prob_2g_heuristica_exploratoria": round(min(p1_2g, p2_2g), 4),
+                "favorito_lado": "home" if fav_home else "away",
+            },
+        ))
+
+    # 3. TAREA 4: Totales UNDER (3.5 y 2.5) con par coherente del mismo bookmaker y línea idéntica
+    adj_u, mot_u = ajuste_situacional("under", proy, linea)
+    for ln_u, key_u, tipo_u, lbl_u in (
+        (3.5, "p_u35", "Total UNDER 3.5", "Under 3.5 Goles"),
+        (2.5, "p_u25", "Total UNDER 2.5", "Under 2.5 Goles"),
+    ):
+        suf = int(ln_u * 10)
+        ku, ko = f"under{suf}", f"over{suf}"
+        pu1, pu2 = min(0.92, p1[key_u] + adj_u), min(0.92, p2[key_u] + adj_u)
+        par_u = resolver_par_2way(cat, ku, ko, lado_op_a="under", lado_op_b="over", linea_esperada=ln_u)
+        cot_u = cat.get(ku)
+        # Compatibilidad con llamadas planas donde solo se pasó un lado (ej. test_06 dc_1x/under35)
+        es_compat_un_lado = bool(cot_u and cot_u.get("fuente") == "plano_compat" and ko not in cat)
+        pm_u = par_u["p_a"] if par_u["completo"] else (pm[key_u] if es_compat_un_lado else None)
+        comp_u = par_u["completo"] or es_compat_un_lado
+        mot_inc_u = None if comp_u else (par_u["motivo"] if (cot_u or cat.get(ko)) else None)
+
+        sel.append(_armar_registro_seleccion(
+            tipo=tipo_u,
+            seleccion=lbl_u,
+            categoria_regla="under",
+            linea_principal=linea,
+            linea_mercado=ln_u,
+            p_esc1=pu1,
+            p_esc2=pu2,
+            prob_novig=pm_u,
+            w_mod=w_mod,
+            cot=cot_u,
+            cot_obs=obs_map.get(ku),
+            bookmaker_ref=par_u.get("bookmaker_ref"),
+            cuota_ref=par_u.get("o_ref_a") if par_u["completo"] else (cot_u["valor"] if cot_u else None),
+            metodo_devig=par_u.get("metodo") or ("fallback_plano_compat" if es_compat_un_lado else "mercado_2way_incompleto"),
+            mercado_completo_devig=comp_u,
+            motivo_incompleto=mot_inc_u,
+            alerta_tot=alerta_tot,
+            vig=par_u.get("vig"),
+            extra={"base1": p1[key_u], "base2": p2[key_u], "adj": adj_u, "motivo": mot_u},
+        ))
+
+    # 4. TAREA 4 & TAREA 5: Totales OVER (1.5 y 2.5) con candado LOW_LINE diferenciado y mejor_ejecutable
+    adj_o, mot_o = ajuste_situacional("over", proy, linea)
+    for ln_o, key_o, tipo_o, lbl_o in (
+        (1.5, "p_o15", "Total OVER 1.5", "Over 1.5 Goles"),
+        (2.5, "p_o25", "Total OVER 2.5", "Over 2.5 Goles"),
+    ):
+        suf = int(ln_o * 10)
+        ko, ku = f"over{suf}", f"under{suf}"
+        po1, po2 = min(0.92, p1[key_o] + adj_o), min(0.92, p2[key_o] + adj_o)
+        par_o = resolver_par_2way(cat, ko, ku, lado_op_a="over", lado_op_b="under", linea_esperada=ln_o)
+        cot_o = cat.get(ko)
+        es_compat_un_lado = bool(cot_o and cot_o.get("fuente") == "plano_compat" and ku not in cat)
+        pm_o = par_o["p_a"] if par_o["completo"] else (pm[key_o] if es_compat_un_lado else None)
+        comp_o = par_o["completo"] or es_compat_un_lado
+        mot_inc_o = None if comp_o else (par_o["motivo"] if (cot_o or cat.get(ku)) else None)
+
+        sel.append(_armar_registro_seleccion(
+            tipo=tipo_o,
+            seleccion=lbl_o,
+            categoria_regla="over",
+            linea_principal=linea,
+            linea_mercado=ln_o,
+            p_esc1=po1,
+            p_esc2=po2,
+            prob_novig=pm_o,
+            w_mod=w_mod,
+            cot=cot_o,
+            cot_obs=obs_map.get(ko),
+            bookmaker_ref=par_o.get("bookmaker_ref"),
+            cuota_ref=par_o.get("o_ref_a") if par_o["completo"] else (cot_o["valor"] if cot_o else None),
+            metodo_devig=par_o.get("metodo") or ("fallback_plano_compat" if es_compat_un_lado else "mercado_2way_incompleto"),
+            mercado_completo_devig=comp_o,
+            motivo_incompleto=mot_inc_o,
+            alerta_tot=alerta_tot,
+            vig=par_o.get("vig"),
+            extra={"base1": p1[key_o], "base2": p2[key_o], "adj": adj_o, "motivo": mot_o},
+        ))
+
+    # 5. TAREA 4: Ambos Marcan (BTTS) evaluando ambos lados con un único bookmaker
+    par_bt = resolver_par_2way(cat, "btts_si", "btts_no", lado_op_a="si", lado_op_b="no", linea_esperada=None)
+    cand_si = _armar_registro_seleccion(
+        tipo="Ambos Marcan",
+        seleccion="Ambos Marcan — SÍ",
+        categoria_regla="btts",
+        linea_principal=linea,
+        linea_mercado=None,
+        p_esc1=p1["p_btts"],
+        p_esc2=p2["p_btts"],
+        prob_novig=par_bt["p_a"] if par_bt["completo"] else None,
+        w_mod=w_mod,
+        cot=cat.get("btts_si"),
+        cot_obs=obs_map.get("btts_si"),
+        bookmaker_ref=par_bt.get("bookmaker_ref"),
+        cuota_ref=par_bt.get("o_ref_a") if par_bt["completo"] else (cat["btts_si"]["valor"] if "btts_si" in cat else None),
+        metodo_devig=par_bt.get("metodo") or "mercado_2way_incompleto",
+        mercado_completo_devig=par_bt["completo"],
+        motivo_incompleto=None if par_bt["completo"] else (par_bt["motivo"] if ("btts_si" in cat or "btts_no" in cat) else None),
+        vig=par_bt.get("vig"),
+    )
+    cand_no = _armar_registro_seleccion(
+        tipo="Ambos Marcan",
+        seleccion="Ambos Marcan — NO",
+        categoria_regla="btts",
+        linea_principal=linea,
+        linea_mercado=None,
+        p_esc1=1.0 - p1["p_btts"],
+        p_esc2=1.0 - p2["p_btts"],
+        prob_novig=par_bt["p_b"] if par_bt["completo"] else None,
+        w_mod=w_mod,
+        cot=cat.get("btts_no"),
+        cot_obs=obs_map.get("btts_no"),
+        bookmaker_ref=par_bt.get("bookmaker_ref"),
+        cuota_ref=par_bt.get("o_ref_b") if par_bt["completo"] else (cat["btts_no"]["valor"] if "btts_no" in cat else None),
+        metodo_devig=par_bt.get("metodo") or "mercado_2way_incompleto",
+        mercado_completo_devig=par_bt["completo"],
+        motivo_incompleto=None if par_bt["completo"] else (par_bt["motivo"] if ("btts_si" in cat or "btts_no" in cat) else None),
+        vig=par_bt.get("vig"),
+    )
+    # Si uno de los lados está autorizado (o ambos, eligiendo mayor EV), priorizarlo; si no, lado de mayor prob
+    if cand_si["autorizado"] and not cand_no["autorizado"]:
+        sel.append(cand_si)
+    elif cand_no["autorizado"] and not cand_si["autorizado"]:
+        sel.append(cand_no)
+    elif cand_si["autorizado"] and cand_no["autorizado"]:
+        sel.append(cand_si if (cand_si["ev_real"] or 0) >= (cand_no["ev_real"] or 0) else cand_no)
+    else:
+        sel.append(cand_si if p1["p_btts"] >= 0.50 else cand_no)
+
+    # 6. TAREA 7: Hándicaps conectados a claves ah_* (validando liquidación binaria exacta vs líneas con push/media)
+    dog_side = "away" if fav_home else "home"
+    dog_key_default = f"ah_{dog_side}_+1.5"
+    claves_ah = sorted(k for k in set(cat.keys()) | set(obs_map.keys()) if _RE_AH_KEY.match(k))
+    if dog_key_default not in claves_ah:
+        claves_ah.insert(0, dog_key_default)
+
+    for k_ah in claves_ah:
+        m_ah = _RE_AH_KEY.match(k_ah)
+        if not m_ah:
+            continue
+        side_ah = m_ah.group(1).lower()
+        ln_ah = float(m_ah.group(2))
+        eq_nom = g["home"]["nombre"] if side_ah == "home" else g["away"]["nombre"]
+        sign_s = "+" if ln_ah > 0 else ""
+        tipo_ah = f"Hándicap {sign_s}{ln_ah:g}"
+        lbl_ah = f"{eq_nom} {sign_s}{ln_ah:g} Goles"
+
+        # Comprobar si la línea es binaria pura (fracción exacta .5 -> sin push ni media liquidación)
+        frac = round(abs(ln_ah) % 1.0, 4)
+        es_binario_puro = abs(frac - 0.5) < 1e-6
+
+        def _prob_ah_matriz(mat):
+            acc = 0.0
+            for i in range(len(mat)):
+                for j in range(len(mat)):
+                    diff = (i - j) if side_ah == "home" else (j - i)
+                    if (diff + ln_ah) > 0:
+                        acc += mat[i][j]
+            return acc
+
+        p_ah1 = _prob_ah_matriz(m1)
+        p_ah2 = _prob_ah_matriz(m2)
+        pm_ah_mat = _prob_ah_matriz(mm)
+
+        opp_side = "away" if side_ah == "home" else "home"
+        opp_ln = -ln_ah
+        opp_sign = "+" if opp_ln > 0 else ""
+        k_opp = f"ah_{opp_side}_{opp_sign}{opp_ln:g}"
+        par_ah = resolver_par_2way(cat, k_ah, k_opp, lado_op_a=side_ah, lado_op_b=opp_side, linea_esperada=None)
+        cot_ah = cat.get(k_ah)
+        pm_ah = par_ah["p_a"] if par_ah["completo"] else (pm_ah_mat if cot_ah else None)
+
+        sel.append(_armar_registro_seleccion(
+            tipo=tipo_ah,
+            seleccion=lbl_ah,
+            categoria_regla="ah_binario" if es_binario_puro else "ah_no_binario",
+            linea_principal=linea,
+            linea_mercado=ln_ah,
+            p_esc1=p_ah1,
+            p_esc2=p_ah2,
+            prob_novig=pm_ah,
+            w_mod=w_mod,
+            cot=cot_ah,
+            cot_obs=obs_map.get(k_ah),
+            bookmaker_ref=par_ah.get("bookmaker_ref") or res_1x2["bookmaker"],
+            cuota_ref=par_ah.get("o_ref_a") if par_ah["completo"] else (cot_ah["valor"] if cot_ah else None),
+            metodo_devig=par_ah.get("metodo") or ("anclaje_matriz_1x2" if cot_ah else "sin_cuota_handicap"),
+            mercado_completo_devig=bool(par_ah["completo"] or cot_ah),
+            forzar_rechazo=None if es_binario_puro else "HANDICAP_CON_PUSH_O_MEDIA_LIQUIDACION_NO_HABILITADO",
+        ))
+
+    # TAREA 10 & 11: No duplicación de recomendaciones autorizadas en el mismo partido
+    autorizadas = [s for s in sel if s["autorizado"]]
+    if len(autorizadas) > 1:
+        autorizadas.sort(key=lambda x: (-(x["ev_ajustado"] or -999.0), -(x["ev_real"] or -999.0)))
+        for desc in autorizadas[1:]:
+            desc["autorizado"] = False
+            desc["motivo_rechazo"] = "CORRELACION_MISMO_PARTIDO"
+            desc["estado"] = estado_sel(
+                "lado", linea, desc["mejor_cuota_ejecutable"], desc["cuota_est"],
+                ventaja=desc["ev_real"], edge_pp=desc["edge_pp"],
+                tipo_cuota=desc["tipo_cuota"], motivo_rechazo="CORRELACION_MISMO_PARTIDO",
+            )
+
+    return sel, p1, p2
 
 
 def sugerir_props(g, proy, pl_h, pl_a, lg):
-    """Player Props de Fútbol con Binomial Negativa (NB2): Porteros (Atajadas), Remates Totales y A Puerta."""
+    """TAREA 8: Player Props exploratorios con distribución NB2 (SIN cuota ficticia 1.45 ni EV artificial)."""
     candidatos = []
     for side, pl, fat, lam_eq, lam_lg, lam_opp, lam_opp_lg in (
         ("home", pl_h, proy["fat_h"], proy["cal_h"], lg["lg_home"], proy["cal_a"], lg["lg_away"]),
@@ -366,37 +1042,50 @@ def sugerir_props(g, proy, pl_h, pl_a, lg):
                 partido=g["partido"], liga=g["liga_nombre"], liga_slug=g["liga"],
                 hora=g["hora"], estado_g=g["estado"],
                 equipo=eq["nombre"], logo=eq["logo"], jugador=p["nombre"],
-                cuota=1.45, fatiga=fat, filtro=filtro,
+                cuota=None,
+                cuota_referencia=None,
+                mejor_cuota_ejecutable=None,
+                tipo_cuota="ESTIMADA",
+                cuota_est=True,
+                cuota_directa=False,
+                cuota_sintetica=False,
+                cuota_fresca=False,
+                ev_real=None,
+                ev_ajustado=None,
+                stake_pct=0.0,
+                autorizado=False,
+                motivo_rechazo="SIN_CUOTA_EJECUTABLE_PROP",
+                fatiga=fat, filtro=filtro,
             )
-            # 1. Porteros: Atajadas (NB2 con r=3.0 por alta sobredispersión)
+            # 1. Porteros: Atajadas (NB2 con r=3.0)
             sv = p.get("sv_pg", 0) * mult_def
             if sv >= 2.2:
-                pr = max(0.05, min(0.92, nb2_over(2, sv, r=3.0) - pen))
+                pr = round(max(0.05, min(0.92, nb2_over(2, sv, r=3.0) - pen)), 4)
                 candidatos.append(dict(base, cat="PORTEROS", prop="Over 1.5 Atajadas", linea=1.5,
-                                       promedio=f"{p['sv_pg']:.1f} Ataj/PJ ({p['pj']} PJ)", prob=round(pr, 4)))
+                                       promedio=f"{p['sv_pg']:.1f} Ataj/PJ ({p['pj']} PJ)", prob=pr, probabilidad_final=pr))
             if sv >= 3.3:
-                pr = max(0.05, min(0.92, nb2_over(3, sv, r=3.0) - pen))
+                pr = round(max(0.05, min(0.92, nb2_over(3, sv, r=3.0) - pen)), 4)
                 candidatos.append(dict(base, cat="PORTEROS", prop="Over 2.5 Atajadas", linea=2.5,
-                                       promedio=f"{p['sv_pg']:.1f} Ataj/PJ ({p['pj']} PJ)", prob=round(pr, 4)))
+                                       promedio=f"{p['sv_pg']:.1f} Ataj/PJ ({p['pj']} PJ)", prob=pr, probabilidad_final=pr))
             # 2. Remates Totales (NB2 con r=4.0)
             sh = p.get("sh_pg", 0) * mult_atk
             if sh >= 2.2:
-                pr = max(0.05, min(0.92, nb2_over(2, sh, r=4.0) - pen))
+                pr = round(max(0.05, min(0.92, nb2_over(2, sh, r=4.0) - pen)), 4)
                 candidatos.append(dict(base, cat="REMATES", prop="Over 1.5 Remates", linea=1.5,
-                                       promedio=f"{p['sh_pg']:.1f} Rem/PJ ({p['pj']} PJ)", prob=round(pr, 4)))
+                                       promedio=f"{p['sh_pg']:.1f} Rem/PJ ({p['pj']} PJ)", prob=pr, probabilidad_final=pr))
             if sh >= 3.4:
-                pr = max(0.05, min(0.92, nb2_over(3, sh, r=4.0) - pen))
+                pr = round(max(0.05, min(0.92, nb2_over(3, sh, r=4.0) - pen)), 4)
                 candidatos.append(dict(base, cat="REMATES", prop="Over 2.5 Remates", linea=2.5,
-                                       promedio=f"{p['sh_pg']:.1f} Rem/PJ ({p['pj']} PJ)", prob=round(pr, 4)))
+                                       promedio=f"{p['sh_pg']:.1f} Rem/PJ ({p['pj']} PJ)", prob=pr, probabilidad_final=pr))
             # 3. Remates a Puerta (NB2 con r=4.5)
             sot = p.get("sot_pg", 0) * mult_atk
             if sot >= 0.9:
-                pr = max(0.05, min(0.92, nb2_over(1, sot, r=4.5) - pen))
+                pr = round(max(0.05, min(0.92, nb2_over(1, sot, r=4.5) - pen)), 4)
                 candidatos.append(dict(base, cat="A PUERTA", prop="Over 0.5 Remates a Puerta", linea=0.5,
-                                       promedio=f"{p['sot_pg']:.1f} SoT/PJ ({p['pj']} PJ)", prob=round(pr, 4)))
+                                       promedio=f"{p['sot_pg']:.1f} SoT/PJ ({p['pj']} PJ)", prob=pr, probabilidad_final=pr))
             if sot >= 1.9:
-                pr = max(0.05, min(0.92, nb2_over(2, sot, r=4.5) - pen))
+                pr = round(max(0.05, min(0.92, nb2_over(2, sot, r=4.5) - pen)), 4)
                 candidatos.append(dict(base, cat="A PUERTA", prop="Over 1.5 Remates a Puerta", linea=1.5,
-                                       promedio=f"{p['sot_pg']:.1f} SoT/PJ ({p['pj']} PJ)", prob=round(pr, 4)))
+                                       promedio=f"{p['sot_pg']:.1f} SoT/PJ ({p['pj']} PJ)", prob=pr, probabilidad_final=pr))
     candidatos.sort(key=lambda x: -x["prob"])
     return candidatos

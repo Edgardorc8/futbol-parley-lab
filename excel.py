@@ -71,10 +71,14 @@ def generar_excel(analisis, fecha, path):
         for s in a["sel"]:
             if not s["tipo"].startswith("Total"):
                 continue
+            cuo_txt = f"{s['mejor_cuota_ejecutable']:.2f}" if s.get("mejor_cuota_ejecutable") else (
+                f"{s['cuota']:.2f}" if (s.get("cuota") and s["cuota"] > 1.0 and not s.get("cuota_est")) else "SIN CUOTA"
+            )
+            ev_val = s.get("ev_real") if "ev_real" in s else s.get("ventaja")
             filas.append([a["g"]["liga_nombre"], a["g"]["partido"], a["g"]["dk"]["total"], s["seleccion"],
                           a["proy"]["total"], a["proy"]["l5_total"], s["base1"], s["base2"], s["adj"],
-                          s["motivo"], s["p1"], s["p2"], f"{s['cuota']}{' (est.)' if s['cuota_est'] else ''}",
-                          s["implicita"], s["ventaja"], s["estado"]])
+                          s["motivo"], s["p1"], s["p2"], cuo_txt,
+                          s["implicita"] if s.get("implicita") else None, ev_val, s["estado"]])
     ws = hoja(wb, "Poisson_DobleEscenario", "TOTALES PROTEGIDOS — POISSON DIXON-COLES DOBLE ESCENARIO",
               ["Liga", "Partido", "Línea", "Selección", "Λ 65/35", "Λ L5", "P1 Base", "P2 Base", "Ajuste",
                "Motivo", "Prob. Esc.1", "Prob. Esc.2", "Cuota", "Implícita", "Ventaja", "Estado"],
