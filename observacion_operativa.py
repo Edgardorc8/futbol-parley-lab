@@ -719,3 +719,71 @@ def generar_informe_observacion(db_path: Path | str | None = None, *, persistir:
                 ),
             )
     return informe
+
+
+def obtener_monitorizacion_operativa(db_path: Path | str | None = None) -> dict:
+    """Indicadores de monitorización operativa de solo lectura (sin exponer secretos)."""
+    target = Path(db_path or H.DB)
+    res_cap = obtener_resumen_capturas(target)
+    res_liq = obtener_resumen_liquidaciones(target)
+    mots = obtener_motivos_exclusion(target)
+    coh = clasificar_cohortes(target)
+
+    ult_jornada = None
+    ult_cap = None
+    ult_liq = None
+    errores_int = []
+    act_info = {"activa": False, "activacion_capturas_at": None, "code_version": None, "config_version": None}
+
+    if target.exists():
+        c = _conn_ro(target)
+        try:
+            try:
+                r = c.execute("SELECT MAX(fecha) AS uf FROM picks").fetchone()
+                ult_jornada = r["uf"] if r else None
+            except sqlite3.OperationalError:
+                pass
+            try:
+                r = c.execute("SELECT capture_uid, prediccion_at, game_id, fecha_partido FROM predicciones_capturas ORDER BY id DESC LIMIT 1").fetchone()
+                ult_cap = dict(r) if r else None
+            except sqlite3.OperationalError:
+                pass
+            try:
+                r = c.execute("SELECT MAX(liquidado_at) AS ul FROM picks WHERE liquidado_at IS NOT NULL").fetchone()
+                ult_liq = r["ul"] if r else None
+            except sqlite3.OperationalError:
+                pass
+            try:
+                errores_int = [dict(r) for r in c.execute("SELECT etapa, mensaje_sanitizado, fecha, created_at FROM errores_integracion ORDER BY id DESC LIMIT 20").fetchall()]
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cfg = {
+                    r["clave"]: r["valor"]
+                    for r in c.execute(
+                        "SELECT clave, valor FROM config_operativa WHERE clave IN ('activacion_capturas_at','activacion_code_version','activacion_config_version')"
+                    ).fetchall()
+                }
+                act_info = {
+                    "activa": bool(cfg.get("activacion_capturas_at")),
+                    "activacion_capturas_at": cfg.get("activacion_capturas_at"),
+                    "code_version": cfg.get("activacion_code_version"),
+                    "config_version": cfg.get("activacion_config_version"),
+                }
+            except sqlite3.OperationalError:
+                pass
+        finally:
+            c.close()
+
+    return {
+        "activacion": act_info,
+        "ultima_jornada_procesada": ult_jornada,
+        "ultima_captura_generada": ult_cap,
+        "capturas_nuevas": res_cap["total_capturas"],
+        "picks_elegibles": coh["cohortes"]["OPERATIVOS_ELEGIBLES"],
+        "picks_sin_captura": res_cap["picks_operativos_sin_captura"],
+        "motivos_exclusion": mots,
+        "capturas_pendientes": res_liq["predicciones_pendientes"],
+        "errores_integracion": errores_int,
+        "ultima_liquidacion_procesada": ult_liq,
+    }

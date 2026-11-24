@@ -477,6 +477,29 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             BEGIN
                 SELECT RAISE(ABORT, 'CAPTURA_PREDICCION_INMUTABLE');
             END""")
+        c.execute("""CREATE TABLE IF NOT EXISTS config_operativa (
+            clave TEXT PRIMARY KEY,
+            valor TEXT NOT NULL,
+            actualizado_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS auditoria_activacion (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            evento TEXT NOT NULL,
+            activacion_at TEXT NOT NULL,
+            activacion_anterior TEXT,
+            code_version TEXT NOT NULL,
+            config_version TEXT NOT NULL,
+            motivo TEXT NOT NULL,
+            origen TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS errores_integracion (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            etapa TEXT NOT NULL,
+            mensaje_sanitizado TEXT NOT NULL,
+            fecha TEXT,
+            created_at TEXT NOT NULL
+        )""")
         c.execute("CREATE INDEX IF NOT EXISTS idx_odds_game ON odds_snapshots(game_id)")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_capture_id ON odds_snapshots(capture_id) WHERE capture_id IS NOT NULL")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_snap_dedup ON odds_snapshots(game_id, mercado, seleccion, COALESCE(linea, -999.0), bookmaker, captured_at_utc) WHERE mercado IS NOT NULL")
@@ -960,6 +983,88 @@ def registrar_captura_prediccion_inmutable(cap: dict) -> dict:
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
         return _insertar_captura_inmutable_en_conn(c, cap)
+
+
+def activar_capturas_operativas(
+    *,
+    motivo: str = "Activación operativa de capturas inmutables",
+    origen: str = "admin_token_verificado",
+    reactivar: bool = False,
+    activacion_at: str | None = None,
+) -> dict:
+    """Registra de forma auditable activacion_capturas_at en UTC sin sobrescribir silenciosamente."""
+    ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    ts_act = _normalizar_utc_iso(activacion_at) if activacion_at else ahora_utc
+    if not ts_act:
+        raise ValueError("Timestamp de activación inválido.")
+    mot_limpio = str(motivo or "Activación operativa").strip()[:200]
+    orig_limpio = str(origen or "admin_api").strip()[:60]
+
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        prev = c.execute("SELECT valor FROM config_operativa WHERE clave='activacion_capturas_at'").fetchone()
+        prev_val = prev["valor"] if prev else None
+        if prev_val is not None and not reactivar:
+            raise ValueError(
+                f"Ya existe activación operativa ({prev_val}); requiere reactivar=True con auditoría explícita."
+            )
+        evento = "REACTIVACION" if prev_val is not None else "ACTIVACION"
+        for k, v in (
+            ("activacion_capturas_at", ts_act),
+            ("activacion_code_version", MODEL_VERSION),
+            ("activacion_config_version", CONFIG_VERSION),
+        ):
+            c.execute(
+                """INSERT INTO config_operativa (clave, valor, actualizado_at)
+                   VALUES (?,?,?)
+                   ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor, actualizado_at=excluded.actualizado_at""",
+                (k, v, ahora_utc),
+            )
+        c.execute(
+            """INSERT INTO auditoria_activacion
+               (evento, activacion_at, activacion_anterior, code_version, config_version, motivo, origen, created_at)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (evento, ts_act, prev_val, MODEL_VERSION, CONFIG_VERSION, mot_limpio, orig_limpio, ahora_utc),
+        )
+    return {
+        "ok": True,
+        "evento": evento,
+        "activacion_capturas_at": ts_act,
+        "activacion_anterior": prev_val,
+        "code_version": MODEL_VERSION,
+        "config_version": CONFIG_VERSION,
+    }
+
+
+def obtener_estado_activacion() -> dict:
+    """Devuelve el estado actual de activación y su historial de auditoría."""
+    with _conn() as c:
+        cfg = {
+            r["clave"]: r["valor"]
+            for r in c.execute(
+                "SELECT clave, valor FROM config_operativa WHERE clave IN ('activacion_capturas_at','activacion_code_version','activacion_config_version')"
+            ).fetchall()
+        }
+        evts = [dict(r) for r in c.execute("SELECT * FROM auditoria_activacion ORDER BY id DESC LIMIT 20").fetchall()]
+    return {
+        "activa": bool(cfg.get("activacion_capturas_at")),
+        "activacion_capturas_at": cfg.get("activacion_capturas_at"),
+        "code_version": cfg.get("activacion_code_version"),
+        "config_version": cfg.get("activacion_config_version"),
+        "auditoria": evts,
+    }
+
+
+def registrar_error_integracion(etapa: str, mensaje: object, fecha: str | None = None) -> None:
+    """Registra errores operativos sanitizados sin exponer secretos."""
+    ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    msg_limpio = F._sanitizar_texto(mensaje)[:400]
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute(
+            "INSERT INTO errores_integracion (etapa, mensaje_sanitizado, fecha, created_at) VALUES (?,?,?,?)",
+            (str(etapa)[:80], msg_limpio, str(fecha) if fecha else None, ahora_utc),
+        )
 
 
 def listar_capturas_prediccion(*, game_id: str | None = None, fecha: str | None = None) -> list[dict]:

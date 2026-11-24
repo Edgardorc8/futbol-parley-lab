@@ -651,6 +651,32 @@ def api_observacion_madurez():
         raise HTTPException(500, f"Error al consultar madurez estadística: {F._sanitizar_texto(e)}")
 
 
+@app.post("/api/config/activar_capturas")
+def api_activar_capturas(request: Request, payload: dict = Body(...)):
+    """Endpoint administrativo protegido para activar o reactivar capturas inmutables con auditoría."""
+    _verificar_autorizacion_admin(request)
+    if payload.get("confirmado") is not True:
+        raise HTTPException(400, "Activación rechazada: requiere confirmación explícita.")
+    try:
+        return H.activar_capturas_operativas(
+            motivo=str(payload.get("motivo") or "Activación operativa Bloque 6.3"),
+            origen="admin_token_verificado",
+            reactivar=bool(payload.get("reactivar", False)),
+            activacion_at=payload.get("activacion_at"),
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/observacion/monitor")
+def api_observacion_monitor():
+    """Indicadores de monitorización operativa de solo lectura."""
+    try:
+        return OO.obtener_monitorizacion_operativa()
+    except (sqlite3.Error, FileNotFoundError) as e:
+        raise HTTPException(500, f"Error al consultar monitorización operativa: {F._sanitizar_texto(e)}")
+
+
 @app.get("/api/excel")
 def excel(fecha: str = None):
     f = _fecha(fecha)
