@@ -1,7 +1,9 @@
 """Web local: python server.py  ->  http://localhost:8001 (V3 — Bloque 5: API Operativa Completa)."""
 import csv
 import datetime as dt
+import hmac
 import io
+import os
 import statistics
 import sys
 import threading
@@ -11,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
 import diagnostico as D
@@ -301,9 +303,39 @@ def jornada(fecha: str = None, refrescar: bool = False):
     )
 
 
+def _verificar_autorizacion_admin(request: Request) -> None:
+    """Valida token administrativo en entorno (sin secretos por defecto) y origen local."""
+    token_cfg = os.environ.get("FPL_ADMIN_TOKEN", "").strip()
+    if not token_cfg:
+        raise HTTPException(
+            503,
+            "Endpoint administrativo deshabilitado: configure FPL_ADMIN_TOKEN en el entorno del servidor.",
+        )
+    origin = (request.headers.get("origin") or "").strip().lower()
+    if origin and not (
+        origin.startswith("http://127.0.0.1")
+        or origin.startswith("http://localhost")
+    ):
+        raise HTTPException(403, "Origen cross-site rechazado por protección CSRF.")
+
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    x_hdr = (request.headers.get("x-admin-token") or "").strip()
+    token_enviado = ""
+    if auth_hdr.lower().startswith("bearer "):
+        token_enviado = auth_hdr[7:].strip()
+    elif x_hdr:
+        token_enviado = x_hdr
+
+    if not token_enviado:
+        raise HTTPException(401, "Credenciales administrativas requeridas.")
+    if not hmac.compare_digest(token_enviado, token_cfg):
+        raise HTTPException(403, "Credenciales administrativas inválidas.")
+
+
 @app.post("/api/config/banca")
-def api_config_banca(payload: dict = Body(...)):
-    """Endpoint administrativo controlado para actualizar la banca canónica con auditoría."""
+def api_config_banca(request: Request, payload: dict = Body(...)):
+    """Endpoint administrativo controlado para actualizar la banca canónica con autenticación y auditoría."""
+    _verificar_autorizacion_admin(request)
     if payload.get("confirmado") is not True:
         raise HTTPException(400, "Cambio de banca rechazado: requiere confirmación explícita.")
     try:
@@ -314,7 +346,7 @@ def api_config_banca(payload: dict = Body(...)):
         raise HTTPException(400, "Banca fuera de rango permitido ($1.00 - $1,000,000.00).")
     nueva = round(nueva, 2)
     motivo = str(payload.get("motivo") or "Ajuste administrativo controlado").strip()[:200]
-    origen = str(payload.get("origen") or "admin_api").strip()[:60]
+    origen = "admin_token_verificado"
     ahora = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     anterior = _obtener_banca_canonica()
     with H._conn() as c:
@@ -331,7 +363,7 @@ def api_config_banca(payload: dict = Body(...)):
             (anterior, nueva, motivo, origen, ahora),
         )
     CACHE.clear()
-    return {"ok": True, "banca_anterior": anterior, "banca_nueva": nueva, "actualizado_at": ahora}
+    return {"ok": True, "banca_anterior": anterior, "banca_nueva": nueva, "actualizado_at": ahora, "origen": origen}
 
 
 @app.get("/api/cuotas")

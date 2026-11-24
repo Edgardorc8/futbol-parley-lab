@@ -278,7 +278,7 @@
         { lbl: "Picks Pendientes", val: u.pendientes ?? "SIN DATOS", src: "historial.pendientes" },
         { lbl: "Picks Liquidados", val: liq.total ?? "SIN DATOS", src: "historial.liquidados.total" },
         { lbl: "Tickets Activos", val: r.tickets_activos ?? "SIN DATOS", src: "tickets.es_activo=1" },
-        { lbl: "Beneficio Histórico", val: ben != null ? `${ben >= 0 ? "+" : ""}${Number(ben).toFixed(2)}u` : "SIN DATOS", src: "historial.beneficio_u" },
+        { lbl: "Beneficio Teórico (1u)", val: ben != null ? `${ben >= 0 ? "+" : ""}${Number(ben).toFixed(2)}u` : "SIN DATOS", src: "1u normalizada/pick (no $)" },
       ];
       $("kpi-global").innerHTML = cards.map(c => `
         <div class="kpi-box">

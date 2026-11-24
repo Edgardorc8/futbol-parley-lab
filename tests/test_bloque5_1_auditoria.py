@@ -220,11 +220,23 @@ def test_03_proteccion_banca_y_manipulacion_cliente():
             })
             assert rt_bad.status_code == 400 and "Cap diario 5% excedido" in rt_bad.text
 
-            # 4. Endpoint administrativo controlado de banca con validación y auditoría
-            r_no = client.post("/api/config/banca", json={"bankroll": 200.0, "confirmado": False})
-            assert r_no.status_code == 400
-            r_adm = client.post("/api/config/banca", json={"bankroll": 200.0, "confirmado": True, "motivo": "Audit test"})
-            assert r_adm.status_code == 200 and r_adm.json()["banca_nueva"] == 200.0
+            # 4. Endpoint administrativo controlado de banca con autenticación, validación y auditoría
+            import os
+            orig_tok = os.environ.get("FPL_ADMIN_TOKEN")
+            os.environ["FPL_ADMIN_TOKEN"] = "tok_test_b51_seguro"
+            try:
+                r_unauth = client.post("/api/config/banca", json={"bankroll": 200.0, "confirmado": True})
+                assert r_unauth.status_code == 401
+                hdrs = {"Authorization": "Bearer tok_test_b51_seguro"}
+                r_no = client.post("/api/config/banca", json={"bankroll": 200.0, "confirmado": False}, headers=hdrs)
+                assert r_no.status_code == 400
+                r_adm = client.post("/api/config/banca", json={"bankroll": 200.0, "confirmado": True, "motivo": "Audit test"}, headers=hdrs)
+                assert r_adm.status_code == 200 and r_adm.json()["banca_nueva"] == 200.0
+            finally:
+                if orig_tok is None:
+                    os.environ.pop("FPL_ADMIN_TOKEN", None)
+                else:
+                    os.environ["FPL_ADMIN_TOKEN"] = orig_tok
             with H._conn() as c:
                 aud = c.execute("SELECT banca_anterior, banca_nueva, motivo FROM auditoria_banca ORDER BY id DESC LIMIT 1").fetchone()
                 assert aud["banca_anterior"] == 100.0 and aud["banca_nueva"] == 200.0 and aud["motivo"] == "Audit test"

@@ -258,6 +258,13 @@ def evaluar_elegibilidad_pick(
     )
 
 
+def _linea_clave(linea_val) -> str:
+    """Normaliza la línea a texto determinista para la clave única sin ambigüedad de NULL en SQLite."""
+    if linea_val is None or str(linea_val).strip() == "":
+        return ""
+    return f"{float(linea_val):.4f}"
+
+
 def migrar_esquema(db_path: Path | None = None) -> dict:
     """Crea tablas, columnas e índices faltantes y normaliza registros existentes de forma 100% idempotente."""
     target = Path(db_path or DB)
@@ -271,11 +278,13 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             linea_alt REAL, home_nombre TEXT, away_nombre TEXT,
             estado TEXT, resultado TEXT DEFAULT 'PENDIENTE', marcador TEXT DEFAULT '',
             model_version TEXT DEFAULT 'v1',
-            UNIQUE(fecha, game_id, mercado)
+            linea_clave TEXT NOT NULL DEFAULT '',
+            UNIQUE(fecha, game_id, mercado, seleccion, linea_clave)
         )""")
         cols = {r[1] for r in c.execute("PRAGMA table_info(picks)").fetchall()}
         nuevas_cols = (
             ("model_version", "TEXT DEFAULT 'v1'"),
+            ("linea_clave", "TEXT NOT NULL DEFAULT ''"),
             ("prob_mercado_novig", "REAL"),
             ("cuota_es_real", "INTEGER DEFAULT 0"),
             ("is_legacy", "INTEGER DEFAULT 1"),
@@ -390,9 +399,42 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             released_at TEXT
         )""")
 
+        # Migración compatible e idempotente de clave de unicidad: (fecha, game_id, mercado) -> (fecha, game_id, mercado, seleccion, linea_clave)
+        schema_sql = (c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='picks'").fetchone() or [""])[0] or ""
+        if "UNIQUE(fecha, game_id, mercado)" in schema_sql:
+            c.execute(
+                """UPDATE picks SET linea_clave = COALESCE(
+                       CASE WHEN COALESCE(linea_canonica, linea_alt) IS NOT NULL
+                            THEN printf('%.4f', COALESCE(linea_canonica, linea_alt))
+                            ELSE '' END,
+                       ''
+                   )
+                   WHERE COALESCE(linea_clave, '') = '' AND COALESCE(linea_canonica, linea_alt) IS NOT NULL"""
+            )
+            cols_ord = [r[1] for r in c.execute("PRAGMA table_info(picks)").fetchall()]
+            col_defs = []
+            for r in c.execute("PRAGMA table_info(picks)").fetchall():
+                cname, ctype, cnotnull, cdflt, cpk = r[1], r[2] or "TEXT", r[3], r[4], r[5]
+                if cpk:
+                    col_defs.append(f"{cname} INTEGER PRIMARY KEY AUTOINCREMENT")
+                else:
+                    part = f"{cname} {ctype}"
+                    if cnotnull:
+                        part += " NOT NULL"
+                    if cdflt is not None:
+                        part += f" DEFAULT {cdflt}"
+                    col_defs.append(part)
+            col_defs.append("UNIQUE(fecha, game_id, mercado, seleccion, linea_clave)")
+            cols_csv = ", ".join(cols_ord)
+            c.execute(f"CREATE TABLE picks_b52_new ({', '.join(col_defs)})")
+            c.execute(f"INSERT INTO picks_b52_new ({cols_csv}) SELECT {cols_csv} FROM picks")
+            c.execute("DROP TABLE picks")
+            c.execute("ALTER TABLE picks_b52_new RENAME TO picks")
+
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_fecha ON picks(fecha)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_cat ON picks(categoria, es_recomendado)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_mkt_canon ON picks(mercado_canonico)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_picks_clave_legacy ON picks(fecha, game_id, mercado)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_odds_game ON odds_snapshots(game_id)")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_capture_id ON odds_snapshots(capture_id) WHERE capture_id IS NOT NULL")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_snap_dedup ON odds_snapshots(game_id, mercado, seleccion, COALESCE(linea, -999.0), bookmaker, captured_at_utc) WHERE mercado IS NOT NULL")
@@ -889,11 +931,12 @@ def registrar_jornada(fecha, partidos) -> dict:
 
         for ep in evaluados_partido:
             s = ep["s"]
+            ln_clave = _linea_clave(ep["ln_canon"] if ep["ln_canon"] is not None else s.get("linea_alt"))
             picks_lote.append((
                 f_str, str(g["id"]), g["liga"], g["partido"], g["hora"],
                 ep["mkt_orig"], s["seleccion"], float(s["cuota"]), float(s["prob"]),
                 s.get("linea_alt"), g["home"]["nombre"], g["away"]["nombre"], s["estado"],
-                MODEL_VERSION, s.get("prob_novig"), ep["cuota_es_real"], ep["is_legacy"],
+                MODEL_VERSION, ln_clave, s.get("prob_novig"), ep["cuota_es_real"], ep["is_legacy"],
                 ep["n_m"], ep["c_ap"], ep["c_ci"],
                 ep["mkt_orig"], ep["mkt_canon"], ep["ln_canon"],
                 ep["cuota_ejecutable"], ep["ev_real"],
@@ -921,7 +964,7 @@ def registrar_jornada(fecha, partidos) -> dict:
                      fecha, game_id, liga, partido, hora,
                      mercado, seleccion, cuota, prob_real,
                      linea_alt, home_nombre, away_nombre, estado,
-                     model_version, prob_mercado_novig, cuota_es_real, is_legacy,
+                     model_version, linea_clave, prob_mercado_novig, cuota_es_real, is_legacy,
                      n_muestra, cuota_apertura, cuota_cierre,
                      mercado_original, mercado_canonico, linea_canonica,
                      cuota_ejecutable, ev_real,
@@ -930,8 +973,8 @@ def registrar_jornada(fecha, partidos) -> dict:
                      fuente_cuota, bookmaker_cuota, cuota_captured_at, odds_event_id,
                      autorizado_operativo, motivos_bloqueo_op, kelly_teorico, stake_teorico, stake_aprobado,
                      cuota_tomada, prob_entrada_novig
-                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(fecha, game_id, mercado) DO UPDATE SET
+                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(fecha, game_id, mercado, seleccion, linea_clave) DO UPDATE SET
                      seleccion = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.seleccion ELSE excluded.seleccion END,
                      cuota = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.cuota ELSE excluded.cuota END,
                      prob_real = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.prob_real ELSE excluded.prob_real END,
@@ -978,8 +1021,8 @@ def registrar_jornada(fecha, partidos) -> dict:
         snapshots_clv=snaps_clv,
         snapshots=len(snapshots_lote),
         observados=len(picks_lote),
-        recomendados=sum(1 for p in picks_lote if p[26] == 1),
-        rechazados=sum(1 for p in picks_lote if p[25] == "RECHAZADO"),
+        recomendados=sum(1 for p in picks_lote if p[27] == 1),
+        rechazados=sum(1 for p in picks_lote if p[26] == "RECHAZADO"),
     )
 
 
@@ -1476,6 +1519,7 @@ def _metricas_subconjunto(rows: list[dict]) -> dict:
             y = 1.0 if r["resultado"] == "GANADA" else 0.0
             brier_s += (p_cl - y) ** 2
             brier_n += 1
+    tiene_stakes = any(r.get("stake_asignado") is not None for r in rows if r["resultado"] in ("GANADA", "PERDIDA"))
     return dict(
         total=len(rows),
         ganadas=gan,
@@ -1484,6 +1528,9 @@ def _metricas_subconjunto(rows: list[dict]) -> dict:
         acierto=round(gan / dec, 4) if dec else None,
         roi=round(ben / dec, 4) if dec else None,
         beneficio_u=round(ben, 2),
+        beneficio_tipo="UNIDADES_NORMALIZADAS_1U",
+        beneficio_etiqueta="Unidades normalizadas de stake (1u por pick; no representa dinero real)",
+        stakes_legacy_disponibles=tiene_stakes,
         brier=round(brier_s / brier_n, 4) if brier_n else None,
     )
 
@@ -1609,6 +1656,9 @@ def resumen(
         acierto=round(gan / decididas, 4) if decididas else None,
         roi=round(beneficio / decididas, 4) if decididas else None,
         beneficio_u=round(beneficio, 2),
+        beneficio_tipo="UNIDADES_NORMALIZADAS_1U",
+        beneficio_etiqueta="Unidades normalizadas de stake (1u por pick; no representa dinero real)",
+        stakes_legacy_disponibles=any(r.get("stake_asignado") is not None for r in rows if r["resultado"] in ("GANADA", "PERDIDA")),
         max_dd_u=round(max_dd, 2),
         brier=round(brier_sum / brier_n, 4) if brier_n else None,
         brier_mercado=round(brier_mkt_sum / brier_mkt_n, 4) if brier_mkt_n else None,
