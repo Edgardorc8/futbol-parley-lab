@@ -68,8 +68,25 @@ def _es_mercado_compatible_liquidacion(mercado: str | None) -> bool:
     return mu.startswith("TOTAL OVER") or mu.startswith("TOTAL UNDER") or mu.startswith("HÁNDICAP") or mu.startswith("HANDICAP")
 
 
+def _pct(num: int, den: int) -> float:
+    """Porcentaje seguro acotado a [0.0, 100.0] sin división por cero."""
+    if den <= 0:
+        return 0.0
+    return round(min(100.0, max(0.0, (num / den) * 100.0)), 2)
+
+
+def _clave_logica_pick(p: dict) -> tuple[str, str, str, str, str]:
+    return (
+        str(p.get("game_id") or ""),
+        str(p.get("fecha") or ""),
+        str(p.get("mercado_canonico") or p.get("mercado") or ""),
+        str(p.get("seleccion") or ""),
+        str(p.get("linea_clave") if p.get("linea_clave") is not None else (p.get("linea_canonica") or p.get("linea_alt") or "")),
+    )
+
+
 def obtener_resumen_capturas(db_path: Path | str | None = None) -> dict:
-    """Contabiliza capturas inmutables, versiones, vínculos con picks y problemas de integridad."""
+    """Contabiliza capturas inmutables, versiones, vínculos con picks y separación legacy vs universo operativo."""
     picks, caps = _cargar_tablas_ro(db_path)
     caps_por_id = {int(c["id"]): c for c in caps}
     picks_por_cap_id: dict[int, list[dict]] = {}
@@ -77,7 +94,32 @@ def obtener_resumen_capturas(db_path: Path | str | None = None) -> dict:
     picks_vinculados = 0
     inconsistencias = 0
 
+    picks_legacy = 0
+    vistos_op: set[tuple] = set()
+    picks_duplicados = 0
+    op_candidatos = 0
+    op_con_captura = 0
+    op_sin_captura = 0
+
+    vistos_global: set[tuple] = set()
     for p in picks:
+        kl_p = _clave_logica_pick(p)
+        es_dup = kl_p in vistos_global
+        vistos_global.add(kl_p)
+        if es_dup:
+            picks_duplicados += 1
+
+        is_leg = int(p.get("is_legacy") or 0) == 1
+        if is_leg:
+            picks_legacy += 1
+        elif kl_p not in vistos_op:
+            vistos_op.add(kl_p)
+            op_candidatos += 1
+            if p.get("prediccion_captura_id") is not None:
+                op_con_captura += 1
+            else:
+                op_sin_captura += 1
+
         cid = p.get("prediccion_captura_id")
         if cid is None:
             picks_sin_captura += 1
@@ -115,6 +157,11 @@ def obtener_resumen_capturas(db_path: Path | str | None = None) -> dict:
 
     return {
         "total_picks": len(picks),
+        "picks_legacy_excluidos": picks_legacy,
+        "picks_duplicados_etiqueta": picks_duplicados,
+        "picks_operativos_candidatos": op_candidatos,
+        "picks_operativos_con_captura": op_con_captura,
+        "picks_operativos_sin_captura": op_sin_captura,
         "total_capturas": len(caps),
         "capturas_unicas_logicas": len(claves_logicas),
         "total_versiones": len(caps),
@@ -321,17 +368,21 @@ def obtener_motivos_exclusion(db_path: Path | str | None = None) -> dict:
 
 
 def obtener_cobertura_evaluable(db_path: Path | str | None = None) -> dict:
-    """Calcula cobertura usando SOLO la primera captura válida (v1) de cada predicción lógica."""
+    """Calcula cobertura con denominadores explícitos usando SOLO la primera captura válida (v1)."""
     picks, caps = _cargar_tablas_ro(db_path)
+    res_cap = obtener_resumen_capturas(db_path)
     picks_por_cap = {int(p["prediccion_captura_id"]): p for p in picks if p.get("prediccion_captura_id") is not None}
 
     cap_ini = [c for c in caps if int(c.get("version_captura") or 1) == 1]
     evaluables: list[dict] = []
     con_res_verif = 0
+    cap_ini_pendientes = 0
 
     for c in cap_ini:
         pk = picks_por_cap.get(int(c["id"]))
         res = str(pk.get("resultado") or "PENDIENTE").upper() if pk else "PENDIENTE"
+        if pk is not None and res == "PENDIENTE":
+            cap_ini_pendientes += 1
         if pk is not None and res in ("GANADA", "PERDIDA"):
             con_res_verif += 1
         es_eval, _ = _evaluar_elegibilidad_captura_y_pick(c, pk)
@@ -355,20 +406,58 @@ def obtener_cobertura_evaluable(db_path: Path | str | None = None) -> dict:
     tot_caps = len(caps)
     tot_ini = len(cap_ini)
     n_eval = len(evaluables)
+    op_cand = res_cap["picks_operativos_candidatos"]
+    op_con_cap = res_cap["picks_operativos_con_captura"]
+
+    op_unicos_vistos: set[tuple] = set()
+    op_pendientes = 0
+    for p in picks:
+        if int(p.get("is_legacy") or 0) == 0:
+            kl = _clave_logica_pick(p)
+            if kl not in op_unicos_vistos:
+                op_unicos_vistos.add(kl)
+                if str(p.get("resultado") or "PENDIENTE").upper() == "PENDIENTE":
+                    op_pendientes += 1
+
+    cob_cap_op = _pct(op_con_cap, op_cand)
+    cob_liq = _pct(con_res_verif, tot_ini)
+    cob_eval_op = _pct(n_eval, tot_ini)
+    cob_eval_glob = _pct(n_eval, tot_picks)
+    exc_op = _pct(max(0, op_cand - n_eval), op_cand)
+    exc_glob = _pct(max(0, tot_picks - n_eval), tot_picks)
+    pend_cap = _pct(cap_ini_pendientes, tot_ini)
+    pend_op = _pct(op_pendientes, op_cand)
 
     return {
         "capturas_totales": tot_caps,
         "capturas_iniciales_totales": tot_ini,
         "capturas_con_resultado_verificable": con_res_verif,
+        "capturas_iniciales_pendientes": cap_ini_pendientes,
         "predicciones_evaluables": n_eval,
-        "porcentaje_cobertura_sobre_picks": round((n_eval / tot_picks) * 100.0, 2) if tot_picks > 0 else 0.0,
-        "porcentaje_cobertura_sobre_capturas_ini": round((n_eval / tot_ini) * 100.0, 2) if tot_ini > 0 else 0.0,
-        "porcentaje_liquidacion_capturas_ini": round((con_res_verif / tot_ini) * 100.0, 2) if tot_ini > 0 else 0.0,
-        "porcentaje_exclusion_picks": round(((tot_picks - n_eval) / tot_picks) * 100.0, 2) if tot_picks > 0 else 0.0,
+        "cobertura_captura_operativa_pct": cob_cap_op,
+        "cobertura_liquidacion_pct": cob_liq,
+        "cobertura_evaluable_operativa_pct": cob_eval_op,
+        "porcentaje_cobertura_sobre_capturas_ini": cob_eval_op,
+        "porcentaje_cobertura_sobre_picks": cob_eval_glob,
+        "porcentaje_liquidacion_capturas_ini": cob_liq,
+        "porcentaje_exclusion_operativa_pct": exc_op,
+        "porcentaje_exclusion_picks": exc_glob,
+        "porcentaje_pendientes_capturadas_pct": pend_cap,
+        "porcentaje_pendientes_operativas_pct": pend_op,
         "denominadores": {
-            "total_picks": tot_picks,
+            "universo_operativo_candidato": op_cand,
             "capturas_iniciales": tot_ini,
             "capturas_totales": tot_caps,
+            "universo_historico_global_picks": tot_picks,
+            "total_picks": tot_picks,
+        },
+        "indicadores_auditados": {
+            "cobertura_captura": {"numerador": op_con_cap, "denominador": op_cand, "valor_pct": cob_cap_op, "universo": "OPERATIVO_NUEVO_DEDUPLICADO"},
+            "cobertura_liquidacion": {"numerador": con_res_verif, "denominador": tot_ini, "valor_pct": cob_liq, "universo": "CAPTURAS_INICIALES_V1"},
+            "cobertura_evaluable": {"numerador": n_eval, "denominador": tot_ini, "valor_pct": cob_eval_op, "universo": "CAPTURAS_INICIALES_V1"},
+            "cobertura_evaluable_historica_global": {"numerador": n_eval, "denominador": tot_picks, "valor_pct": cob_eval_glob, "universo": "HISTORICO_GLOBAL"},
+            "porcentaje_exclusion_operativa": {"numerador": max(0, op_cand - n_eval), "denominador": op_cand, "valor_pct": exc_op, "universo": "OPERATIVO_NUEVO_DEDUPLICADO"},
+            "porcentaje_pendientes_capturadas": {"numerador": cap_ini_pendientes, "denominador": tot_ini, "valor_pct": pend_cap, "universo": "CAPTURAS_INICIALES_V1"},
         },
         "observaciones_evaluables": evaluables,
     }
