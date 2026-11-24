@@ -137,6 +137,10 @@ def evaluar_elegibilidad_pick(
     estado: str | None,
     autorizado_motor: bool | None = None,
     motivo_motor: str | None = None,
+    tipo_cuota: str | None = None,
+    cuota_directa: bool | None = None,
+    cuota_sintetica: bool | None = None,
+    cuota_obsoleta: bool | None = None,
 ) -> dict:
     """Clasifica una selección en OBSERVADO, RECOMENDADO o RECHAZADO sin inventar cuotas ni autorizaciones."""
     est = str(estado or "").strip()
@@ -145,10 +149,30 @@ def evaluar_elegibilidad_pick(
     prob_f = float(prob_real) if prob_real is not None else None
     novig_f = float(prob_mercado_novig) if prob_mercado_novig is not None else None
 
-    verificable = es_observacion_verificable(es_real, cuota_f, novig_f, prob_f)
+    es_obs = bool(cuota_obsoleta) or (str(tipo_cuota or "").upper() == "OBSOLETA")
+    es_sint = bool(cuota_sintetica) or (str(tipo_cuota or "").upper() == "SINTETICA")
+    es_dir = (bool(cuota_directa) if cuota_directa is not None else (bool(es_real) and not es_sint and not es_obs))
+    if es_obs:
+        es_real = 0
+        es_dir = False
+
+    verificable = es_observacion_verificable(es_real, cuota_f, novig_f, prob_f) and not es_obs
     is_legacy = 0 if verificable else 1
-    cuota_ejec = round(cuota_f, 4) if (es_real and cuota_f is not None and cuota_f > 1.0) else None
-    ev_real = round(prob_f * cuota_ejec - 1.0, 4) if (cuota_ejec is not None and prob_f is not None) else None
+    # Regla Tarea 3 Bloque 2: las cuotas sintéticas u obsoletas NO son cotizaciones directas ejecutables
+    cuota_ejec = round(cuota_f, 4) if (es_dir and not es_sint and not es_obs and cuota_f is not None and cuota_f > 1.0) else None
+    ev_real = round(prob_f * float(cuota_f) - 1.0, 4) if (verificable and cuota_f is not None and prob_f is not None) else None
+
+    if es_obs:
+        return dict(
+            is_legacy=1, cuota_es_real=0, cuota_ejecutable=None, ev_real=None,
+            categoria="RECHAZADO", es_recomendado=0, motivo_rechazo="CUOTA_OBSOLETA",
+        )
+
+    if es_sint and verificable:
+        return dict(
+            is_legacy=0, cuota_es_real=1, cuota_ejecutable=None, ev_real=ev_real,
+            categoria="RECHAZADO", es_recomendado=0, motivo_rechazo="CUOTA_SINTETICA_NO_EJECUTABLE",
+        )
 
     # Si el motor en bloques futuros entrega decisión explícita, respetarla siempre que haya cuota ejecutable
     if autorizado_motor is not None:
@@ -265,6 +289,14 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             ("categoria", "TEXT DEFAULT 'OBSERVADO'"),
             ("es_recomendado", "INTEGER DEFAULT 0"),
             ("motivo_rechazo", "TEXT"),
+            ("tipo_cuota", "TEXT"),
+            ("cuota_es_directa", "INTEGER DEFAULT 0"),
+            ("cuota_es_sintetica", "INTEGER DEFAULT 0"),
+            ("cuota_fresca", "INTEGER DEFAULT 0"),
+            ("fuente_cuota", "TEXT"),
+            ("bookmaker_cuota", "TEXT"),
+            ("cuota_captured_at", "TEXT"),
+            ("odds_event_id", "TEXT"),
         )
         for col, tipo in nuevas_cols:
             if col not in cols:
@@ -297,7 +329,8 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             """SELECT id, fecha, game_id, mercado, cuota, prob_real, linea_alt, estado,
                       prob_mercado_novig, cuota_es_real, is_legacy, cuota_apertura, cuota_cierre,
                       mercado_original, mercado_canonico, linea_canonica, cuota_ejecutable,
-                      ev_real, categoria, es_recomendado, motivo_rechazo
+                      ev_real, categoria, es_recomendado, motivo_rechazo,
+                      tipo_cuota, cuota_es_directa, cuota_es_sintetica, cuota_fresca, fuente_cuota
                FROM picks ORDER BY fecha ASC, game_id ASC, id ASC"""
         ).fetchall()
 
@@ -308,6 +341,9 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             rid = r["id"]
             mkt_orig = r["mercado_original"] if r["mercado_original"] else r["mercado"]
             mkt_canon, ln_canon = normalizar_mercado(mkt_orig, r["linea_alt"])
+            # Si el registro ya trae procedencia Bloque 2, respetarla; si es del Bloque 0/1, preservar su semántica
+            tp_row = r["tipo_cuota"]
+            tiene_b2 = r["fuente_cuota"] is not None or tp_row in ("DIRECTA", "SINTETICA", "OBSOLETA")
             ev_info = evaluar_elegibilidad_pick(
                 mercado_canonico=mkt_canon,
                 cuota=r["cuota"],
@@ -315,7 +351,18 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
                 prob_real=r["prob_real"],
                 prob_mercado_novig=r["prob_mercado_novig"],
                 estado=r["estado"],
+                tipo_cuota=tp_row if tiene_b2 else None,
+                cuota_directa=bool(r["cuota_es_directa"]) if tiene_b2 else None,
+                cuota_sintetica=bool(r["cuota_es_sintetica"]) if tiene_b2 else None,
+                cuota_obsoleta=(tp_row == "OBSOLETA") if tiene_b2 else None,
             )
+            tp_default = tp_row or (
+                "PRE_B2_VERIFICADA" if ev_info["is_legacy"] == 0
+                else ("HISTORICA" if r["prob_mercado_novig"] is None else "ESTIMADA")
+            )
+            dir_default = int(r["cuota_es_directa"]) if tiene_b2 else (1 if ev_info["cuota_ejecutable"] is not None else 0)
+            sint_default = int(r["cuota_es_sintetica"] or 0) if tiene_b2 else 0
+            fres_default = int(r["cuota_fresca"]) if tiene_b2 else (1 if ev_info["is_legacy"] == 0 else 0)
             # Recuperar cuota_apertura solo si hay cuota real verificable y faltaba por bug de migración previa
             c_ap = r["cuota_apertura"]
             c_ci = r["cuota_cierre"]
@@ -340,6 +387,10 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
                 motivo_rechazo=ev_info["motivo_rechazo"],
                 cuota_apertura=c_ap,
                 cuota_cierre=c_ci,
+                tipo_cuota=tp_default,
+                cuota_es_directa=dir_default,
+                cuota_es_sintetica=sint_default,
+                cuota_fresca=fres_default,
             )
             propuestas[rid] = prop
             if prop["es_recomendado"] == 1:
@@ -377,6 +428,10 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
                 and r["motivo_rechazo"] == p["motivo_rechazo"]
                 and _eq_num(r["cuota_apertura"], p["cuota_apertura"])
                 and _eq_num(r["cuota_cierre"], p["cuota_cierre"])
+                and r["tipo_cuota"] == p["tipo_cuota"]
+                and int(r["cuota_es_directa"] or 0) == p["cuota_es_directa"]
+                and int(r["cuota_es_sintetica"] or 0) == p["cuota_es_sintetica"]
+                and int(r["cuota_fresca"] or 0) == p["cuota_fresca"]
             )
             if not iguales:
                 c.execute(
@@ -384,13 +439,16 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
                          mercado_original=?, mercado_canonico=?, linea_canonica=?,
                          is_legacy=?, cuota_ejecutable=?, ev_real=?,
                          categoria=?, es_recomendado=?, motivo_rechazo=?,
-                         cuota_apertura=?, cuota_cierre=?
+                         cuota_apertura=?, cuota_cierre=?,
+                         tipo_cuota=?, cuota_es_directa=?, cuota_es_sintetica=?, cuota_fresca=?
                        WHERE id=?""",
                     (
                         p["mercado_original"], p["mercado_canonico"], p["linea_canonica"],
                         p["is_legacy"], p["cuota_ejecutable"], p["ev_real"],
                         p["categoria"], p["es_recomendado"], p["motivo_rechazo"],
-                        p["cuota_apertura"], p["cuota_cierre"], rid,
+                        p["cuota_apertura"], p["cuota_cierre"],
+                        p["tipo_cuota"], p["cuota_es_directa"], p["cuota_es_sintetica"], p["cuota_fresca"],
+                        rid,
                     ),
                 )
                 stats["filas_actualizadas"] += 1
@@ -522,7 +580,13 @@ def registrar_jornada(fecha, partidos) -> dict:
         for idx, s in enumerate(a.get("sel") or []):
             mkt_orig = str(s["tipo"])
             mkt_canon, ln_canon = normalizar_mercado(mkt_orig, s.get("linea_alt"))
-            es_real = 0 if bool(s.get("cuota_est", True)) else 1
+            cot = s.get("cotizacion") if isinstance(s.get("cotizacion"), dict) else {}
+            tp_c = s.get("tipo_cuota") or cot.get("tipo_cuota")
+            c_obs = s.get("cuota_obsoleta") if "cuota_obsoleta" in s else cot.get("es_obsoleta")
+            c_sint = s.get("cuota_sintetica") if "cuota_sintetica" in s else cot.get("es_sintetica")
+            c_dir = s.get("cuota_directa") if "cuota_directa" in s else cot.get("es_directa")
+            es_real = 0 if (bool(s.get("cuota_est", True)) or bool(c_obs)) else 1
+
             ev_info = evaluar_elegibilidad_pick(
                 mercado_canonico=mkt_canon,
                 cuota=s.get("cuota"),
@@ -532,13 +596,30 @@ def registrar_jornada(fecha, partidos) -> dict:
                 estado=s.get("estado"),
                 autorizado_motor=s.get("autorizado"),
                 motivo_motor=s.get("motivo_rechazo"),
+                tipo_cuota=tp_c,
+                cuota_directa=c_dir,
+                cuota_sintetica=c_sint,
+                cuota_obsoleta=c_obs,
             )
+            tp_fin = tp_c or ("DIRECTA" if ev_info["cuota_ejecutable"] is not None else ("SINTETICA" if c_sint else "ESTIMADA"))
+            es_dir_i = 1 if (ev_info["cuota_ejecutable"] is not None) else 0
+            es_sint_i = 1 if bool(c_sint) else 0
+            es_fres_i = 0 if (bool(c_obs) or ev_info["is_legacy"] == 1) else 1
+            fnt_c = s.get("fuente_cuota") or cot.get("fuente")
+            bm_c = s.get("bookmaker") or cot.get("bookmaker")
+            cap_c = s.get("cuota_captured_at") or cot.get("captured_at")
+            eid_c = s.get("event_id_cuota") or cot.get("event_id")
+
+            # CLV solo sobre cuotas directas ejecutables frescas
             c_ap = ev_info["cuota_ejecutable"]
             c_ci = ev_info["cuota_ejecutable"]
             ev_ord = float(s.get("ev_ajustado") if s.get("ev_ajustado") is not None else (ev_info["ev_real"] or -999.0))
             evaluados_partido.append(dict(
                 idx=idx, s=s, mkt_orig=mkt_orig, mkt_canon=mkt_canon, ln_canon=ln_canon,
-                n_m=n_m, c_ap=c_ap, c_ci=c_ci, ev_ord=ev_ord, **ev_info,
+                n_m=n_m, c_ap=c_ap, c_ci=c_ci, ev_ord=ev_ord,
+                tp_fin=tp_fin, es_dir_i=es_dir_i, es_sint_i=es_sint_i, es_fres_i=es_fres_i,
+                fnt_c=fnt_c, bm_c=bm_c, cap_c=cap_c, eid_c=eid_c,
+                **ev_info,
             ))
 
         # Filtro 1 pick recomendado máximo por partido
@@ -561,6 +642,8 @@ def registrar_jornada(fecha, partidos) -> dict:
                 ep["mkt_orig"], ep["mkt_canon"], ep["ln_canon"],
                 ep["cuota_ejecutable"], ep["ev_real"],
                 ep["categoria"], ep["es_recomendado"], ep["motivo_rechazo"],
+                ep["tp_fin"], ep["es_dir_i"], ep["es_sint_i"], ep["es_fres_i"],
+                ep["fnt_c"], ep["bm_c"], ep["cap_c"], ep["eid_c"],
             ))
 
     with _conn() as c:
@@ -584,8 +667,10 @@ def registrar_jornada(fecha, partidos) -> dict:
                      n_muestra, cuota_apertura, cuota_cierre,
                      mercado_original, mercado_canonico, linea_canonica,
                      cuota_ejecutable, ev_real,
-                     categoria, es_recomendado, motivo_rechazo
-                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     categoria, es_recomendado, motivo_rechazo,
+                     tipo_cuota, cuota_es_directa, cuota_es_sintetica, cuota_fresca,
+                     fuente_cuota, bookmaker_cuota, cuota_captured_at, odds_event_id
+                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(fecha, game_id, mercado) DO UPDATE SET
                      seleccion = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.seleccion ELSE excluded.seleccion END,
                      cuota = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.cuota ELSE excluded.cuota END,
@@ -605,7 +690,15 @@ def registrar_jornada(fecha, partidos) -> dict:
                      ev_real = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.ev_real ELSE excluded.ev_real END,
                      categoria = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.categoria ELSE excluded.categoria END,
                      es_recomendado = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.es_recomendado ELSE excluded.es_recomendado END,
-                     motivo_rechazo = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.motivo_rechazo ELSE excluded.motivo_rechazo END
+                     motivo_rechazo = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.motivo_rechazo ELSE excluded.motivo_rechazo END,
+                     tipo_cuota = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.tipo_cuota ELSE excluded.tipo_cuota END,
+                     cuota_es_directa = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.cuota_es_directa ELSE excluded.cuota_es_directa END,
+                     cuota_es_sintetica = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.cuota_es_sintetica ELSE excluded.cuota_es_sintetica END,
+                     cuota_fresca = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.cuota_fresca ELSE excluded.cuota_fresca END,
+                     fuente_cuota = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.fuente_cuota ELSE COALESCE(excluded.fuente_cuota, picks.fuente_cuota) END,
+                     bookmaker_cuota = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.bookmaker_cuota ELSE COALESCE(excluded.bookmaker_cuota, picks.bookmaker_cuota) END,
+                     cuota_captured_at = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.cuota_captured_at ELSE COALESCE(excluded.cuota_captured_at, picks.cuota_captured_at) END,
+                     odds_event_id = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.odds_event_id ELSE COALESCE(excluded.odds_event_id, picks.odds_event_id) END
                    WHERE picks.resultado = 'PENDIENTE'""",
                 pk,
             )

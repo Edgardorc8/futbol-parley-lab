@@ -2,6 +2,9 @@ services:
   futbol-parley-lab:
     build: .
     container_name: futbol-parley-lab
+    env_file:
+      - path: ./.env
+        required: false
     ports:
       - "8001:8001"
     environment:
