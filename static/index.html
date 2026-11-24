@@ -10,6 +10,7 @@
       --txt:#f1f5f9; --mut:#94a3b8; --ok:#10b981; --warn:#f59e0b; --bad:#ef4444; --acc:#38bdf8; --purp:#a855f7;
     }
     * { box-sizing:border-box; }
+    html, body { max-width:100%; overflow-x:clip; }
     body { margin:0; font-family:Inter,"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--txt); font-size:13px; line-height:1.4; }
     header { position:sticky; top:0; z-index:30; display:flex; align-items:center; gap:10px; padding:10px 16px; background:#0b1220; border-bottom:1px solid var(--brd); flex-wrap:wrap; }
     .brand { font-size:16px; font-weight:800; display:flex; align-items:center; gap:8px; white-space:nowrap; }
@@ -45,16 +46,17 @@
     /* Main Nav */
     .nav-bar { display:flex; gap:8px; padding:12px 16px 4px; flex-wrap:wrap; align-items:center; }
     .nav-btn { padding:8px 13px; border-radius:9px; background:var(--panel); border:1px solid var(--brd); color:var(--txt); font-size:12.5px; }
-    .shell { display:grid; grid-template-columns:1fr 330px; gap:14px; padding:10px 16px 24px; align-items:start; }
-    @media (max-width:1100px) { .shell { grid-template-columns:1fr; padding:10px; } }
+    .shell { display:grid; grid-template-columns:minmax(0,1fr) 330px; gap:14px; padding:10px 16px 24px; align-items:start; max-width:100%; }
+    .shell > main { min-width:0; max-width:100%; }
+    @media (max-width:1100px) { .shell { grid-template-columns:minmax(0,1fr); padding:10px; } }
 
-    .panel { background:var(--panel); border:1px solid var(--brd); border-radius:12px; padding:13px; margin-bottom:12px; }
+    .panel { background:var(--panel); border:1px solid var(--brd); border-radius:12px; padding:13px; margin-bottom:12px; min-width:0; max-width:100%; }
     .panel h2, .panel h3 { margin:0 0 10px; font-size:14px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
     .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
-    @media (max-width:850px) { .grid2 { grid-template-columns:1fr; } }
-    .card { background:var(--card); border:1px solid var(--brd); border-radius:10px; padding:12px; border-left:4px solid var(--acc); }
+    @media (max-width:850px) { .grid2 { grid-template-columns:minmax(0,1fr); } }
+    .card { background:var(--card); border:1px solid var(--brd); border-radius:10px; padding:12px; border-left:4px solid var(--acc); min-width:0; max-width:100%; }
     .filters { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; align-items:center; }
-    .table-wrap { overflow-x:auto; border:1px solid var(--brd); border-radius:8px; }
+    .table-wrap { width:100%; max-width:100%; overflow-x:auto; border:1px solid var(--brd); border-radius:8px; -webkit-overflow-scrolling:touch; }
     table { width:100%; border-collapse:collapse; font-size:12px; }
     th, td { padding:7px 8px; border-bottom:1px solid #222e42; text-align:left; white-space:nowrap; }
     th { background:#0f172a; color:var(--mut); font-size:11px; font-weight:700; position:sticky; top:0; }
@@ -185,11 +187,6 @@
       return `<span class="tag mut-tag">${esc(e)}</span>`;
     }
 
-    function getBankrollInput() {
-      const saved = parseFloat(localStorage.getItem("fut_bankroll_v3") || "100");
-      return Number.isFinite(saved) && saved > 0 ? saved : 100;
-    }
-
     function mostrarBanner(tipo, msg) {
       const el = $("global-banner");
       if (!msg) { el.className = "hide"; el.innerHTML = ""; return; }
@@ -226,13 +223,12 @@
       $("srv-estado").textContent = "⏳ Cargando...";
       mostrarBanner("", "");
       try {
-        const bk = getBankrollInput();
         const f = $("fecha-sel").value;
-        const qJ = `/api/jornada?refrescar=${refrescar}&bankroll=${encodeURIComponent(bk)}` + (f ? `&fecha=${encodeURIComponent(f)}` : "");
+        const qJ = `/api/jornada?refrescar=${refrescar}` + (f ? `&fecha=${encodeURIComponent(f)}` : "");
         const [jData, hData, dData] = await Promise.all([
           apiJson(qJ),
           apiJson("/api/historial?verificar=false&incluir_bloqueados=true"),
-          apiJson(`/api/diagnostico?bankroll=${encodeURIComponent(bk)}` + (f ? `&fecha=${encodeURIComponent(f)}` : "")),
+          apiJson(`/api/diagnostico` + (f ? `?fecha=${encodeURIComponent(f)}` : "")),
         ]);
         JORNADA = jData;
         HIST = hData;
@@ -488,7 +484,8 @@
                     <tr><td class="mut">Prob. Final</td><td><b>${fmtPct(r.prob_final)}</b></td><td class="mut">EV Real</td><td class="pos">${fmtPct(r.ev_real)}</td></tr>
                     <tr><td class="mut">Cuota Ref.</td><td>${fmtCuota(r.cuota_referencia)} (${esc(r.bookmaker_referencia || "—")})</td><td class="mut">Mejor Ejec.</td><td><b>${fmtCuota(r.mejor_cuota_ejecutable)}</b> (${esc(r.bookmaker_ejecutable || "—")})</td></tr>
                     <tr><td class="mut">Kelly Completo</td><td>${fmtPct100(r.kelly_full_pct)}</td><td class="mut">Kelly Frac. (25%)</td><td>${fmtPct(r.kelly_fraccionado, 2)}</td></tr>
-                    <tr><td class="mut">Exp. Acumulada</td><td>$${Number(r.exposicion_acumulada).toFixed(2)}</td><td class="mut">Exp. Disponible</td><td>$${Number(r.exposicion_disponible).toFixed(2)}</td></tr>
+                    <tr><td class="mut">Exp. Reservada Real</td><td><b>$${Number(r.exposicion_reservada_real ?? r.exposicion_acumulada ?? 0).toFixed(2)}</b></td><td class="mut">Exp. Proyectada (si ejecuta)</td><td><b class="pos">$${Number(r.exposicion_proyectada ?? (Number(r.exposicion_acumulada || 0) + Number(r.stake_aprobado || 0))).toFixed(2)}</b></td></tr>
+                    <tr><td class="mut">Exp. Disponible Real</td><td>$${Number(r.exposicion_disponible ?? 0).toFixed(2)}</td><td class="mut">Cap Diario Restante</td><td>$${Number(r.cap_diario_restante ?? r.exposicion_disponible ?? 0).toFixed(2)}</td></tr>
                     <tr><td class="mut">Método Kelly</td><td colspan="3">${esc(r.metodo_kelly || "kelly_binario_25pct")}</td></tr>
                   </tbody>
                 </table>
@@ -510,7 +507,7 @@
         const res = await apiJson("/api/apuestas/simple", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fecha: JORNADA.fecha, bankroll: getBankrollInput(), partido, mercado }),
+          body: JSON.stringify({ fecha: JORNADA.fecha, partido, mercado }),
         });
         mostrarBanner("alert-ok", `Reserva simple registrada (#${res.reserva_id}) por $${Number(res.stake_reservado).toFixed(2)}.`);
         await cargarTodo(false);
@@ -830,7 +827,7 @@
       if (!CSV_PREVIEW?.ok || BUSY) return;
       BUSY = true; btn.disabled = true;
       try {
-        const res = await apiJson(`/api/cuotas/importar_csv?fecha=${encodeURIComponent($("fecha-sel").value || "")}&bankroll=${getBankrollInput()}`, {
+        const res = await apiJson(`/api/cuotas/importar_csv?fecha=${encodeURIComponent($("fecha-sel").value || "")}`, {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ csv_texto: CSV_TEXTO_ACTUAL, confirmado: true }),
         });
         CSV_PREVIEW = null; CUOTAS_DATA = null;
@@ -857,7 +854,7 @@
       }
       BUSY = true; btn.disabled = true;
       try {
-        await apiJson(`/api/cuotas?fecha=${encodeURIComponent($("fecha-sel").value || "")}&bankroll=${getBankrollInput()}`, {
+        await apiJson(`/api/cuotas?fecha=${encodeURIComponent($("fecha-sel").value || "")}`, {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ [partido]: cols }),
         });
         CUOTAS_DATA = null;
@@ -922,16 +919,16 @@
       $("p-riesgo").innerHTML = `
         <h3>💰 Riesgo y Banca <span class="tag ${agotado ? "bad" : "ok"}">${util.toFixed(1)}% usado</span></h3>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <label class="mut" for="inp-bk">Banca referencia ($)</label>
-          <input id="inp-bk" type="number" min="1" step="10" value="${esc(getBankrollInput())}" style="width:90px"
-            onchange="localStorage.setItem('fut_bankroll_v3',this.value);cargarTodo(false)">
+          <label class="mut" for="inp-bk">Banca canónica (solo lectura)</label>
+          <input id="inp-bk" type="text" readonly value="${r.bankroll != null ? `$${Number(r.bankroll).toFixed(2)}` : "NO DISPONIBLE"}" style="width:100px;text-align:right;font-weight:700;cursor:default" title="Configuración canónica del backend">
         </div>
         <div class="bar-bg"><div class="bar-fill" style="width:${util}%;background:${barColor}"></div></div>
         <div style="margin-top:8px;font-size:12px">
           <div style="display:flex;justify-content:space-between"><span class="mut">Límite diario (5%):</span><b>$${Number(r.riesgo_maximo_diario || 0).toFixed(2)}</b></div>
-          <div style="display:flex;justify-content:space-between"><span class="mut">Exposición reservada:</span><b>$${Number(r.exposicion_comprometida || 0).toFixed(2)}</b></div>
-          <div style="display:flex;justify-content:space-between"><span class="mut">Exposición libre:</span><b class="${agotado ? "neg" : "pos"}">$${Number(r.exposicion_disponible || 0).toFixed(2)}</b></div>
-          <div style="display:flex;justify-content:space-between"><span class="mut">Stakes aprobados hoy:</span><b>$${Number(r.stakes_aprobados_total || 0).toFixed(2)}</b></div>
+          <div style="display:flex;justify-content:space-between"><span class="mut">Exposición reservada real:</span><b>$${Number(r.exposicion_comprometida || 0).toFixed(2)}</b></div>
+          <div style="display:flex;justify-content:space-between"><span class="mut">Exposición disponible real:</span><b class="${agotado ? "neg" : "pos"}">$${Number(r.exposicion_disponible || 0).toFixed(2)}</b></div>
+          <div style="display:flex;justify-content:space-between"><span class="mut">Cap diario restante:</span><b>$${Number(r.exposicion_disponible || 0).toFixed(2)}</b></div>
+          <div style="display:flex;justify-content:space-between"><span class="mut">Stakes aprobados (sin reservar):</span><b>$${Number(r.stakes_aprobados_total || 0).toFixed(2)}</b></div>
           <div style="display:flex;justify-content:space-between"><span class="mut">Tickets activos:</span><b>${r.tickets_activos ?? 0}</b></div>
         </div>
         ${agotado ? `<div class="alert-box alert-err" style="margin-top:8px;margin-bottom:0">⚠️ Exposición diaria disponible agotada ($0.00). El backend rechazará nuevas reservas hoy.</div>` : ""}`;
@@ -973,7 +970,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            fecha: JORNADA.fecha, bankroll: getBankrollInput(), stake,
+            fecha: JORNADA.fecha, stake,
             cuota_total: patas.reduce((a, p) => a * Number(p.cuota || 1), 1),
             prob_conjunta: 0.0, notas: $("tk-notas-in").value.trim(), patas,
           }),

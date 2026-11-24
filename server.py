@@ -41,10 +41,52 @@ def _fecha(f):
     return dt.date.fromisoformat(f) if f else GR.fecha_operativa_hoy()
 
 
-def _correr(fecha, bankroll: float = 100.0):
+def _asegurar_tablas_config_en_conn(c) -> None:
+    """Crea tablas de configuración operativa canónica y auditoría de banca de forma idempotente."""
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS config_operativa (
+            clave TEXT PRIMARY KEY,
+            valor TEXT NOT NULL,
+            actualizado_at TEXT NOT NULL
+        )"""
+    )
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS auditoria_banca (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            banca_anterior REAL NOT NULL,
+            banca_nueva REAL NOT NULL,
+            motivo TEXT NOT NULL,
+            origen TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )"""
+    )
+
+
+def _obtener_banca_canonica() -> float:
+    """Obtiene la banca canónica del sistema desde config_operativa (100.0 por defecto)."""
+    with H._conn() as c:
+        _asegurar_tablas_config_en_conn(c)
+        row = c.execute("SELECT valor FROM config_operativa WHERE clave='bankroll_referencia'").fetchone()
+        if row is not None:
+            try:
+                val = float(row["valor"])
+                if val >= 1.0:
+                    return round(val, 2)
+            except (TypeError, ValueError):
+                pass
+        ahora = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        c.execute(
+            "INSERT OR IGNORE INTO config_operativa (clave, valor, actualizado_at) VALUES ('bankroll_referencia', '100.0', ?)",
+            (ahora,),
+        )
+        return 100.0
+
+
+def _correr(fecha, bankroll: float | None = None):
     f_str = str(fecha)
+    banca = _obtener_banca_canonica() if bankroll is None else float(bankroll)
     with _lock_fecha(f_str):
-        res = P.analizar(fecha, log=lambda *_: None, bankroll=bankroll)
+        res = P.analizar(fecha, log=lambda *_: None, bankroll=banca)
         P.REPORTES.mkdir(exist_ok=True)
         path = P.REPORTES / f"futbol_{fecha:%Y%m%d}.xlsx"
         if res["partidos"]:
@@ -54,7 +96,7 @@ def _correr(fecha, bankroll: float = 100.0):
             res=res,
             path=str(path),
             hora=dt.datetime.now(GR.ZONA_HORARIA_PROYECTO).strftime("%I:%M %p"),
-            bankroll=bankroll,
+            bankroll=banca,
         )
         ULTIMA_EJECUCION_FECHA[f_str] = time.monotonic()
         return CACHE[f_str]
@@ -244,11 +286,12 @@ def index():
 
 
 @app.get("/api/jornada")
-def jornada(fecha: str = None, refrescar: bool = False, bankroll: float = 100.0):
+def jornada(fecha: str = None, refrescar: bool = False):
     f = _fecha(fecha)
-    d = CACHE.get(str(f)) if (not refrescar and (CACHE.get(str(f)) or {}).get("bankroll") == bankroll) else None
-    d = d or _correr(f, bankroll=bankroll)
-    riesgo = _construir_resumen_riesgo(f, bankroll, d["res"].get("partidos") or [])
+    banca = _obtener_banca_canonica()
+    d = CACHE.get(str(f)) if (not refrescar and (CACHE.get(str(f)) or {}).get("bankroll") == banca) else None
+    d = d or _correr(f, bankroll=banca)
+    riesgo = _construir_resumen_riesgo(f, banca, d["res"].get("partidos") or [])
     return dict(
         actualizado=d["hora"],
         fecha_operativa=str(GR.fecha_operativa_hoy()),
@@ -256,6 +299,39 @@ def jornada(fecha: str = None, refrescar: bool = False, bankroll: float = 100.0)
         riesgo=riesgo,
         **d["res"],
     )
+
+
+@app.post("/api/config/banca")
+def api_config_banca(payload: dict = Body(...)):
+    """Endpoint administrativo controlado para actualizar la banca canónica con auditoría."""
+    if payload.get("confirmado") is not True:
+        raise HTTPException(400, "Cambio de banca rechazado: requiere confirmación explícita.")
+    try:
+        nueva = float(payload.get("bankroll"))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Banca inválida: debe ser un número finito.")
+    if not (1.0 <= nueva <= 1_000_000.0):
+        raise HTTPException(400, "Banca fuera de rango permitido ($1.00 - $1,000,000.00).")
+    nueva = round(nueva, 2)
+    motivo = str(payload.get("motivo") or "Ajuste administrativo controlado").strip()[:200]
+    origen = str(payload.get("origen") or "admin_api").strip()[:60]
+    ahora = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    anterior = _obtener_banca_canonica()
+    with H._conn() as c:
+        _asegurar_tablas_config_en_conn(c)
+        c.execute(
+            """INSERT INTO config_operativa (clave, valor, actualizado_at)
+               VALUES ('bankroll_referencia', ?, ?)
+               ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor, actualizado_at=excluded.actualizado_at""",
+            (str(nueva), ahora),
+        )
+        c.execute(
+            """INSERT INTO auditoria_banca (banca_anterior, banca_nueva, motivo, origen, created_at)
+               VALUES (?,?,?,?,?)""",
+            (anterior, nueva, motivo, origen, ahora),
+        )
+    CACHE.clear()
+    return {"ok": True, "banca_anterior": anterior, "banca_nueva": nueva, "actualizado_at": ahora}
 
 
 @app.get("/api/cuotas")
@@ -267,8 +343,9 @@ def get_cuotas(fecha: str = None):
 
 
 @app.post("/api/cuotas")
-def post_cuotas(fecha: str = None, datos: dict = Body(...), bankroll: float = 100.0):
+def post_cuotas(fecha: str = None, datos: dict = Body(...)):
     f = _fecha(fecha)
+    banca = _obtener_banca_canonica()
     # Validar tipos numéricos > 1.0 y columnas válidas sin inventar datos
     limpios = {}
     for partido, cols in (datos or {}).items():
@@ -291,7 +368,7 @@ def post_cuotas(fecha: str = None, datos: dict = Body(...), bankroll: float = 10
         if fila_ok:
             limpios[partido] = fila_ok
     P.guardar_cuotas(f, limpios, preservar_existentes=True)
-    d = _correr(f, bankroll=bankroll)
+    d = _correr(f, bankroll=banca)
     return dict(ok=True, actualizado=d["hora"])
 
 
@@ -302,15 +379,16 @@ def api_validar_csv(fecha: str = None, payload: dict = Body(...)):
 
 
 @app.post("/api/cuotas/importar_csv")
-def api_importar_csv(fecha: str = None, payload: dict = Body(...), bankroll: float = 100.0):
+def api_importar_csv(fecha: str = None, payload: dict = Body(...)):
     if payload.get("confirmado") is not True:
         raise HTTPException(400, "Importación rechazada: requiere confirmación explícita del usuario.")
     f = _fecha(fecha)
+    banca = _obtener_banca_canonica()
     val = _validar_csv_texto(str(payload.get("csv_texto") or ""), f)
     if not val["ok"]:
         raise HTTPException(400, {"mensaje": "CSV con errores o vacío. No se guardó parcialmente.", "detalle": val})
     P.guardar_cuotas(f, val["datos_por_partido"], preservar_existentes=True)
-    d = _correr(f, bankroll=bankroll)
+    d = _correr(f, bankroll=banca)
     return dict(ok=True, actualizado=d["hora"], importados=len(val["datos_por_partido"]), faltantes=val["faltantes"])
 
 
@@ -340,15 +418,16 @@ def api_historial(verificar: bool = True, solo_limpios: bool = False, solo_recom
 
 @app.post("/api/apuestas/simple")
 def api_registrar_simple(datos: dict = Body(...)):
-    """Registra una reserva atómica de apuesta simple SOLO para selecciones autorizadas por backend."""
+    """Registra una reserva atómica de apuesta simple usando exclusivamente banca y cálculos del backend."""
     f = _fecha(datos.get("fecha"))
-    bankroll = float(datos.get("bankroll") or 100.0)
+    banca = _obtener_banca_canonica()
     partido = str(datos.get("partido") or "").strip()
     mercado = str(datos.get("mercado") or "").strip()
     if not partido or not mercado:
         raise HTTPException(400, "Partido y mercado son obligatorios.")
 
-    d = CACHE.get(str(f)) or _correr(f, bankroll=bankroll)
+    d = CACHE.get(str(f)) if (CACHE.get(str(f)) or {}).get("bankroll") == banca else None
+    d = d or _correr(f, bankroll=banca)
     sel_match = None
     game_id = None
     for a in d["res"].get("partidos") or []:
@@ -364,7 +443,7 @@ def api_registrar_simple(datos: dict = Body(...)):
     exp_act = H.exposicion_diaria(str(f))
     op = GR.evaluar_elegibilidad_operativa(
         dict(sel_match, partido=partido, game_id=game_id),
-        contexto={"bankroll": bankroll, "fecha_operativa": str(f), "game_id": game_id},
+        contexto={"bankroll": banca, "fecha_operativa": str(f), "game_id": game_id},
         exposicion_actual=exp_act,
     )
     if not op["autorizado_operativamente"] or op["stake_aprobado"] <= 0:
@@ -373,11 +452,11 @@ def api_registrar_simple(datos: dict = Body(...)):
     idemp = str(datos.get("idempotency_key") or f"simple:{f}:{game_id}:{mercado}")
     res = H.reservar_exposicion_atomica(
         idempotency_key=idemp, fecha=str(f), partido_key=partido,
-        stake=op["stake_aprobado"], bankroll=bankroll, tipo_apuesta="SIMPLE", game_id=str(game_id),
+        stake=op["stake_aprobado"], bankroll=banca, tipo_apuesta="SIMPLE", game_id=str(game_id),
     )
     if not res["ok"]:
         raise HTTPException(400, res["motivo"])
-    return dict(ok=True, **res)
+    return dict(bankroll_aplicado=banca, **res)
 
 
 @app.get("/api/tickets")
@@ -387,8 +466,59 @@ def api_get_tickets():
 
 @app.post("/api/tickets")
 def api_post_ticket(datos: dict = Body(...)):
+    """Registra un ticket validando banca canónica, cuotas reales del backend y exposición disponible."""
+    f = _fecha(datos.get("fecha"))
+    banca = _obtener_banca_canonica()
+    d = CACHE.get(str(f)) if (CACHE.get(str(f)) or {}).get("bankroll") == banca else None
+    d = d or _correr(f, bankroll=banca)
+
+    patas_in = datos.get("patas") or []
+    if not isinstance(patas_in, list) or len(patas_in) < 2:
+        raise HTTPException(400, "Un ticket combinado requiere al menos 2 piernas válidas.")
+
+    patas_verificadas = []
+    cuota_total_backend = 1.0
+    for pt in patas_in:
+        partido_p = str(pt.get("partido") or "").strip()
+        mercado_p = str(pt.get("mercado") or "").strip()
+        encontrada = None
+        for a in d["res"].get("partidos") or []:
+            if a["g"]["partido"] == partido_p:
+                for s in a["sel"]:
+                    if s["tipo"] == mercado_p:
+                        encontrada = (a["g"], s)
+                        break
+        if encontrada is None:
+            raise HTTPException(400, f"Pierna no encontrada en el backend: {partido_p} · {mercado_p}")
+        g_bk, s_bk = encontrada
+        if s_bk.get("autorizado_operativamente") is not True or s_bk.get("mejor_cuota_ejecutable") is None:
+            raise HTTPException(400, f"Pierna no autorizada operativamente: {partido_p} · {mercado_p}")
+        cuota_real = float(s_bk["mejor_cuota_ejecutable"])
+        cuota_total_backend *= cuota_real
+        patas_verificadas.append({
+            "game_id": g_bk.get("id"),
+            "partido": g_bk.get("partido"),
+            "mercado": s_bk.get("tipo"),
+            "seleccion": s_bk.get("seleccion"),
+            "linea": s_bk.get("linea_alt"),
+            "cuota": round(cuota_real, 4),
+            "home_nombre": (g_bk.get("home") or {}).get("nombre", ""),
+            "away_nombre": (g_bk.get("away") or {}).get("nombre", ""),
+        })
+
+    payload_seguro = {
+        "fecha": str(f),
+        "bankroll": banca,
+        "stake": datos.get("stake"),
+        "cuota_total": round(cuota_total_backend, 4),
+        "prob_conjunta": float(datos.get("prob_conjunta") or 0.0),
+        "notas": str(datos.get("notas") or ""),
+        "idempotency_key": datos.get("idempotency_key"),
+        "patas": patas_verificadas,
+    }
     try:
-        return dict(ok=True, id=H.guardar_ticket(datos))
+        tid = H.guardar_ticket(payload_seguro)
+        return dict(ok=True, id=tid, bankroll_aplicado=banca, cuota_total=payload_seguro["cuota_total"])
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -408,8 +538,17 @@ def api_del_ticket(tid: int):
 
 
 @app.get("/api/diagnostico")
-def api_diagnostico(fecha: str = None, bankroll: float = 100.0):
-    return D.generar_diagnostico(_fecha(fecha), bankroll=bankroll)
+def api_diagnostico(fecha: str = None):
+    banca = _obtener_banca_canonica()
+    diag = D.generar_diagnostico(_fecha(fecha), bankroll=banca)
+    for p in diag.get("picks") or []:
+        exp_res = round(float(p.get("exposicion_acumulada") or 0.0), 2)
+        stk_apr = round(float(p.get("stake_aprobado") or 0.0), 2)
+        exp_disp = round(float(p.get("exposicion_disponible") or 0.0), 2)
+        p["exposicion_reservada_real"] = exp_res
+        p["exposicion_proyectada"] = round(exp_res + stk_apr, 2)
+        p["cap_diario_restante"] = exp_disp
+    return diag
 
 
 @app.get("/api/excel")
