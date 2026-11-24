@@ -18,6 +18,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
+import centro_pronosticos as CP
 import diagnostico as D
 import excel as EX
 import fuentes as F
@@ -588,6 +589,42 @@ def api_patch_ticket(tid: int, datos: dict = Body(...)):
 def api_del_ticket(tid: int):
     H.borrar_ticket(tid)
     return dict(ok=True)
+
+
+@app.get("/api/centro_pronosticos")
+def api_centro_pronosticos(fecha: str = None, refrescar: bool = False):
+    """Centro de Pronósticos: tarjetas de partidos, coherencia, clasificaciones y tickets sugeridos."""
+    f = _fecha(fecha)
+    banca = _obtener_banca_canonica()
+    d = CACHE.get(str(f)) if (not refrescar and (CACHE.get(str(f)) or {}).get("bankroll") == banca) else None
+    d = d or _correr(f, bankroll=banca)
+    partidos = d["res"].get("partidos") or []
+    riesgo = _construir_resumen_riesgo(f, banca, partidos)
+    centro = CP.construir_centro_pronosticos(partidos, riesgo)
+    return {
+        "fecha": str(f),
+        "actualizado": d["hora"],
+        "fecha_operativa": str(GR.fecha_operativa_hoy()),
+        "servidor_estado": "ONLINE",
+        "riesgo": riesgo,
+        **centro,
+    }
+
+
+@app.post("/api/tickets/evaluar")
+def api_evaluar_ticket(datos: dict = Body(...)):
+    """Evalúa en backend un ticket manual en construcción (sin persistir ni apostar)."""
+    f = _fecha(datos.get("fecha"))
+    banca = _obtener_banca_canonica()
+    d = CACHE.get(str(f)) if (CACHE.get(str(f)) or {}).get("bankroll") == banca else None
+    d = d or _correr(f, bankroll=banca)
+    partidos = d["res"].get("partidos") or []
+    riesgo = _construir_resumen_riesgo(f, banca, partidos)
+    try:
+        stake = float(datos.get("stake") or 0.0)
+    except (TypeError, ValueError):
+        stake = 0.0
+    return CP.evaluar_ticket_manual(datos.get("patas") or [], stake, partidos, riesgo)
 
 
 @app.get("/api/diagnostico")
