@@ -419,10 +419,12 @@ def analizar(fecha, log=print, bankroll: float = 100.0):
     hay_uefa = any(s in ("uefa.champions", "uefa.europa") for s in ligas_unicas)
     ligas_tablas = list(set(ligas_unicas) | (set(TOP5) if hay_uefa else set()))
     pares_l5 = list({(g["liga"], g[s]["id"]) for g in juegos for s in ("home", "away")})
+    hoy_vet = dt.datetime.now(F.VET).date()
+    corte_consulta = F._ahora_utc() if fecha >= hoy_vet else fecha
     with ThreadPoolExecutor(max_workers=10) as ex:
-        fut_tab = {slug: ex.submit(F.tabla_liga, slug) for slug in ligas_tablas}
-        fut_l5 = {par: ex.submit(F.ultimos5, par[0], par[1]) for par in pares_l5}
-        fut_pl = {par: ex.submit(F.plantilla, par[0], par[1]) for par in pares_l5}
+        fut_tab = {slug: ex.submit(F.tabla_liga, slug, fecha_corte=corte_consulta) for slug in ligas_tablas}
+        fut_l5 = {par: ex.submit(F.ultimos5, par[0], par[1], fecha_corte=corte_consulta) for par in pares_l5}
+        fut_pl = {par: ex.submit(F.plantilla, par[0], par[1], fecha_corte=corte_consulta) for par in pares_l5}
         tablas = {slug: f.result() for slug, f in fut_tab.items()}
         l5_map = {par: f.result() for par, f in fut_l5.items()}
         pl_map = {par: f.result() for par, f in fut_pl.items()}

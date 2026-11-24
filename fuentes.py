@@ -123,6 +123,72 @@ def _parse_iso_utc(valor: str | None) -> dt.datetime | None:
         return None
 
 
+def clasificar_cotizacion_temporal(
+    captured_at: str | None,
+    inicio_iso: str | None,
+    *,
+    tipo_temporal_hint: str | None = None,
+) -> str:
+    """Separa CUOTA_APERTURA, CUOTA_PREPARTIDO_CAPTURADA, CUOTA_CIERRE, CUOTA_POSTPARTIDO y CUOTA_TEMPORALIDAD_DESCONOCIDA."""
+    hint = str(tipo_temporal_hint or "").strip().upper()
+    if hint in (
+        "CUOTA_APERTURA",
+        "CUOTA_PREPARTIDO_CAPTURADA",
+        "CUOTA_CIERRE",
+        "CUOTA_POSTPARTIDO",
+        "CUOTA_TEMPORALIDAD_DESCONOCIDA",
+    ):
+        cap_dt = _parse_iso_utc(captured_at)
+        ini_dt = _parse_iso_utc(inicio_iso)
+        if cap_dt is not None and ini_dt is not None and cap_dt >= ini_dt:
+            return "CUOTA_POSTPARTIDO"
+        return hint
+
+    cap_dt = _parse_iso_utc(captured_at)
+    ini_dt = _parse_iso_utc(inicio_iso)
+    if cap_dt is None:
+        return "CUOTA_TEMPORALIDAD_DESCONOCIDA"
+    if ini_dt is None:
+        return "CUOTA_TEMPORALIDAD_DESCONOCIDA"
+    if cap_dt >= ini_dt:
+        return "CUOTA_POSTPARTIDO"
+    return "CUOTA_PREPARTIDO_CAPTURADA"
+
+
+def _resolver_corte_utc(fecha_corte: dt.date | dt.datetime | str | None) -> tuple[dt.datetime, bool]:
+    """Devuelve (corte_utc, es_solo_fecha) para filtrado temporal estricto."""
+    if fecha_corte is None:
+        return _ahora_utc(), False
+    if isinstance(fecha_corte, dt.datetime):
+        d = fecha_corte if fecha_corte.tzinfo is not None else fecha_corte.replace(tzinfo=VET)
+        return d.astimezone(dt.timezone.utc), False
+    if isinstance(fecha_corte, dt.date):
+        return dt.datetime.combine(fecha_corte, dt.time(0, 0), tzinfo=VET).astimezone(dt.timezone.utc), True
+    s = str(fecha_corte).strip()
+    if len(s) == 10:
+        d = dt.date.fromisoformat(s)
+        return dt.datetime.combine(d, dt.time(0, 0), tzinfo=VET).astimezone(dt.timezone.utc), True
+    d_dt = _parse_iso_utc(s)
+    if d_dt is None:
+        raise ValueError(f"fecha_corte inválida: {fecha_corte}")
+    return d_dt, False
+
+
+def _evento_terminado_antes_de_corte(ev_dt: dt.datetime, corte_dt: dt.datetime, *, solo_fecha: bool) -> bool:
+    """Exige estrictamente que el evento haya terminado antes del instante de corte."""
+    if ev_dt >= corte_dt:
+        return False
+    ev_vet_d = ev_dt.astimezone(VET).date()
+    corte_vet_d = corte_dt.astimezone(VET).date()
+    if ev_vet_d == corte_vet_d:
+        if solo_fecha:
+            return False
+        # Un partido dura ~2h + reposición; exigir >= 3h desde el inicio para demostrar finalización
+        if (ev_dt + dt.timedelta(hours=3)) > corte_dt:
+            return False
+    return True
+
+
 def construir_cotizacion(
     *,
     valor: float | None,
@@ -143,6 +209,8 @@ def construir_cotizacion(
     lados_operador: dict | None = None,
     mejor_ejecutable: float | None = None,
     mejor_bookmaker: str | None = None,
+    inicio_iso: str | None = None,
+    tipo_temporal_hint: str | None = None,
 ) -> dict | None:
     """Construye el contrato formal de una cotización separando DIRECTA, SINTETICA, ESTIMADA y OBSOLETA."""
     if valor is None:
@@ -158,6 +226,12 @@ def construir_cotizacion(
     cap_dt = _parse_iso_utc(captured_at)
     cap_iso = cap_dt.isoformat(timespec="seconds") if cap_dt else ref_now.isoformat(timespec="seconds")
     limite = max_edad_seg if max_edad_seg is not None else MAX_EDAD_FRESCURA.get(mercado, 6 * 3600)
+    temporalidad = clasificar_cotizacion_temporal(
+        cap_dt.isoformat(timespec="seconds") if cap_dt else None,
+        inicio_iso,
+        tipo_temporal_hint=tipo_temporal_hint,
+    )
+    es_post = temporalidad == "CUOTA_POSTPARTIDO" or temporalidad == "CUOTA_CIERRE"
 
     if es_estimada:
         es_fresca = False
@@ -165,6 +239,12 @@ def construir_cotizacion(
         es_directa_f = False
         es_sintetica_f = False
         tipo = "ESTIMADA"
+    elif es_post:
+        es_fresca = False
+        es_obsoleta = True
+        es_directa_f = bool(es_directa and not es_sintetica)
+        es_sintetica_f = bool(es_sintetica)
+        tipo = "OBSOLETA"
     else:
         edad = (ref_now - cap_dt).total_seconds() if cap_dt is not None else 0.0
         es_obsoleta = bool(cap_dt is None or edad > limite)
@@ -189,6 +269,8 @@ def construir_cotizacion(
         "linea": float(linea) if linea is not None else None,
         "seleccion": str(seleccion),
         "captured_at": cap_iso,
+        "inicio_iso": inicio_iso,
+        "temporalidad_cuota": temporalidad,
         "es_directa": es_directa_f,
         "es_sintetica": es_sintetica_f,
         "es_estimada": bool(es_estimada),
@@ -199,9 +281,9 @@ def construir_cotizacion(
         "mercado_completo": bool(mercado_completo),
         "lados_operador": dict(lados_operador) if lados_operador else None,
         "mejor_ejecutable": round(float(mejor_ejecutable), 3 if clave.startswith("ml_") else 2)
-        if (mejor_ejecutable and float(mejor_ejecutable) > 1.0)
-        else (round(val, 3 if clave.startswith("ml_") else 2) if (es_directa_f and es_fresca) else None),
-        "mejor_bookmaker": str(mejor_bookmaker or bookmaker) if (es_directa_f and es_fresca) else None,
+        if (mejor_ejecutable and float(mejor_ejecutable) > 1.0 and not es_post and es_directa_f and es_fresca)
+        else (round(val, 3 if clave.startswith("ml_") else 2) if (es_directa_f and es_fresca and not es_post) else None),
+        "mejor_bookmaker": str(mejor_bookmaker or bookmaker) if (es_directa_f and es_fresca and not es_post) else None,
     }
 
 
@@ -314,19 +396,82 @@ def partidos(fecha):
                 ml_home=am2dec((ml.get("home") or {}).get("close", {}).get("odds")) or am2dec((o.get("homeTeamOdds") or {}).get("moneyLine")),
                 ml_away=am2dec((ml.get("away") or {}).get("close", {}).get("odds")) or am2dec((o.get("awayTeamOdds") or {}).get("moneyLine")),
                 ml_draw=am2dec((ml.get("draw") or {}).get("close", {}).get("odds")) or am2dec((o.get("drawOdds") or {}).get("moneyLine")),
+                tipo_temporal_open="CUOTA_APERTURA" if _num((tot.get("over") or {}).get("open", {}).get("line")) is not None else "CUOTA_TEMPORALIDAD_DESCONOCIDA",
+                tipo_temporal_close="CUOTA_CIERRE",
+                captured_at_utc=_ahora_utc().isoformat(timespec="seconds"),
+                es_ejecutable_prepartido=False,
             )
             out.append(g)
     out.sort(key=lambda x: x["hora"])
     return out
 
 
-def tabla_liga(slug):
-    """Obtiene estadísticas de temporada (PJ, GF/G, GC/G, Pts) desde standings de ESPN."""
+def tabla_liga(
+    slug,
+    *,
+    fecha_corte: dt.date | dt.datetime | str | None = None,
+    partidos_historicos: list[dict] | None = None,
+):
+    """Obtiene estadísticas de temporada con corte temporal obligatorio (sin fuga futura)."""
     _, def_h, def_a = LIGAS.get(slug, ("Liga", 1.55, 1.25))
+    corte_dt, solo_fecha = _resolver_corte_utc(fecha_corte)
+
+    # 1. Reconstrucción determinista sin leakage desde resultados históricos previos al corte
+    if partidos_historicos is not None:
+        equipos: dict[str, dict] = {}
+        tot_gf, tot_pj = 0.0, 0.0
+        for ev in partidos_historicos:
+            if not ev.get("completed", True):
+                continue
+            ev_dt = _parse_iso_utc(ev.get("inicio_iso") or ev.get("fecha"))
+            if ev_dt is None and ev.get("fecha"):
+                try:
+                    ev_dt = dt.datetime.combine(dt.date.fromisoformat(str(ev["fecha"])[:10]), dt.time(12, 0), tzinfo=VET).astimezone(dt.timezone.utc)
+                except ValueError:
+                    ev_dt = None
+            if ev_dt is None or not _evento_terminado_antes_de_corte(ev_dt, corte_dt, solo_fecha=solo_fecha):
+                continue
+            hid = str(ev["home_id"])
+            aid = str(ev["away_id"])
+            gh, ga = float(ev["gf"]), float(ev["ga"])
+            for tid, gf_i, gc_i, pts_i in (
+                (hid, gh, ga, 3 if gh > ga else (1 if gh == ga else 0)),
+                (aid, ga, gh, 3 if ga > gh else (1 if gh == ga else 0)),
+            ):
+                acc = equipos.setdefault(tid, {"pj": 0, "gf": 0.0, "gc": 0.0, "pts": 0, "rank": 0})
+                acc["pj"] += 1
+                acc["gf"] += gf_i
+                acc["gc"] += gc_i
+                acc["pts"] += pts_i
+            tot_gf += gh + ga
+            tot_pj += 2.0
+        for tid, acc in equipos.items():
+            pj = acc["pj"]
+            acc["gf_pg"] = round(acc["gf"] / pj, 2)
+            acc["gc_pg"] = round(acc["gc"] / pj, 2)
+        if tot_pj > 0:
+            avg_g = tot_gf / tot_pj
+            lg = dict(lg_home=round(avg_g * 1.12, 2), lg_away=round(avg_g * 0.88, 2))
+        else:
+            lg = dict(lg_home=def_h, lg_away=def_a)
+        lg["temporalidad"] = "RECONSTRUIDA_PRE_CORTE"
+        lg["corte_utc"] = corte_dt.isoformat(timespec="seconds")
+        return equipos, lg
+
+    # 2. Si es fecha pasada sin partidos históricos, nunca sustituir con standings actuales
+    if fecha_corte is not None and corte_dt.astimezone(VET).date() < _ahora_utc().astimezone(VET).date():
+        return {}, dict(
+            lg_home=def_h,
+            lg_away=def_a,
+            temporalidad="NO_VERIFICABLE",
+            motivo_no_verificable="PROVEEDOR_SIN_STANDINGS_HISTORICOS_CON_CORTE",
+            corte_utc=corte_dt.isoformat(timespec="seconds"),
+        )
+
     try:
         d = http(f"{ESPN_V2}/{slug}/standings", ttl=3600 * 6)
     except Exception:
-        return {}, dict(lg_home=def_h, lg_away=def_a)
+        return {}, dict(lg_home=def_h, lg_away=def_a, temporalidad="NO_VERIFICABLE")
 
     equipos = {}
     tot_gf, tot_pj = 0.0, 0.0
@@ -359,18 +504,37 @@ def tabla_liga(slug):
         lg = dict(lg_home=round(avg_g * 1.12, 2), lg_away=round(avg_g * 0.88, 2))
     else:
         lg = dict(lg_home=def_h, lg_away=def_a)
+    lg["temporalidad"] = "EN_VIVO_VERIFICADO"
+    lg["captured_at_utc"] = _ahora_utc().isoformat(timespec="seconds")
     return equipos, lg
 
 
-def ultimos5(slug, team_id):
-    """Últimos 5 partidos completados del equipo (para L5 y días de descanso)."""
+def ultimos5(
+    slug,
+    team_id,
+    *,
+    fecha_corte: dt.date | dt.datetime | str | None = None,
+    schedule_data: dict | None = None,
+):
+    """Últimos 5 partidos completados estrictamente anteriores al instante de corte."""
+    corte_dt, solo_fecha = _resolver_corte_utc(fecha_corte)
     try:
-        d = http(f"{ESPN}/{slug}/teams/{team_id}/schedule", ttl=3600)
+        d = schedule_data if schedule_data is not None else http(f"{ESPN}/{slug}/teams/{team_id}/schedule", ttl=3600)
     except Exception:
         return []
-    hechos = [e for e in d.get("events", []) if e["competitions"][0]["status"]["type"].get("completed")]
+    hechos = []
+    for e in d.get("events", []):
+        if not e["competitions"][0]["status"]["type"].get("completed"):
+            continue
+        ev_dt = _parse_iso_utc(e.get("date"))
+        if ev_dt is None:
+            continue
+        if not _evento_terminado_antes_de_corte(ev_dt, corte_dt, solo_fecha=solo_fecha):
+            continue
+        hechos.append((ev_dt, e))
+    hechos.sort(key=lambda par: par[0])
     out = []
-    for e in hechos[-5:]:
+    for _, e in hechos[-5:]:
         c = e["competitions"][0]
         me = next((x for x in c["competitors"] if str(x["team"]["id"]) == str(team_id)), None)
         if not me:
@@ -385,6 +549,7 @@ def ultimos5(slug, team_id):
             continue
         out.append(dict(
             fecha=e["date"][:10],
+            inicio_iso=e["date"],
             rival=op["team"].get("abbreviation", op["team"]["displayName"][:3].upper()),
             cond="Local" if me["homeAway"] == "home" else "Visita",
             pf=pf,
@@ -393,8 +558,11 @@ def ultimos5(slug, team_id):
     return out
 
 
-def plantilla(slug, team_id):
-    """Descarga estadísticas de remates y atajadas de porteros."""
+def plantilla(slug, team_id, *, fecha_corte: dt.date | dt.datetime | str | None = None):
+    """Descarga estadísticas de remates y atajadas de porteros; devuelve [] si el corte es histórico."""
+    corte_dt, _ = _resolver_corte_utc(fecha_corte)
+    if fecha_corte is not None and corte_dt.astimezone(VET).date() < _ahora_utc().astimezone(VET).date():
+        return []
     try:
         d = http(f"{ESPN}/{slug}/teams/{team_id}/roster", ttl=3600 * 6)
     except Exception:

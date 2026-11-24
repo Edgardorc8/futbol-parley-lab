@@ -1,5 +1,6 @@
 """Historial y Backtesting automático en SQLite para Fútbol Parley Lab (V3 — Bloque 1)."""
 import datetime as dt
+import hashlib
 import json
 import math
 import re
@@ -24,6 +25,7 @@ from scripts.backup_db import (
 DB = Path(__file__).parent / "historial.db"
 BACKUPS = Path(__file__).parent / "backups"
 MODEL_VERSION = "fut_v2_ev_nb2"
+CONFIG_VERSION = "v3_frozen_65_35_80_20_dc_m011"
 
 MERCADOS_AUTORIZADOS = frozenset({"Doble Oportunidad", "Ambos Marcan"})
 RESULTADOS_VALIDOS = GR.ESTADOS_LIQUIDACION
@@ -333,6 +335,8 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             ("clv_metodo", "TEXT"),
             ("clv_estado", "TEXT"),
             ("clv_fuentes_json", "TEXT"),
+            ("prediccion_captura_id", "INTEGER"),
+            ("prediccion_at", "TEXT"),
         )
         for col, tipo in nuevas_cols:
             if col not in cols:
@@ -435,6 +439,44 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_cat ON picks(categoria, es_recomendado)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_mkt_canon ON picks(mercado_canonico)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_clave_legacy ON picks(fecha, game_id, mercado)")
+        c.execute("""CREATE TABLE IF NOT EXISTS predicciones_capturas (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            capture_uid TEXT NOT NULL UNIQUE,
+            version_captura INTEGER NOT NULL DEFAULT 1,
+            game_id TEXT NOT NULL,
+            fecha_partido TEXT NOT NULL,
+            hora_inicio TEXT,
+            inicio_iso TEXT,
+            prediccion_at TEXT NOT NULL,
+            mercado TEXT NOT NULL,
+            mercado_canonico TEXT,
+            seleccion TEXT NOT NULL,
+            linea REAL,
+            linea_clave TEXT NOT NULL DEFAULT '',
+            probabilidad_modelo REAL NOT NULL,
+            prob_mercado_novig REAL,
+            cuota_ejecutable REAL,
+            bookmaker TEXT,
+            fuente_cuota TEXT,
+            cuota_captured_at TEXT,
+            tipo_temporal_cuota TEXT,
+            model_version TEXT NOT NULL,
+            config_version TEXT NOT NULL,
+            estado_temporal TEXT NOT NULL,
+            payload_reproducible_json TEXT NOT NULL,
+            inmutable INTEGER NOT NULL DEFAULT 1
+        )""")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_pred_cap_lookup ON predicciones_capturas(game_id, fecha_partido, mercado_canonico, seleccion, linea_clave, version_captura)")
+        c.execute("""CREATE TRIGGER IF NOT EXISTS trg_pred_cap_no_update
+            BEFORE UPDATE ON predicciones_capturas
+            BEGIN
+                SELECT RAISE(ABORT, 'CAPTURA_PREDICCION_INMUTABLE');
+            END""")
+        c.execute("""CREATE TRIGGER IF NOT EXISTS trg_pred_cap_no_delete
+            BEFORE DELETE ON predicciones_capturas
+            BEGIN
+                SELECT RAISE(ABORT, 'CAPTURA_PREDICCION_INMUTABLE');
+            END""")
         c.execute("CREATE INDEX IF NOT EXISTS idx_odds_game ON odds_snapshots(game_id)")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_capture_id ON odds_snapshots(capture_id) WHERE capture_id IS NOT NULL")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_snap_dedup ON odds_snapshots(game_id, mercado, seleccion, COALESCE(linea, -999.0), bookmaker, captured_at_utc) WHERE mercado IS NOT NULL")
@@ -848,6 +890,93 @@ def borrar_ticket(tid: int) -> bool:
         return cur.rowcount > 0
 
 
+def _clasificar_temporalidad_captura(
+    *,
+    is_legacy: int,
+    cuota_es_real: int,
+    cuota_captured_at: str | None,
+    inicio_iso: str | None,
+) -> str:
+    if is_legacy == 0 and cuota_es_real == 1 and cuota_captured_at and inicio_iso:
+        try:
+            d_cap = dt.datetime.fromisoformat(str(cuota_captured_at).replace("Z", "+00:00"))
+            d_ini = dt.datetime.fromisoformat(str(inicio_iso).replace("Z", "+00:00"))
+            if d_cap.tzinfo is None:
+                d_cap = d_cap.replace(tzinfo=dt.timezone.utc)
+            if d_ini.tzinfo is None:
+                d_ini = d_ini.replace(tzinfo=dt.timezone.utc)
+            return "POSTPARTIDO" if d_cap >= d_ini else "PREPARTIDO_VERIFICADO"
+        except ValueError:
+            return "PREPARTIDO_NO_VERIFICABLE"
+    if is_legacy == 0 and cuota_es_real == 1:
+        return "PREPARTIDO_NO_VERIFICABLE"
+    return "TEMPORALIDAD_DESCONOCIDA"
+
+
+def _insertar_captura_inmutable_en_conn(c, cap: dict) -> dict:
+    """Inserta una fotografía inmutable de predicción o reutiliza la última si el payload es idéntico."""
+    ln_clave = _linea_clave(cap.get("linea"))
+    payload_str = json.dumps(cap.get("payload_reproducible") or {}, sort_keys=True, ensure_ascii=False)
+    prev = c.execute(
+        """SELECT id, capture_uid, version_captura, payload_reproducible_json
+           FROM predicciones_capturas
+           WHERE game_id=? AND fecha_partido=? AND mercado_canonico=? AND seleccion=? AND linea_clave=?
+           ORDER BY version_captura DESC LIMIT 1""",
+        (str(cap["game_id"]), str(cap["fecha_partido"]), str(cap["mercado_canonico"]), str(cap["seleccion"]), ln_clave),
+    ).fetchone()
+    if prev is not None and prev["payload_reproducible_json"] == payload_str:
+        return {"id": int(prev["id"]), "capture_uid": prev["capture_uid"], "version_captura": int(prev["version_captura"])}
+
+    ver = (int(prev["version_captura"]) + 1) if prev is not None else 1
+    pred_at = _normalizar_utc_iso(cap.get("prediccion_at")) or dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    h_short = hashlib.sha256(f"{cap['game_id']}|{cap['fecha_partido']}|{cap['mercado_canonico']}|{cap['seleccion']}|{ln_clave}|{ver}|{payload_str}".encode("utf-8")).hexdigest()[:12]
+    uid = f"cap:{cap['fecha_partido']}:{cap['game_id']}:v{ver}:{h_short}"
+    cur = c.execute(
+        """INSERT INTO predicciones_capturas (
+             capture_uid, version_captura, game_id, fecha_partido, hora_inicio, inicio_iso,
+             prediccion_at, mercado, mercado_canonico, seleccion, linea, linea_clave,
+             probabilidad_modelo, prob_mercado_novig, cuota_ejecutable, bookmaker, fuente_cuota,
+             cuota_captured_at, tipo_temporal_cuota, model_version, config_version,
+             estado_temporal, payload_reproducible_json, inmutable
+           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)""",
+        (
+            uid, ver, str(cap["game_id"]), str(cap["fecha_partido"]), cap.get("hora_inicio"), cap.get("inicio_iso"),
+            pred_at, str(cap["mercado"]), str(cap["mercado_canonico"]), str(cap["seleccion"]),
+            float(cap["linea"]) if cap.get("linea") is not None else None, ln_clave,
+            float(cap["probabilidad_modelo"]),
+            float(cap["prob_mercado_novig"]) if cap.get("prob_mercado_novig") is not None else None,
+            float(cap["cuota_ejecutable"]) if cap.get("cuota_ejecutable") is not None else None,
+            cap.get("bookmaker"), cap.get("fuente_cuota"), cap.get("cuota_captured_at"),
+            cap.get("tipo_temporal_cuota"), str(cap.get("model_version") or MODEL_VERSION),
+            str(cap.get("config_version") or CONFIG_VERSION), str(cap["estado_temporal"]),
+            payload_str,
+        ),
+    )
+    return {"id": int(cur.lastrowid), "capture_uid": uid, "version_captura": ver}
+
+
+def registrar_captura_prediccion_inmutable(cap: dict) -> dict:
+    """Registra de forma atómica una captura inmutable de predicción (siempre crea nueva versión si cambia)."""
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        return _insertar_captura_inmutable_en_conn(c, cap)
+
+
+def listar_capturas_prediccion(*, game_id: str | None = None, fecha: str | None = None) -> list[dict]:
+    """Consulta capturas inmutables ordenadas cronológicamente por versión."""
+    sql = "SELECT * FROM predicciones_capturas WHERE 1=1"
+    args = []
+    if game_id is not None:
+        sql += " AND game_id=?"
+        args.append(str(game_id))
+    if fecha is not None:
+        sql += " AND fecha_partido=?"
+        args.append(str(fecha))
+    sql += " ORDER BY fecha_partido ASC, game_id ASC, version_captura ASC, id ASC"
+    with _conn() as c:
+        return [dict(r) for r in c.execute(sql, args).fetchall()]
+
+
 def registrar_jornada(fecha, partidos) -> dict:
     """Persiste de forma atómica el universo analítico completo (observados, recomendados y rechazados)."""
     f_str = str(dt.date.fromisoformat(str(fecha)) if isinstance(fecha, str) else fecha)
@@ -929,9 +1058,54 @@ def registrar_jornada(fecha, partidos) -> dict:
                 perdedor["es_recomendado"] = 0
                 perdedor["motivo_rechazo"] = "CORRELACION_MISMO_PARTIDO"
 
+        pred_at_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        capturas_lote = []
         for ep in evaluados_partido:
             s = ep["s"]
             ln_clave = _linea_clave(ep["ln_canon"] if ep["ln_canon"] is not None else s.get("linea_alt"))
+            est_temp_cap = _clasificar_temporalidad_captura(
+                is_legacy=ep["is_legacy"],
+                cuota_es_real=ep["cuota_es_real"],
+                cuota_captured_at=ep["cap_c"],
+                inicio_iso=g.get("inicio_iso"),
+            )
+            cot_s = s.get("cotizacion") if isinstance(s.get("cotizacion"), dict) else {}
+            tp_temp_cuota = s.get("temporalidad_cuota") or cot_s.get("temporalidad_cuota") or (
+                "CUOTA_PREPARTIDO_CAPTURADA" if ep["cap_c"] else "CUOTA_TEMPORALIDAD_DESCONOCIDA"
+            )
+            cap_dict = {
+                "game_id": str(g["id"]),
+                "fecha_partido": f_str,
+                "hora_inicio": g.get("hora"),
+                "inicio_iso": g.get("inicio_iso"),
+                "prediccion_at": pred_at_utc,
+                "mercado": ep["mkt_orig"],
+                "mercado_canonico": ep["mkt_canon"],
+                "seleccion": s["seleccion"],
+                "linea": ep["ln_canon"] if ep["ln_canon"] is not None else s.get("linea_alt"),
+                "probabilidad_modelo": float(s["prob"]),
+                "prob_mercado_novig": s.get("prob_novig"),
+                "cuota_ejecutable": ep["cuota_ejecutable"],
+                "bookmaker": ep["bm_c"],
+                "fuente_cuota": ep["fnt_c"],
+                "cuota_captured_at": ep["cap_c"],
+                "tipo_temporal_cuota": tp_temp_cuota,
+                "model_version": MODEL_VERSION,
+                "config_version": CONFIG_VERSION,
+                "estado_temporal": est_temp_cap,
+                "payload_reproducible": {
+                    "partido": g["partido"],
+                    "liga": g["liga"],
+                    "probabilidad_modelo": round(float(s["prob"]), 6),
+                    "prob_mercado_novig": round(float(s["prob_novig"]), 6) if s.get("prob_novig") is not None else None,
+                    "cuota_ejecutable": ep["cuota_ejecutable"],
+                    "estado_temporal": est_temp_cap,
+                    "proy": a.get("proy"),
+                    "model_version": MODEL_VERSION,
+                    "config_version": CONFIG_VERSION,
+                },
+            }
+            capturas_lote.append(cap_dict)
             picks_lote.append((
                 f_str, str(g["id"]), g["liga"], g["partido"], g["hora"],
                 ep["mkt_orig"], s["seleccion"], float(s["cuota"]), float(s["prob"]),
@@ -944,7 +1118,7 @@ def registrar_jornada(fecha, partidos) -> dict:
                 ep["tp_fin"], ep["es_dir_i"], ep["es_sint_i"], ep["es_fres_i"],
                 ep["fnt_c"], ep["bm_c"], ep["cap_c"], ep["eid_c"],
                 ep["aut_op_i"], ep["mot_op_s"], ep["kelly_t"], ep["stk_t"], ep["stk_a"],
-                ep["c_ap"], s.get("prob_novig"),
+                ep["c_ap"], s.get("prob_novig"), pred_at_utc,
             ))
 
     with _conn() as c:
@@ -956,7 +1130,9 @@ def registrar_jornada(fecha, partidos) -> dict:
                    VALUES (?,?,?,?,?,?,?,?,?)""",
                 snap,
             )
-        for pk in picks_lote:
+        for pk, cap_d in zip(picks_lote, capturas_lote):
+            cap_res = _insertar_captura_inmutable_en_conn(c, cap_d)
+            pk_con_cap = pk + (cap_res["id"],)
             # Si la fila existente ya estaba verificada (is_legacy=0) y llega una observación incompleta (excluded.is_legacy=1),
             # preservamos los datos verificados para impedir re-contaminación por caídas temporales de APIs.
             c.execute(
@@ -972,8 +1148,8 @@ def registrar_jornada(fecha, partidos) -> dict:
                      tipo_cuota, cuota_es_directa, cuota_es_sintetica, cuota_fresca,
                      fuente_cuota, bookmaker_cuota, cuota_captured_at, odds_event_id,
                      autorizado_operativo, motivos_bloqueo_op, kelly_teorico, stake_teorico, stake_aprobado,
-                     cuota_tomada, prob_entrada_novig
-                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     cuota_tomada, prob_entrada_novig, prediccion_at, prediccion_captura_id
+                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(fecha, game_id, mercado, seleccion, linea_clave) DO UPDATE SET
                      seleccion = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.seleccion ELSE excluded.seleccion END,
                      cuota = CASE WHEN picks.is_legacy=0 AND excluded.is_legacy=1 THEN picks.cuota ELSE excluded.cuota END,
@@ -1008,9 +1184,11 @@ def registrar_jornada(fecha, partidos) -> dict:
                      stake_teorico = COALESCE(excluded.stake_teorico, picks.stake_teorico),
                      stake_aprobado = COALESCE(excluded.stake_aprobado, picks.stake_aprobado),
                      cuota_tomada = COALESCE(picks.cuota_tomada, excluded.cuota_tomada),
-                     prob_entrada_novig = COALESCE(picks.prob_entrada_novig, excluded.prob_entrada_novig)
+                     prob_entrada_novig = COALESCE(picks.prob_entrada_novig, excluded.prob_entrada_novig),
+                     prediccion_at = COALESCE(picks.prediccion_at, excluded.prediccion_at),
+                     prediccion_captura_id = COALESCE(picks.prediccion_captura_id, excluded.prediccion_captura_id)
                    WHERE picks.resultado = 'PENDIENTE'""",
-                pk,
+                pk_con_cap,
             )
 
     snaps_clv = registrar_snapshots_clv(f_str, partidos)
