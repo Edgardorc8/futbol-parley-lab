@@ -1,5 +1,8 @@
-"""Web local: python server.py  ->  http://localhost:8001 (V3 — Bloque 4: Refresco Multi-Día y CLV)."""
+"""Web local: python server.py  ->  http://localhost:8001 (V3 — Bloque 5: API Operativa Completa)."""
+import csv
 import datetime as dt
+import io
+import statistics
 import sys
 import threading
 import time
@@ -9,15 +12,16 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import uvicorn
 from fastapi import Body, FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
 import diagnostico as D
+import excel as EX
 import fuentes as F
 import gestion_riesgo as GR
 import historial as H
 import main as P
 
-app = FastAPI(title="Fútbol Parley Lab")
+app = FastAPI(title="Fútbol Parley Lab V3")
 CACHE: dict[str, dict] = {}
 LOCKS_FECHA: dict[str, threading.Lock] = {}
 LOCK_REGISTRY = threading.Lock()
@@ -37,13 +41,163 @@ def _fecha(f):
     return dt.date.fromisoformat(f) if f else GR.fecha_operativa_hoy()
 
 
-def _correr(fecha):
+def _correr(fecha, bankroll: float = 100.0):
     f_str = str(fecha)
     with _lock_fecha(f_str):
-        res, path = P.generar(fecha, log=lambda *_: None)
-        CACHE[f_str] = dict(res=res, path=str(path), hora=dt.datetime.now(GR.ZONA_HORARIA_PROYECTO).strftime("%I:%M %p"))
+        res = P.analizar(fecha, log=lambda *_: None, bankroll=bankroll)
+        P.REPORTES.mkdir(exist_ok=True)
+        path = P.REPORTES / f"futbol_{fecha:%Y%m%d}.xlsx"
+        if res["partidos"]:
+            EX.generar_excel(res["partidos"], fecha, path)
+            H.registrar_jornada(fecha, res["partidos"])
+        CACHE[f_str] = dict(
+            res=res,
+            path=str(path),
+            hora=dt.datetime.now(GR.ZONA_HORARIA_PROYECTO).strftime("%I:%M %p"),
+            bankroll=bankroll,
+        )
         ULTIMA_EJECUCION_FECHA[f_str] = time.monotonic()
         return CACHE[f_str]
+
+
+def _construir_resumen_riesgo(fecha: dt.date, bankroll: float, analisis_partidos: list[dict]) -> dict:
+    """Agrega indicadores de riesgo y banca calculados íntegramente en backend."""
+    f_str = str(fecha)
+    exp_comp = H.exposicion_diaria(f_str)
+    disp_info = GR.calcular_exposicion_disponible(bankroll, exp_comp)
+    cap_max = disp_info["riesgo_maximo_diario"]
+    util_pct = round((exp_comp / cap_max) * 100.0, 2) if cap_max > 0 else 0.0
+
+    tks = H.listar_tickets()
+    tks_activos = [t for t in tks["tickets"] if t.get("resultado") == "PENDIENTE" and t.get("es_activo", 1) == 1]
+
+    aut_sels = [
+        s
+        for a in (analisis_partidos or [])
+        for s in (a.get("sel") or [])
+        if s.get("autorizado_operativamente") is True
+    ]
+    stakes_aprob = round(sum(float(s.get("stake_aprobado") or 0.0) for s in aut_sels), 2)
+
+    return {
+        **disp_info,
+        "fecha_operativa": str(GR.fecha_operativa_hoy()),
+        "fecha_consultada": f_str,
+        "utilizacion_pct": util_pct,
+        "tickets_activos": len(tks_activos),
+        "autorizados_count": len(aut_sels),
+        "stakes_aprobados_total": stakes_aprob,
+    }
+
+
+def _construir_clv_resumen(picks: list[dict]) -> dict:
+    """Calcula estadísticas separadas de CLV de cuota y CLV de probabilidad sin mezclarlas."""
+    clv_cuota_vals = [float(p["clv_cuota_pct"]) for p in picks if p.get("clv_cuota_pct") is not None]
+    clv_prob_vals = [float(p["clv_prob"]) for p in picks if p.get("clv_prob") is not None]
+    no_disp = sum(1 for p in picks if p.get("clv_estado") in (None, "NO_DISPONIBLE", "LINEA_MODIFICADA"))
+    return {
+        "clv_cuota": {
+            "n": len(clv_cuota_vals),
+            "media_pct": round(sum(clv_cuota_vals) / len(clv_cuota_vals), 2) if clv_cuota_vals else None,
+            "mediana_pct": round(statistics.median(clv_cuota_vals), 2) if clv_cuota_vals else None,
+            "positivos": sum(1 for v in clv_cuota_vals if v > 0),
+            "negativos": sum(1 for v in clv_cuota_vals if v < 0),
+        },
+        "clv_prob": {
+            "n": len(clv_prob_vals),
+            "media": round(sum(clv_prob_vals) / len(clv_prob_vals), 4) if clv_prob_vals else None,
+            "mediana": round(statistics.median(clv_prob_vals), 4) if clv_prob_vals else None,
+            "positivos": sum(1 for v in clv_prob_vals if v > 0),
+            "negativos": sum(1 for v in clv_prob_vals if v < 0),
+        },
+        "no_disponibles": no_disp,
+    }
+
+
+def _validar_csv_texto(csv_texto: str, fecha: dt.date) -> dict:
+    """Valida un CSV completo contra el esquema real del Bloque 2 sin guardar nada en disco."""
+    if not csv_texto or not csv_texto.strip():
+        return {"ok": False, "filas_validas": [], "datos_por_partido": {}, "errores": [{"fila": 1, "motivo": "CSV_VACIO"}], "faltantes": []}
+
+    d_cache = CACHE.get(str(fecha))
+    juegos = [a["g"] for a in (d_cache["res"].get("partidos") or [])] if d_cache else F.partidos(fecha)
+
+    buf = io.StringIO(csv_texto.lstrip("\ufeff"))
+    reader = csv.DictReader(buf, delimiter=";")
+    headers = [str(h or "").strip() for h in (reader.fieldnames or [])]
+    if "partido" not in headers:
+        return {"ok": False, "filas_validas": [], "datos_por_partido": {}, "errores": [{"fila": 1, "motivo": "CABECERA_SIN_PARTIDO"}], "faltantes": ["partido"]}
+
+    errores = []
+    cols_desconocidas = []
+    for h in headers:
+        if h and h != "partido" and not P._es_columna_valida_csv(h)[0]:
+            cols_desconocidas.append(h)
+            errores.append({"fila": 1, "columna": h, "motivo": f"MERCADO_DESCONOCIDO ({h})"})
+
+    vistos: dict[str, int] = {}
+    duplicados: set[str] = set()
+    filas_validas = []
+    datos_por_partido: dict[str, dict[str, float]] = {}
+    faltantes = []
+
+    for num_fila, r in enumerate(reader, start=2):
+        raw_p = (r.get("partido") or "").strip()
+        if not raw_p:
+            continue
+        clave_p, err_id = P._identificar_partido_csv(raw_p, juegos)
+        if err_id:
+            errores.append({"fila": num_fila, "partido": raw_p, "motivo": err_id})
+            continue
+        if clave_p in vistos:
+            duplicados.add(clave_p)
+            errores.append({"fila": num_fila, "partido": clave_p, "motivo": f"REGISTRO_DUPLICADO (previa fila {vistos[clave_p]})"})
+            continue
+        vistos[clave_p] = num_fila
+
+        vals_fila: dict[str, float] = {}
+        for k_raw, v_raw in r.items():
+            kc = str(k_raw or "").strip()
+            if not kc or kc == "partido":
+                continue
+            es_v, meta = P._es_columna_valida_csv(kc)
+            if not es_v or not meta:
+                continue
+            txt_v = str(v_raw or "").strip()
+            if not txt_v:
+                continue  # Campo vacío: jamás convertir en cero
+            try:
+                num_v = float(txt_v.replace(",", "."))
+            except ValueError:
+                errores.append({"fila": num_fila, "partido": clave_p, "columna": kc, "motivo": f"CUOTA_NO_NUMERICA ({txt_v})"})
+                continue
+            if num_v <= 1.0:
+                errores.append({"fila": num_fila, "partido": clave_p, "columna": kc, "motivo": f"CUOTA_INVALIDA_MENOR_IGUAL_1 ({num_v})"})
+                continue
+            vals_fila[meta["clave"]] = num_v
+
+        if not vals_fila:
+            faltantes.append(f"{clave_p}: sin cuotas válidas")
+        else:
+            # Detectar lados faltantes en pares 2-way para transparencia (no se inventan)
+            for p_a, p_b, lbl in (("over15", "under15", "O/U 1.5"), ("over25", "under25", "O/U 2.5"), ("over35", "under35", "O/U 3.5"), ("btts_si", "btts_no", "BTTS")):
+                if (p_a in vals_fila) ^ (p_b in vals_fila):
+                    lado_falta = p_b if p_a in vals_fila else p_a
+                    faltantes.append(f"{clave_p} ({lbl}): falta {lado_falta}")
+            filas_validas.append({"fila": num_fila, "partido": clave_p, "cuotas": vals_fila, "procedencia": "csv_manual"})
+            datos_por_partido[clave_p] = vals_fila
+
+    for dup in duplicados:
+        datos_por_partido.pop(dup, None)
+
+    return {
+        "ok": len(errores) == 0 and len(datos_por_partido) > 0,
+        "filas_validas": filas_validas,
+        "datos_por_partido": datos_por_partido,
+        "errores": errores,
+        "faltantes": faltantes,
+        "columnas_desconocidas": cols_desconocidas,
+    }
 
 
 def refrescar_ciclo_multidia(
@@ -54,9 +208,7 @@ def refrescar_ciclo_multidia(
     verificar_fn=None,
     ahora_monotonic: float | None = None,
 ) -> dict:
-    """Refresca de forma idempotente hoy y mañana en zona horaria VET (UTC-4) sin bloquear peticiones.
-    Respeta política de actualización para evitar descargas redundantes tras reinicios o ciclos cercanos.
-    """
+    """Refresca de forma idempotente hoy y mañana en zona horaria VET (UTC-4) sin bloquear peticiones."""
     base_hoy = hoy or GR.fecha_operativa_hoy()
     fechas = [base_hoy, base_hoy + dt.timedelta(days=1)]
     fn_run = correr_fn or _correr
@@ -92,31 +244,140 @@ def index():
 
 
 @app.get("/api/jornada")
-def jornada(fecha: str = None, refrescar: bool = False):
+def jornada(fecha: str = None, refrescar: bool = False, bankroll: float = 100.0):
     f = _fecha(fecha)
-    d = CACHE.get(str(f)) if not refrescar else None
-    d = d or _correr(f)
-    return dict(actualizado=d["hora"], **d["res"])
+    d = CACHE.get(str(f)) if (not refrescar and (CACHE.get(str(f)) or {}).get("bankroll") == bankroll) else None
+    d = d or _correr(f, bankroll=bankroll)
+    riesgo = _construir_resumen_riesgo(f, bankroll, d["res"].get("partidos") or [])
+    return dict(
+        actualizado=d["hora"],
+        fecha_operativa=str(GR.fecha_operativa_hoy()),
+        servidor_estado="ONLINE",
+        riesgo=riesgo,
+        **d["res"],
+    )
 
 
 @app.get("/api/cuotas")
 def get_cuotas(fecha: str = None):
-    return P.leer_cuotas(_fecha(fecha))
+    f = _fecha(fecha)
+    cat, errs = P.leer_cuotas_detalladas(f)
+    plano = {p: F.extraer_mapa_plano(c) for p, c in cat.items()}
+    return {"fecha": str(f), "campos": P.CAMPOS, "cuotas": plano, "catalogo": cat, "errores": errs}
 
 
 @app.post("/api/cuotas")
-def post_cuotas(fecha: str = None, datos: dict = Body(...)):
+def post_cuotas(fecha: str = None, datos: dict = Body(...), bankroll: float = 100.0):
     f = _fecha(fecha)
-    P.guardar_cuotas(f, datos)
-    d = _correr(f)
+    # Validar tipos numéricos > 1.0 y columnas válidas sin inventar datos
+    limpios = {}
+    for partido, cols in (datos or {}).items():
+        if not isinstance(cols, dict):
+            continue
+        fila_ok = {}
+        for k, v in cols.items():
+            if not P._es_columna_valida_csv(k)[0]:
+                raise HTTPException(400, f"Mercado/columna desconocida: {k}")
+            txt = str(v if v is not None else "").strip()
+            if not txt:
+                continue
+            try:
+                fv = float(txt.replace(",", "."))
+            except ValueError:
+                raise HTTPException(400, f"Cuota no numérica en {partido} [{k}]: {txt}")
+            if fv <= 1.0:
+                raise HTTPException(400, f"Cuota inválida (<= 1.0) en {partido} [{k}]: {fv}")
+            fila_ok[k] = fv
+        if fila_ok:
+            limpios[partido] = fila_ok
+    P.guardar_cuotas(f, limpios, preservar_existentes=True)
+    d = _correr(f, bankroll=bankroll)
     return dict(ok=True, actualizado=d["hora"])
 
 
+@app.post("/api/cuotas/validar_csv")
+def api_validar_csv(fecha: str = None, payload: dict = Body(...)):
+    f = _fecha(fecha)
+    return _validar_csv_texto(str(payload.get("csv_texto") or ""), f)
+
+
+@app.post("/api/cuotas/importar_csv")
+def api_importar_csv(fecha: str = None, payload: dict = Body(...), bankroll: float = 100.0):
+    if payload.get("confirmado") is not True:
+        raise HTTPException(400, "Importación rechazada: requiere confirmación explícita del usuario.")
+    f = _fecha(fecha)
+    val = _validar_csv_texto(str(payload.get("csv_texto") or ""), f)
+    if not val["ok"]:
+        raise HTTPException(400, {"mensaje": "CSV con errores o vacío. No se guardó parcialmente.", "detalle": val})
+    P.guardar_cuotas(f, val["datos_por_partido"], preservar_existentes=True)
+    d = _correr(f, bankroll=bankroll)
+    return dict(ok=True, actualizado=d["hora"], importados=len(val["datos_por_partido"]), faltantes=val["faltantes"])
+
+
+@app.get("/api/cuotas/exportar")
+def api_exportar_csv(fecha: str = None):
+    f = _fecha(fecha)
+    path = P.archivo_cuotas(f)
+    if not path.exists():
+        P.guardar_cuotas(f, {}, preservar_existentes=False)
+    return PlainTextResponse(path.read_text(encoding="utf-8-sig"), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
+
+
 @app.get("/api/historial")
-def api_historial(verificar: bool = True, solo_limpios: bool = False, solo_recomendados: bool = False):
+def api_historial(verificar: bool = True, solo_limpios: bool = False, solo_recomendados: bool = False, incluir_bloqueados: bool = True):
     if verificar:
         H.verificar_resultados()
-    return H.resumen(solo_limpios=solo_limpios, solo_recomendados=solo_recomendados)
+    res = H.resumen(solo_limpios=solo_limpios, solo_recomendados=solo_recomendados, incluir_bloqueados=incluir_bloqueados)
+    tks = H.listar_tickets()
+    with H._conn() as c:
+        reservas = [dict(r) for r in c.execute("SELECT * FROM reservas_exposicion ORDER BY fecha DESC, id DESC LIMIT 200").fetchall()]
+    res["clv_resumen"] = _construir_clv_resumen(res.get("picks") or [])
+    res["tickets_resumen"] = tks
+    res["reservas"] = reservas
+    return res
+
+
+@app.post("/api/apuestas/simple")
+def api_registrar_simple(datos: dict = Body(...)):
+    """Registra una reserva atómica de apuesta simple SOLO para selecciones autorizadas por backend."""
+    f = _fecha(datos.get("fecha"))
+    bankroll = float(datos.get("bankroll") or 100.0)
+    partido = str(datos.get("partido") or "").strip()
+    mercado = str(datos.get("mercado") or "").strip()
+    if not partido or not mercado:
+        raise HTTPException(400, "Partido y mercado son obligatorios.")
+
+    d = CACHE.get(str(f)) or _correr(f, bankroll=bankroll)
+    sel_match = None
+    game_id = None
+    for a in d["res"].get("partidos") or []:
+        if a["g"]["partido"] == partido:
+            for s in a["sel"]:
+                if s["tipo"] == mercado:
+                    sel_match = s
+                    game_id = a["g"]["id"]
+                    break
+    if sel_match is None:
+        raise HTTPException(404, "Selección no encontrada para esa fecha.")
+
+    exp_act = H.exposicion_diaria(str(f))
+    op = GR.evaluar_elegibilidad_operativa(
+        dict(sel_match, partido=partido, game_id=game_id),
+        contexto={"bankroll": bankroll, "fecha_operativa": str(f), "game_id": game_id},
+        exposicion_actual=exp_act,
+    )
+    if not op["autorizado_operativamente"] or op["stake_aprobado"] <= 0:
+        raise HTTPException(400, f"No autorizada operativamente: {', '.join(op['motivos_bloqueo'])}")
+
+    idemp = str(datos.get("idempotency_key") or f"simple:{f}:{game_id}:{mercado}")
+    res = H.reservar_exposicion_atomica(
+        idempotency_key=idemp, fecha=str(f), partido_key=partido,
+        stake=op["stake_aprobado"], bankroll=bankroll, tipo_apuesta="SIMPLE", game_id=str(game_id),
+    )
+    if not res["ok"]:
+        raise HTTPException(400, res["motivo"])
+    return dict(ok=True, **res)
 
 
 @app.get("/api/tickets")

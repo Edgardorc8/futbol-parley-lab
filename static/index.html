@@ -3,526 +3,1006 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Fútbol Parley Lab — Dark Mode Pro</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <title>Fútbol Parley Lab V3 — Panel Operativo</title>
   <style>
     :root {
-      --bg:#0b1120; --panel:#111827; --card:#1e293b; --brd:#283548;
-      --txt:#f1f5f9; --mut:#94a3b8; --ok:#10b981; --warn:#f59e0b; --bad:#ef4444; --acc:#38bdf8;
+      --bg:#090e1a; --panel:#111827; --card:#1a2234; --card2:#141c2c; --brd:#263248;
+      --txt:#f1f5f9; --mut:#94a3b8; --ok:#10b981; --warn:#f59e0b; --bad:#ef4444; --acc:#38bdf8; --purp:#a855f7;
     }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:Inter,Segoe UI,system-ui,sans-serif; background:var(--bg); color:var(--txt); font-size:13px; }
-    /* Header */
-    header { position:sticky; top:0; z-index:20; display:flex; align-items:center; gap:12px; padding:10px 18px; background:#0f172a; border-bottom:1px solid var(--brd); flex-wrap:wrap; }
-    .brand { font-size:16px; font-weight:800; letter-spacing:-.2px; display:flex; align-items:center; gap:8px; white-space:nowrap; }
-    .search { flex:1; min-width:180px; max-width:360px; background:#1e293b; border:1px solid var(--brd); color:var(--txt); border-radius:9px; padding:7px 12px; font-size:13px; }
+    body { margin:0; font-family:Inter,"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--txt); font-size:13px; line-height:1.4; }
+    header { position:sticky; top:0; z-index:30; display:flex; align-items:center; gap:10px; padding:10px 16px; background:#0b1220; border-bottom:1px solid var(--brd); flex-wrap:wrap; }
+    .brand { font-size:16px; font-weight:800; display:flex; align-items:center; gap:8px; white-space:nowrap; }
+    .hdr-meta { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:11.5px; }
     .hdr-right { margin-left:auto; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-    button, input, select { background:#1e293b; color:var(--txt); border:1px solid var(--brd); border-radius:8px; padding:6px 11px; font-size:12.5px; }
-    button { cursor:pointer; transition:.15s; }
+    button, input, select, textarea { background:#1e293b; color:var(--txt); border:1px solid var(--brd); border-radius:8px; padding:6px 10px; font-size:12.5px; font-family:inherit; }
+    button { cursor:pointer; transition:.15s; font-weight:600; }
     button:hover:not(:disabled) { border-color:var(--acc); }
-    button.on, .side-btn.on { background:var(--acc); color:#020617; font-weight:700; border-color:var(--acc); }
-    /* 3-Column Shell */
-    .shell { display:grid; grid-template-columns:220px 1fr 330px; gap:16px; max-width:100%; margin:0 auto; padding:14px 20px; align-items:start; }
-    @media (max-width:1180px) { .shell { grid-template-columns:200px 1fr; } .right-col { grid-column:1 / -1; position:static !important; } }
-    @media (max-width:780px) { .shell { grid-template-columns:1fr; padding:10px; } }
-    .left-col, .right-col { position:sticky; top:64px; display:flex; flex-direction:column; gap:12px; }
-    .panel { background:var(--panel); border:1px solid var(--brd); border-radius:12px; padding:12px; }
-    .panel-title { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--mut); font-weight:700; margin:0 0 8px; }
-    .side-btn { width:100%; text-align:left; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; margin-bottom:4px; background:transparent; border:1px solid transparent; border-radius:8px; color:var(--txt); }
-    .side-btn:hover { background:#1e293b; }
-    /* Center Cards */
-    .date-strip { display:flex; gap:8px; align-items:center; margin-bottom:14px; flex-wrap:wrap; }
-    .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-bottom:16px; }
-    @media (max-width:1300px) { .grid2 { grid-template-columns:1fr; } }
-    .card { background:var(--card); border:1px solid var(--brd); border-radius:12px; padding:16px; border-left:4px solid var(--ok); }
-    .grid2 .card { overflow:visible; }
-    .grid2 table { font-size:11.5px; }
-    .grid2 th, .grid2 td { padding:6px 5px; }
-    .card.hero { background:linear-gradient(135deg,#1e293b,#172554); border-left-color:var(--acc); margin-bottom:14px; }
-    .card h2, .card h3 { margin:0 0 8px; font-size:14px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
-    table { width:100%; border-collapse:collapse; font-size:12px; margin-top:6px; }
-    th, td { padding:6px 6px; border-bottom:1px solid #283548; text-align:left; }
-    th { color:var(--mut); font-weight:600; font-size:11px; }
-    .mut { color:var(--mut); font-size:11.5px; }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    button.on, .nav-btn.on { background:var(--acc); color:#020617; border-color:var(--acc); font-weight:700; }
+    button.btn-ok { background:var(--ok); color:#022c22; border-color:var(--ok); }
+    button.btn-warn { background:#b45309; color:#fffbeb; border-color:#d97706; }
     .tag { padding:2px 7px; border-radius:6px; font-size:10.5px; font-weight:700; display:inline-block; white-space:nowrap; }
-    .ok { background:#065f46; color:#a7f3d0; }
+    .ok { background:#064e3b; color:#6ee7b7; }
     .warn { background:#78350f; color:#fde68a; }
     .bad { background:#7f1d1d; color:#fecaca; }
+    .info { background:#1e3a8a; color:#bfdbfe; }
+    .purp { background:#4c1d95; color:#ddd6fe; }
+    .mut-tag { background:#1e293b; color:#94a3b8; }
     .pos { color:#34d399; font-weight:700; }
     .neg { color:#f87171; font-weight:700; }
-    .logo { width:20px; height:20px; object-fit:contain; vertical-align:middle; }
-    .match { display:inline-flex; align-items:center; gap:5px; }
-    .kpi { display:flex; gap:14px; flex-wrap:wrap; margin-top:8px; }
-    .kpi > div { display:flex; flex-direction:column; gap:1px; }
-    .kpi b { font-size:14.5px; }
-    .pills { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
-    .hide { display:none; }
-    .alert-box { background:#7f1d1d; color:#fecaca; padding:8px 10px; border-radius:8px; font-size:11.5px; margin-bottom:8px; }
-    .match-row { background:var(--card); border:1px solid var(--brd); border-radius:10px; padding:11px 13px; margin-bottom:10px; }
+    .mut { color:var(--mut); font-size:11.5px; }
+
+    /* KPI Strip */
+    .kpi-strip { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:10px; padding:12px 16px 0; }
+    @media (max-width:1280px) { .kpi-strip { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+    @media (max-width:640px) { .kpi-strip { grid-template-columns:repeat(2,minmax(0,1fr)); padding:10px 10px 0; } }
+    .kpi-box { background:var(--panel); border:1px solid var(--brd); border-radius:10px; padding:9px 11px; }
+    .kpi-box .lbl { font-size:10.5px; text-transform:uppercase; letter-spacing:.04em; color:var(--mut); }
+    .kpi-box .val { font-size:15px; font-weight:800; margin-top:2px; }
+    .kpi-box .src { font-size:10px; color:#64748b; margin-top:2px; }
+
+    /* Main Nav */
+    .nav-bar { display:flex; gap:8px; padding:12px 16px 4px; flex-wrap:wrap; align-items:center; }
+    .nav-btn { padding:8px 13px; border-radius:9px; background:var(--panel); border:1px solid var(--brd); color:var(--txt); font-size:12.5px; }
+    .shell { display:grid; grid-template-columns:1fr 330px; gap:14px; padding:10px 16px 24px; align-items:start; }
+    @media (max-width:1100px) { .shell { grid-template-columns:1fr; padding:10px; } }
+
+    .panel { background:var(--panel); border:1px solid var(--brd); border-radius:12px; padding:13px; margin-bottom:12px; }
+    .panel h2, .panel h3 { margin:0 0 10px; font-size:14px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
+    .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+    @media (max-width:850px) { .grid2 { grid-template-columns:1fr; } }
+    .card { background:var(--card); border:1px solid var(--brd); border-radius:10px; padding:12px; border-left:4px solid var(--acc); }
+    .filters { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; align-items:center; }
+    .table-wrap { overflow-x:auto; border:1px solid var(--brd); border-radius:8px; }
+    table { width:100%; border-collapse:collapse; font-size:12px; }
+    th, td { padding:7px 8px; border-bottom:1px solid #222e42; text-align:left; white-space:nowrap; }
+    th { background:#0f172a; color:var(--mut); font-size:11px; font-weight:700; position:sticky; top:0; }
+    tr:hover td { background:rgba(56,189,248,0.04); }
+    .bar-bg { width:100%; height:10px; background:#0f172a; border-radius:999px; overflow:hidden; border:1px solid var(--brd); }
+    .bar-fill { height:100%; transition:width .25s; }
+    .alert-box { padding:9px 11px; border-radius:8px; font-size:12px; margin-bottom:10px; }
+    .alert-err { background:#7f1d1d; color:#fecaca; border:1px solid #ef4444; }
+    .alert-warn { background:#78350f; color:#fde68a; border:1px solid #f59e0b; }
+    .alert-ok { background:#064e3b; color:#a7f3d0; border:1px solid #10b981; }
+    .hide { display:none !important; }
+    .pag { display:flex; justify-content:space-between; align-items:center; margin-top:10px; gap:8px; flex-wrap:wrap; }
+    details.diag-card { background:var(--card); border:1px solid var(--brd); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
+    details.diag-card summary { cursor:pointer; font-weight:700; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
+    .right-col { position:sticky; top:66px; }
+    @media (max-width:1100px) { .right-col { position:static; } }
+    .logo { width:18px; height:18px; object-fit:contain; vertical-align:middle; }
   </style>
 </head>
 <body>
   <header>
-    <div class="brand">⚽ Fútbol Parley Lab</div>
-    <input class="search" id="busq" placeholder="🔍 Buscar equipo o liga..." oninput="renderActual()">
+    <div class="brand">⚽ Fútbol Parley Lab V3</div>
+    <div class="hdr-meta">
+      <span id="srv-estado" class="tag warn">⏳ Conectando...</span>
+      <span id="fecha-op" class="tag info">Fecha Op.: —</span>
+      <span id="upd-hora" class="mut">Actualización cuotas: —</span>
+    </div>
     <div class="hdr-right">
-      <span id="api-status" class="tag warn">⏳ Conectando...</span>
-      <input type="date" id="fecha" onchange="cargar(false)">
-      <button onclick="cargar(true)">⟳ Actualizar</button>
+      <label class="mut" for="fecha-sel">Jornada:</label>
+      <input type="date" id="fecha-sel" aria-label="Fecha de jornada" onchange="cargarTodo(false)">
+      <button id="btn-refrescar" onclick="cargarTodo(true)">⟳ Actualizar</button>
       <button onclick="descargarExcel()">⬇ Excel</button>
     </div>
   </header>
 
-  <div class="shell">
-    <!-- SIDEBAR IZQUIERDO -->
-    <aside class="left-col">
-      <div class="panel">
-        <div class="panel-title">Vistas</div>
-        <button id="t-res" class="side-btn on" onclick="tab('res')"><span>🎯 Menú de Apuestas</span></button>
-        <button id="t-rk" class="side-btn" onclick="tab('rk')"><span>🏆 Ranking EV</span></button>
-        <button id="t-pr" class="side-btn" onclick="tab('pr')"><span>👟 Player Props</span></button>
-        <button id="t-his" class="side-btn" onclick="tab('his')"><span>📊 Historial & ROI</span></button>
-        <button id="t-cuo" class="side-btn" onclick="tab('cuo')"><span>⚙️ Cuotas Casa</span></button>
-      </div>
-      <div class="panel">
-        <div class="panel-title">Ligas Europeas</div>
-        <div id="side-ligas" class="mut">Cargando...</div>
-      </div>
-    </aside>
+  <div id="global-banner" class="hide" style="padding:8px 16px 0"></div>
 
-    <!-- CONTENIDO CENTRAL -->
+  <!-- 8 INDICADORES GLOBALES SINCRONIZADOS CON EL BACKEND -->
+  <section class="kpi-strip" id="kpi-global" aria-label="Indicadores globales"></section>
+
+  <!-- NAVEGACIÓN PRINCIPAL -->
+  <nav class="nav-bar" aria-label="Navegación principal">
+    <button id="nav-univ" class="nav-btn on" onclick="setVista('univ')">🌐 Universo Analítico</button>
+    <button id="nav-aut" class="nav-btn" onclick="setVista('aut')">✅ Autorizados</button>
+    <button id="nav-apos" class="nav-btn" onclick="setVista('apos')">🎟️ Apostados</button>
+    <button id="nav-liq" class="nav-btn" onclick="setVista('liq')">⚖️ Liquidados</button>
+    <span class="mut" style="margin:0 4px">|</span>
+    <button id="nav-clv" class="nav-btn" onclick="setVista('clv')">📈 Módulo CLV</button>
+    <button id="nav-csv" class="nav-btn" onclick="setVista('csv')">⚙️ Editor CSV</button>
+    <button id="nav-diag" class="nav-btn" onclick="setVista('diag')">🔬 Diagnóstico</button>
+  </nav>
+
+  <div class="shell">
     <main>
-      <div class="date-strip">
-        <button onclick="moverDia(-1)">◀ Ayer</button>
-        <button onclick="moverDia(0)">Hoy</button>
-        <button onclick="moverDia(1)">📅 Mañana ▶</button>
-        <span id="upd" class="mut" style="margin-left:auto"></span>
-      </div>
-      <div id="loading" class="mut" style="margin-bottom:12px">Cargando jornada europea y cuotas reales...</div>
-      <section id="v-res"></section>
-      <section id="v-rk" class="hide"></section>
-      <section id="v-pr" class="hide"></section>
-      <section id="v-his" class="hide"></section>
-      <section id="v-cuo" class="hide"></section>
+      <section id="v-univ"></section>
+      <section id="v-aut" class="hide"></section>
+      <section id="v-apos" class="hide"></section>
+      <section id="v-liq" class="hide"></section>
+      <section id="v-clv" class="hide"></section>
+      <section id="v-csv" class="hide"></section>
+      <section id="v-diag" class="hide"></section>
     </main>
 
-    <!-- SIDEBAR DERECHO (CARRITO + BANCA + ALERTAS) -->
+    <!-- COLUMNA LATERAL DE RIESGO, BANCA Y TICKETS -->
     <aside class="right-col">
+      <div class="panel" id="p-riesgo"></div>
       <div class="panel" id="p-carrito"></div>
-      <div class="panel" id="p-banca"></div>
-      <div class="panel" id="p-alertas"></div>
-      <div class="panel" id="p-tickets"></div>
+      <div class="panel" id="p-ingesta"></div>
     </aside>
   </div>
 
   <script>
-    let DATA = null, TAB = "res", LIGA_FILTRO = "TODAS", RK_FILTRO = "TODOS", PR_FILTRO = "TODOS", PICKS = new Set();
-    let HIST = null, CAL_Y = new Date().getFullYear(), CAL_M = new Date().getMonth(), CAL_SEL = "", HIS_MKT = "TODOS", HIS_LIGA = "TODAS", SOLO_LIMPIOS = false;
+    // =========================================================================
+    // ESTADO GLOBAL DE SOLO LECTURA (sin cálculos de Kelly, EV, CLV ni liquidación)
+    // =========================================================================
+    let JORNADA = null, HIST = null, DIAG = null, CUOTAS_DATA = null;
+    let VISTA = "univ", BUSY = false, UNIV_PAGE = 1;
+    const UNIV_PAGE_SIZE = 25;
+    let CSV_PREVIEW = null, CSV_TEXTO_ACTUAL = "";
+    let CARRITO_SELS = new Map(); // id -> seleccion autorizada del backend
+
     const $ = id => document.getElementById(id);
-    const pct = v => v == null ? "—" : (v * 100).toFixed(1) + "%";
-    const bloq = e => e.includes("BLOQUEADO") || e.includes("CUARENTENA");
-    const cls = e => e.startsWith("LUZ") ? "ok" : (e.startsWith("AVISO") ? "warn" : "bad");
-    const MERCADOS_DESACTIVADOS = new Set(["Total UNDER 3.5", "Hándicap +1.5", "Total OVER 2.5"]);
-    const LIGA_LOGO_ID = { "eng.1": 23, "esp.1": 15, "ita.1": 12, "ger.1": 10, "fra.1": 9, "uefa.champions": 2, "uefa.europa": 2310 };
-    const ligaIco = slug => LIGA_LOGO_ID[slug] ? `<img class="logo" src="https://a.espncdn.com/i/leaguelogos/soccer/500-dark/${LIGA_LOGO_ID[slug]}.png" alt="${slug}">` : "⚽";
-    const LIGA_ICON = new Proxy({}, { get: (_, k) => ligaIco(k) });
-    const mLogo = g => `<span class="match">${g.home.logo ? `<img class="logo" src="${g.home.logo}">` : ""}<b>${g.home.nombre}</b> <span class="mut">vs</span> ${g.away.logo ? `<img class="logo" src="${g.away.logo}">` : ""}<b>${g.away.nombre}</b></span>`;
 
-    function yaPasoHora(g) {
-      if (g.inicio_iso) return new Date(g.inicio_iso) <= new Date();
-      if (!DATA?.fecha || !g.hora) return false;
-      const m = g.hora.match(/(\d+):(\d+)\s*(AM|PM)/i);
-      if (!m) return false;
-      let h = parseInt(m[1], 10);
-      const min = parseInt(m[2], 10), pm = m[3].toUpperCase() === "PM";
-      if (pm && h !== 12) h += 12;
-      if (!pm && h === 12) h = 0;
-      return new Date(`${DATA.fecha}T${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}:00-04:00`) <= new Date();
-    }
-    const jugado = g => /full time|final|ft|halftime|first half|second half|in progress|extra time|penalties/i.test(g.estado || "") || yaPasoHora(g);
-
-    function moverDia(delta) {
-      const d = new Date(Date.now() - 4 * 3600e3 + delta * 86400e3).toISOString().slice(0, 10);
-      $("fecha").value = d;
-      cargar(false);
+    // Inserción segura anti-XSS para cualquier texto externo
+    function esc(v) {
+      if (v === null || v === undefined) return "";
+      return String(v)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
     }
 
-    function tab(t) {
-      TAB = t;
-      ["res", "rk", "pr", "his", "cuo"].forEach(k => {
-        $("v-" + k).classList.toggle("hide", k !== t);
-        $("t-" + k).classList.toggle("on", k === t);
+    function fmtPct(v, dec = 1) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "NO DISPONIBLE";
+      return (Number(v) * 100).toFixed(dec) + "%";
+    }
+    function fmtPct100(v, dec = 2) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "NO DISPONIBLE";
+      return Number(v).toFixed(dec) + "%";
+    }
+    function fmtCuota(v) {
+      if (v === null || v === undefined || Number(v) <= 1.0) return "SIN CUOTA";
+      return Number(v).toFixed(2);
+    }
+    function fmtNum(v, dec = 2, prefix = "") {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "NO DISPONIBLE";
+      return prefix + Number(v).toFixed(dec);
+    }
+    function badgeTipoCuota(tp) {
+      const t = String(tp || "ESTIMADA").toUpperCase();
+      if (t === "DIRECTA" || t === "PRE_B2_VERIFICADA") return `<span class="tag ok">${esc(t)}</span>`;
+      if (t === "SINTETICA") return `<span class="tag purp">SINTÉTICA (No ejecutable)</span>`;
+      if (t === "OBSOLETA") return `<span class="tag bad">OBSOLETA</span>`;
+      if (t === "ESTIMADA") return `<span class="tag warn">ESTIMADA</span>`;
+      return `<span class="tag mut-tag">${esc(t)}</span>`;
+    }
+    function badgeLiquidacion(est) {
+      const e = String(est || "PENDIENTE").toUpperCase();
+      if (e === "GANADA") return `<span class="tag ok">GANADA</span>`;
+      if (e === "PERDIDA") return `<span class="tag bad">PERDIDA</span>`;
+      if (e === "PUSH") return `<span class="tag info">PUSH</span>`;
+      if (e === "MEDIA_GANADA") return `<span class="tag ok">MEDIA GANADA</span>`;
+      if (e === "MEDIA_PERDIDA") return `<span class="tag warn">MEDIA PERDIDA</span>`;
+      if (e === "ANULADA") return `<span class="tag mut-tag">ANULADA</span>`;
+      if (e === "REVISION_MANUAL") return `<span class="tag warn">REVISIÓN MANUAL</span>`;
+      return `<span class="tag mut-tag">${esc(e)}</span>`;
+    }
+
+    function getBankrollInput() {
+      const saved = parseFloat(localStorage.getItem("fut_bankroll_v3") || "100");
+      return Number.isFinite(saved) && saved > 0 ? saved : 100;
+    }
+
+    function mostrarBanner(tipo, msg) {
+      const el = $("global-banner");
+      if (!msg) { el.className = "hide"; el.innerHTML = ""; return; }
+      el.className = "";
+      el.innerHTML = `<div class="alert-box ${tipo}">${esc(msg)}</div>`;
+    }
+
+    function setVista(v) {
+      VISTA = v;
+      ["univ", "aut", "apos", "liq", "clv", "csv", "diag"].forEach(k => {
+        $("v-" + k).classList.toggle("hide", k !== v);
+        $("nav-" + k).classList.toggle("on", k === v);
       });
-      if (t === "his") cargarHistorial(false);
-      if (t === "cuo") cargarCuotas();
-      renderActual();
+      if (v === "csv" && !CUOTAS_DATA) cargarCuotas();
+      renderVistaActual();
     }
 
-    function partidosFiltrados() {
-      if (!DATA) return [];
-      const q = ($("busq").value || "").toLowerCase().trim();
-      return DATA.partidos.filter(a => {
-        if (LIGA_FILTRO !== "TODAS" && a.g.liga !== LIGA_FILTRO) return false;
-        if (q && !`${a.g.home.nombre} ${a.g.away.nombre} ${a.g.liga_nombre}`.toLowerCase().includes(q)) return false;
+    async function apiJson(url, opts = {}) {
+      const r = await fetch(url, opts);
+      let body = null;
+      try { body = await r.json(); } catch (_) {}
+      if (!r.ok) {
+        const det = body?.detail?.mensaje || (typeof body?.detail === "string" ? body.detail : "") || `Error HTTP ${r.status}`;
+        throw new Error(det);
+      }
+      return body;
+    }
+
+    async function cargarTodo(refrescar = false) {
+      if (BUSY) return;
+      BUSY = true;
+      $("btn-refrescar").disabled = true;
+      $("srv-estado").className = "tag warn";
+      $("srv-estado").textContent = "⏳ Cargando...";
+      mostrarBanner("", "");
+      try {
+        const bk = getBankrollInput();
+        const f = $("fecha-sel").value;
+        const qJ = `/api/jornada?refrescar=${refrescar}&bankroll=${encodeURIComponent(bk)}` + (f ? `&fecha=${encodeURIComponent(f)}` : "");
+        const [jData, hData, dData] = await Promise.all([
+          apiJson(qJ),
+          apiJson("/api/historial?verificar=false&incluir_bloqueados=true"),
+          apiJson(`/api/diagnostico?bankroll=${encodeURIComponent(bk)}` + (f ? `&fecha=${encodeURIComponent(f)}` : "")),
+        ]);
+        JORNADA = jData;
+        HIST = hData;
+        DIAG = dData;
+        $("fecha-sel").value = JORNADA.fecha || "";
+        $("fecha-op").textContent = `Fecha Op. (VET): ${JORNADA.fecha_operativa || "SIN DATOS"}`;
+        $("upd-hora").textContent = `Última actualización: ${JORNADA.actualizado || "—"} VET`;
+        $("srv-estado").className = "tag ok";
+        $("srv-estado").textContent = `🟢 Servidor ${JORNADA.servidor_estado || "ONLINE"}`;
+        if (refrescar) mostrarBanner("alert-ok", "Actualización completada desde el backend.");
+        renderGlobales();
+        renderRiesgoLateral();
+        renderCarrito();
+        renderIngestaLateral();
+        renderVistaActual();
+        if (!window._INIT_URL_DONE) {
+          window._INIT_URL_DONE = true;
+          const qp = new URLSearchParams(location.search);
+          const vUrl = qp.get("vista");
+          if (vUrl && ["univ","aut","apos","liq","clv","csv","diag"].includes(vUrl)) setVista(vUrl);
+          if (qp.get("diag_open") === "1") { const det = document.querySelector("#v-diag details"); if (det) det.open = true; }
+        }
+      } catch (err) {
+        $("srv-estado").className = "tag bad";
+        $("srv-estado").textContent = "🔴 Error conexión";
+        mostrarBanner("alert-err", `Error al conectar con el backend: ${err.message}`);
+      } finally {
+        BUSY = false;
+        $("btn-refrescar").disabled = false;
+      }
+    }
+
+    // =========================================================================
+    // 3.2 INDICADORES GLOBALES (Valores literales del backend)
+    // =========================================================================
+    function renderGlobales() {
+      const r = JORNADA?.riesgo || {};
+      const h = HIST || {};
+      const u = h.universo_analitico || {};
+      const liq = h.liquidados || {};
+      const ben = u.beneficio_u;
+      const cards = [
+        { lbl: "Banca Actual", val: r.bankroll != null ? `$${Number(r.bankroll).toFixed(2)}` : "NO DISPONIBLE", src: "riesgo.bankroll" },
+        { lbl: "Límite Diario (5%)", val: r.riesgo_maximo_diario != null ? `$${Number(r.riesgo_maximo_diario).toFixed(2)}` : "NO DISPONIBLE", src: "riesgo.riesgo_maximo_diario" },
+        { lbl: "Exp. Comprometida", val: r.exposicion_comprometida != null ? `$${Number(r.exposicion_comprometida).toFixed(2)}` : "NO DISPONIBLE", src: "reservas_exposicion" },
+        { lbl: "Exp. Disponible", val: r.exposicion_disponible != null ? `$${Number(r.exposicion_disponible).toFixed(2)}` : "NO DISPONIBLE", src: "riesgo.exposicion_disponible" },
+        { lbl: "Picks Pendientes", val: u.pendientes ?? "SIN DATOS", src: "historial.pendientes" },
+        { lbl: "Picks Liquidados", val: liq.total ?? "SIN DATOS", src: "historial.liquidados.total" },
+        { lbl: "Tickets Activos", val: r.tickets_activos ?? "SIN DATOS", src: "tickets.es_activo=1" },
+        { lbl: "Beneficio Histórico", val: ben != null ? `${ben >= 0 ? "+" : ""}${Number(ben).toFixed(2)}u` : "SIN DATOS", src: "historial.beneficio_u" },
+      ];
+      $("kpi-global").innerHTML = cards.map(c => `
+        <div class="kpi-box">
+          <div class="lbl">${esc(c.lbl)}</div>
+          <div class="val">${esc(c.val)}</div>
+          <div class="src">${esc(c.src)}</div>
+        </div>`).join("");
+    }
+
+    function renderVistaActual() {
+      if (VISTA === "univ") renderUniverso();
+      else if (VISTA === "aut") renderAutorizados();
+      else if (VISTA === "apos") renderApostados();
+      else if (VISTA === "liq") renderLiquidados();
+      else if (VISTA === "clv") renderCLV();
+      else if (VISTA === "csv") renderCSV();
+      else if (VISTA === "diag") renderDiagnostico();
+    }
+
+    // =========================================================================
+    // 4. PANEL UNIVERSO ANALÍTICO (Datos de JORNADA.partidos + paginación + filtros)
+    // =========================================================================
+    function obtenerFilasUniverso() {
+      const filas = [];
+      for (const a of (JORNADA?.partidos || [])) {
+        const g = a.g || {};
+        for (const s of (a.sel || [])) {
+          filas.push({
+            fecha: JORNADA.fecha || "",
+            hora: g.hora || "",
+            liga: g.liga_nombre || g.liga || "",
+            partido: g.partido || "",
+            game_id: g.id || "",
+            mercado: s.tipo || "",
+            seleccion: s.seleccion || "",
+            linea: s.linea_alt,
+            esc1: s.prob_modelo_esc1 ?? s.p1,
+            esc2: s.prob_modelo_esc2 ?? s.p2,
+            p_cons: s.prob_modelo_conservadora,
+            p_novig: s.prob_mercado_novig ?? s.prob_novig,
+            p_fin: s.probabilidad_final ?? s.prob,
+            ev_real: s.ev_real,
+            heur_ord: s.ev_ajustado,
+            cuota_ref: s.cuota_referencia,
+            mejor_ejec: s.mejor_cuota_ejecutable,
+            bm_ref: s.bookmaker_referencia,
+            bm_ejec: s.bookmaker_ejecutable,
+            tipo_cuota: s.tipo_cuota || "ESTIMADA",
+            cuota_fresca: s.cuota_fresca,
+            mercado_completo: s.mercado_completo,
+            autorizado_motor: s.autorizado === true,
+            autorizado_op: s.autorizado_operativamente === true,
+            motivo_rechazo: s.motivo_rechazo || (s.motivos_bloqueo || []).join(", ") || null,
+            categoria_visual: s.autorizado ? "RECOMENDADO MOTOR" : (s.mejor_cuota_ejecutable == null ? "SIN PRECIO EJECUTABLE" : "RECHAZADO"),
+          });
+        }
+      }
+      return filas;
+    }
+
+    function renderUniverso() {
+      const q = ($("u-busq")?.value || "").toLowerCase().trim();
+      const fLiga = $("u-liga")?.value || "TODAS";
+      const fMkt = $("u-mkt")?.value || "TODOS";
+      const fTipo = $("u-tipo")?.value || "TODOS";
+      const fCasa = $("u-casa")?.value || "TODAS";
+      const fAut = $("u-aut")?.value || "TODOS";
+      const fOrd = $("u-ord")?.value || "ev_desc";
+
+      const todas = obtenerFilasUniverso();
+      const ligas = ["TODAS", ...new Set(todas.map(x => x.liga).filter(Boolean))];
+      const mkts = ["TODOS", ...new Set(todas.map(x => x.mercado).filter(Boolean))];
+      const tipos = ["TODOS", ...new Set(todas.map(x => x.tipo_cuota).filter(Boolean))];
+      const casas = ["TODAS", ...new Set(todas.flatMap(x => [x.bm_ref, x.bm_ejec]).filter(Boolean))];
+
+      let fil = todas.filter(x => {
+        if (fLiga !== "TODAS" && x.liga !== fLiga) return false;
+        if (fMkt !== "TODOS" && x.mercado !== fMkt) return false;
+        if (fTipo !== "TODOS" && x.tipo_cuota !== fTipo) return false;
+        if (fCasa !== "TODAS" && x.bm_ref !== fCasa && x.bm_ejec !== fCasa) return false;
+        if (fAut === "AUT_OP" && !x.autorizado_op) return false;
+        if (fAut === "REC_MOT" && !x.autorizado_motor) return false;
+        if (fAut === "RECH" && x.autorizado_motor) return false;
+        if (q && !`${x.partido} ${x.liga} ${x.mercado} ${x.seleccion} ${x.fecha}`.toLowerCase().includes(q)) return false;
         return true;
       });
+
+      fil.sort((a, b) => {
+        if (fOrd === "prob_desc") return (b.p_fin ?? -1) - (a.p_fin ?? -1);
+        if (fOrd === "fecha_asc") return `${a.fecha} ${a.hora}`.localeCompare(`${b.fecha} ${b.hora}`);
+        return (b.ev_real ?? -999) - (a.ev_real ?? -999);
+      });
+
+      const totPags = Math.max(1, Math.ceil(fil.length / UNIV_PAGE_SIZE));
+      if (UNIV_PAGE > totPags) UNIV_PAGE = totPags;
+      const ini = (UNIV_PAGE - 1) * UNIV_PAGE_SIZE;
+      const slice = fil.slice(ini, ini + UNIV_PAGE_SIZE);
+
+      $("v-univ").innerHTML = `
+        <div class="panel">
+          <h2><span>🌐 Universo Analítico (${fil.length} selecciones evaluadas)</span>
+            <span class="mut">Fuente: /api/jornada (${esc(JORNADA?.fecha || "SIN DATOS")})</span></h2>
+          <div class="filters">
+            <input id="u-busq" placeholder="Buscar partido, fecha..." value="${esc(q)}" oninput="UNIV_PAGE=1;renderUniverso()">
+            <select id="u-liga" onchange="UNIV_PAGE=1;renderUniverso()">${ligas.map(l => `<option value="${esc(l)}" ${l===fLiga?"selected":""}>${esc(l)}</option>`).join("")}</select>
+            <select id="u-mkt" onchange="UNIV_PAGE=1;renderUniverso()">${mkts.map(m => `<option value="${esc(m)}" ${m===fMkt?"selected":""}>${esc(m)}</option>`).join("")}</select>
+            <select id="u-tipo" onchange="UNIV_PAGE=1;renderUniverso()">${tipos.map(t => `<option value="${esc(t)}" ${t===fTipo?"selected":""}>Tipo: ${esc(t)}</option>`).join("")}</select>
+            <select id="u-casa" onchange="UNIV_PAGE=1;renderUniverso()">${casas.map(c => `<option value="${esc(c)}" ${c===fCasa?"selected":""}>Casa: ${esc(c)}</option>`).join("")}</select>
+            <select id="u-aut" onchange="UNIV_PAGE=1;renderUniverso()">
+              <option value="TODOS" ${fAut==="TODOS"?"selected":""}>Todos los estados</option>
+              <option value="AUT_OP" ${fAut==="AUT_OP"?"selected":""}>Autorizado Operativo</option>
+              <option value="REC_MOT" ${fAut==="REC_MOT"?"selected":""}>Recomendado Motor</option>
+              <option value="RECH" ${fAut==="RECH"?"selected":""}>Rechazado</option>
+            </select>
+            <select id="u-ord" onchange="renderUniverso()">
+              <option value="ev_desc" ${fOrd==="ev_desc"?"selected":""}>Orden: EV Real ↓</option>
+              <option value="prob_desc" ${fOrd==="prob_desc"?"selected":""}>Orden: Prob. Final ↓</option>
+              <option value="fecha_asc" ${fOrd==="fecha_asc"?"selected":""}>Orden: Fecha/Hora ↑</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Fecha/Hora</th><th>Competición</th><th>Partido</th><th>Mercado / Selección</th><th>Línea</th>
+                  <th>Esc.1</th><th>Esc.2</th><th>P.Cons</th><th>Mkt NoVig</th><th>P.Final</th>
+                  <th>EV Real</th><th>Heurística Orden.</th><th>Ref.</th><th>Mejor Ejec.</th>
+                  <th>Casas (Ref/Ejec)</th><th>Tipo Cuota</th><th>Frescura</th><th>Mercado</th><th>Estado / Motivo</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${slice.length ? slice.map(x => `
+                  <tr>
+                    <td>${esc(x.fecha)}<div class="mut">${esc(x.hora)}</div></td>
+                    <td>${esc(x.liga)}</td>
+                    <td><b>${esc(x.partido)}</b></td>
+                    <td>${esc(x.mercado)}<div class="mut">${esc(x.seleccion)}</div></td>
+                    <td>${x.linea != null ? esc(x.linea) : "—"}</td>
+                    <td>${fmtPct(x.esc1)}</td>
+                    <td>${fmtPct(x.esc2)}</td>
+                    <td>${fmtPct(x.p_cons)}</td>
+                    <td>${fmtPct(x.p_novig)}</td>
+                    <td><b>${fmtPct(x.p_fin)}</b></td>
+                    <td class="${x.ev_real != null ? (x.ev_real >= 0 ? "pos" : "neg") : "mut"}">${fmtPct(x.ev_real)}</td>
+                    <td class="mut" title="Heurística de ordenamiento (no es esperanza matemática)">${fmtNum(x.heur_ord, 4)}</td>
+                    <td>${fmtCuota(x.cuota_ref)}</td>
+                    <td><b>${fmtCuota(x.mejor_ejec)}</b></td>
+                    <td>${esc(x.bm_ref || "SIN DATOS")} / ${esc(x.bm_ejec || "NO DISPONIBLE")}</td>
+                    <td>${badgeTipoCuota(x.tipo_cuota)}</td>
+                    <td>${x.cuota_fresca ? '<span class="tag ok">FRESCA</span>' : '<span class="tag bad">NO FRESCA</span>'}</td>
+                    <td>${x.mercado_completo ? '<span class="tag ok">COMPLETO</span>' : '<span class="tag warn">INCOMPLETO</span>'}</td>
+                    <td>
+                      ${x.autorizado_op ? '<span class="tag ok">AUTORIZADO</span>' : (x.autorizado_motor ? '<span class="tag info">REC. MOTOR</span>' : '<span class="tag bad">RECHAZADO</span>')}
+                      <div class="mut">${esc(x.motivo_rechazo || "OK")}</div>
+                    </td>
+                  </tr>`).join("") : `<tr><td colspan="19" class="mut">SIN DATOS para los filtros aplicados.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+          <div class="pag">
+            <span class="mut">Página ${UNIV_PAGE} de ${totPags} · Mostrando ${slice.length} de ${fil.length}</span>
+            <div>
+              <button ${UNIV_PAGE <= 1 ? "disabled" : ""} onclick="UNIV_PAGE--;renderUniverso()">◀ Anterior</button>
+              <button ${UNIV_PAGE >= totPags ? "disabled" : ""} onclick="UNIV_PAGE++;renderUniverso()">Siguiente ▶</button>
+            </div>
+          </div>
+        </div>`;
     }
 
-    async function cargar(refrescar = false) {
-      $("loading").style.display = "block";
-      const f = $("fecha").value;
-      const r = await fetch(`/api/jornada?refrescar=${refrescar}` + (f ? `&fecha=${f}` : ""));
-      DATA = await r.json();
-      $("fecha").value = DATA.fecha;
-      $("upd").textContent = `Actualizado ${DATA.actualizado} VET · ${DATA.partidos.length} partidos`;
-      $("loading").style.display = "none";
-      const conReal = DATA.partidos.filter(a => a.sel.some(s => !s.cuota_est)).length;
-      $("api-status").className = "tag " + (conReal > 0 ? "ok" : "warn");
-      $("api-status").textContent = conReal > 0 ? `🟢 API Cuotas Reales (${conReal}/${DATA.partidos.length})` : `🟡 Modo Estimado (${DATA.partidos.length})`;
-      renderSidebarLigas();
-      renderActual();
-      renderCarrito();
-      cargarTicketsGuardados();
-    }
-
-    function renderActual() {
-      if (!DATA) return;
-      renderResumen();
-      renderRanking();
-      renderProps();
-      renderAlertas();
-    }
-
-    function renderSidebarLigas() {
-      const ligas = [...new Map(DATA.partidos.map(a => [a.g.liga, a.g.liga_nombre])).entries()];
-      $("side-ligas").innerHTML = `
-        <button class="side-btn ${LIGA_FILTRO === 'TODAS' ? 'on' : ''}" onclick="LIGA_FILTRO='TODAS';renderSidebarLigas();renderActual()">
-          <span>🌍 Todas</span><span class="mut">${DATA.partidos.length}</span>
-        </button>
-        ${ligas.map(([slug, nom]) => {
-          const cnt = DATA.partidos.filter(a => a.g.liga === slug).length;
-          return `<button class="side-btn ${LIGA_FILTRO === slug ? 'on' : ''}" onclick="LIGA_FILTRO='${slug}';renderSidebarLigas();renderActual()">
-            <span style="display:flex;align-items:center;gap:6px">${LIGA_ICON[slug]} ${nom}</span><span class="mut">${cnt}</span>
-          </button>`;
-        }).join("")}`;
-    }
-
-    function togglePick(pid) {
-      PICKS.has(pid) ? PICKS.delete(pid) : PICKS.add(pid);
-      renderActual();
-      renderCarrito();
-    }
-
-    function renderResumen() {
-      const listaP = partidosFiltrados();
-      const mapG = Object.fromEntries(DATA.partidos.map(a => [a.g.partido, a.g]));
-      const menu = DATA.menu_apuestas || {};
-      const fijas = (menu.fijas || []).filter(x => !mapG[x.partido] || !jugado(mapG[x.partido]));
-
-      const fijasIds = new Set(fijas.map(x => x.partido));
-      const disp = menu.total_disponibles ?? fijas.length;
-
-      const renderComboCard = (titulo, color, badge, obj, minReq) => {
-        if (!obj || !obj.patas || !obj.patas.length) {
-          return `<div class="card" style="border-left-color:${color}"><h3>${titulo} <span class="tag warn">${badge}</span></h3><p class="mut">Se necesitan al menos <b>${minReq}</b> picks con +EV real para armar esta combinación. Hoy solo hay <b>${disp}</b>.</p></div>`;
+    // =========================================================================
+    // 5. PANEL AUTORIZADOS (Exclusivamente autorizado_operativamente === true)
+    // =========================================================================
+    function renderAutorizados() {
+      const auts = (DIAG?.picks || []).filter(r => r.autorizado_operativamente === true);
+      const selsMap = new Map();
+      for (const a of (JORNADA?.partidos || [])) {
+        for (const s of (a.sel || [])) {
+          if (s.autorizado_operativamente === true) selsMap.set(`${a.g.partido}|${s.tipo}`, { a, s });
         }
-        const solap = (obj.picks_ids || obj.patas.map(p => p.partido)).filter(id => fijasIds.has(id));
-        const alertaCorr = solap.length ? `<div class="alert-box" style="margin-top:8px;margin-bottom:0;background:#78350f;color:#fde68a">⚠️ Alta correlación con Fijas (comparte: <b>${solap.join(", ")}</b>). Si falla, pierdes ambas.</div>` : "";
-        return `<div class="card" style="border-left-color:${color}">
-          <h3>${titulo} <span class="tag warn">${badge}</span></h3>
-          <table><thead><tr><th>✓</th><th>Partido</th><th>Selección</th><th>Cuota</th><th>Prob.</th></tr></thead>
-          <tbody>${obj.patas.map(x => {
-            const g = mapG[x.partido], pid = x.id || (g ? `${g.id}|${x.mercado}` : "");
-            return `<tr><td><input type="checkbox" ${x.cuota_est ? "disabled title='⚠️ Cuota estimada'" : ""} ${PICKS.has(pid) ? "checked" : ""} onchange="togglePick('${pid}')"></td>
-              <td>${g ? mLogo(g) : `<b>${x.partido}</b>`}<div class="mut">${x.hora}</div></td>
-              <td><b>${x.seleccion}</b></td><td>${x.cuota.toFixed(2)}</td><td class="pos">${pct(x.prob)}</td></tr>`;
-          }).join("")}</tbody></table>
-          <div class="kpi">
-            <div><span class="mut">Cuota</span><b>${obj.cuota.toFixed(2)}</b></div>
-            <div><span class="mut">Prob. Adj.</span><b class="pos">${pct(obj.prob_adj)}</b></div>
-            <div><span class="mut">EV Real</span><b class="${obj.ev > 0 ? 'pos' : 'neg'}">${(obj.ev * 100).toFixed(1)}%</b></div>
-            <div><span class="mut">Stake</span><b>${obj.stake_pct}%</b></div>
-          </div>
-          ${alertaCorr}
+      }
+
+      $("v-aut").innerHTML = `
+        <div class="panel">
+          <h2><span>✅ Selecciones Autorizadas Operativamente (${auts.length})</span>
+            <span class="mut">Evaluación: ${esc(DIAG?.fecha || "SIN DATOS")} · Gestor: gestion_riesgo.py</span></h2>
+          ${auts.length ? `<div class="grid2">${auts.map(r => {
+            const key = `${r.partido}|${r.mercado}`;
+            const enCarrito = CARRITO_SELS.has(key);
+            const reducido = r.stake_teorico > r.stake_aprobado;
+            return `<div class="card" style="border-left-color:var(--ok)">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+                <b>${esc(r.partido)} · ${esc(r.mercado)}</b>
+                <span class="tag ok">AUTORIZADO</span>
+              </div>
+              <div style="margin:6px 0"><b>${esc(r.seleccion)}</b> ${r.linea_alt != null ? `<span class="tag info">Línea ${esc(r.linea_alt)}</span>` : ""}</div>
+              <div style="background:#064e3b;padding:8px 10px;border-radius:8px;margin:8px 0;display:flex;justify-content:space-between;align-items:center">
+                <div><div class="mut" style="color:#a7f3d0">STAKE APROBADO</div><b style="font-size:18px;color:#fff">$${Number(r.stake_aprobado).toFixed(2)}</b> <span class="mut" style="color:#a7f3d0">(${Number(r.porcentaje_banca).toFixed(2)}% banca)</span></div>
+                <div style="text-align:right"><div class="mut" style="color:#a7f3d0">Stake Teórico</div><b>$${Number(r.stake_teorico).toFixed(2)}</b>${reducido ? `<div class="tag warn">Recortado por cap 5%</div>` : ""}</div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <tbody>
+                    <tr><td class="mut">Prob. Final</td><td><b>${fmtPct(r.prob_final)}</b></td><td class="mut">EV Real</td><td class="pos">${fmtPct(r.ev_real)}</td></tr>
+                    <tr><td class="mut">Cuota Ref.</td><td>${fmtCuota(r.cuota_referencia)} (${esc(r.bookmaker_referencia || "—")})</td><td class="mut">Mejor Ejec.</td><td><b>${fmtCuota(r.mejor_cuota_ejecutable)}</b> (${esc(r.bookmaker_ejecutable || "—")})</td></tr>
+                    <tr><td class="mut">Kelly Completo</td><td>${fmtPct100(r.kelly_full_pct)}</td><td class="mut">Kelly Frac. (25%)</td><td>${fmtPct(r.kelly_fraccionado, 2)}</td></tr>
+                    <tr><td class="mut">Exp. Acumulada</td><td>$${Number(r.exposicion_acumulada).toFixed(2)}</td><td class="mut">Exp. Disponible</td><td>$${Number(r.exposicion_disponible).toFixed(2)}</td></tr>
+                    <tr><td class="mut">Método Kelly</td><td colspan="3">${esc(r.metodo_kelly || "kelly_binario_25pct")}</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+                <button class="btn-ok" onclick="registrarApuestaSimple('${esc(r.partido)}','${esc(r.mercado)}',this)">📌 Reservar Apuesta Simple</button>
+                <button class="${enCarrito ? "on" : ""}" onclick="toggleCarritoAutorizado('${esc(key)}')">${enCarrito ? "✓ En Carrito Combinada" : "+ Añadir a Combinada"}</button>
+              </div>
+            </div>`;
+          }).join("")}</div>` : `<div class="alert-box alert-warn">No hay selecciones autorizadas operativamente para esta fecha/banca. Revisa el panel Universo Analítico o Diagnóstico para ver los motivos de bloqueo del backend.</div>`}
         </div>`;
-      };
+    }
 
-      const fijasCard = `<div class="card" style="border-left-color:#10b981">
-        <h3>🟢 Fijas — Riesgo Bajo <span class="tag ok">0.25x Kelly</span></h3>
-        ${fijas.length ? `<table><thead><tr><th>✓</th><th>Hora</th><th>Partido</th><th>Selección</th><th>Cuota</th><th>Prob.</th></tr></thead>
-        <tbody>${fijas.map(x => {
-          const g = mapG[x.partido], pid = x.id || (g ? `${g.id}|${x.mercado}` : "");
-          return `<tr><td><input type="checkbox" ${x.cuota_est ? "disabled title='⚠️ Cuota estimada'" : ""} ${PICKS.has(pid) ? "checked" : ""} onchange="togglePick('${pid}')"></td>
-            <td>${x.hora}</td><td>${g ? mLogo(g) : `<b>${x.partido}</b>`}</td>
-            <td><b>${x.seleccion}</b></td><td>${x.cuota.toFixed(2)}</td><td class="pos">${pct(x.prob)}</td></tr>`;
-        }).join("")}</tbody></table>` : `<p class="mut">${menu.mensaje_fijas || "Sin fijas +EV hoy. Prueba <b>📅 Mañana</b>."}</p>`}
-      </div>`;
+    async function registrarApuestaSimple(partido, mercado, btn) {
+      if (BUSY) return;
+      BUSY = true;
+      btn.disabled = true;
+      try {
+        const res = await apiJson("/api/apuestas/simple", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fecha: JORNADA.fecha, bankroll: getBankrollInput(), partido, mercado }),
+        });
+        mostrarBanner("alert-ok", `Reserva simple registrada (#${res.reserva_id}) por $${Number(res.stake_reservado).toFixed(2)}.`);
+        await cargarTodo(false);
+      } catch (err) {
+        mostrarBanner("alert-err", `No se pudo registrar la reserva: ${err.message}`);
+      } finally {
+        BUSY = false;
+        btn.disabled = false;
+      }
+    }
 
-      // Partidos horizontales con TODOS los mercados visibles (incluye Over 2.5, Under 3.5, AH +1.5)
-      const prox = listaP.filter(a => !jugado(a.g));
-      const filasPartidos = prox.map(a => {
-        const g = a.g, p = a.proy;
-        const sels = a.sel;
-        return `<div class="match-row">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
-            <div>${LIGA_ICON[g.liga]} ${mLogo(g)}</div>
-            <span class="mut">${g.liga_nombre} · <b>${g.hora}</b> · λ: ${p.cal_h}-${p.cal_a} (${p.total})</span>
+    function toggleCarritoAutorizado(key) {
+      if (CARRITO_SELS.has(key)) { CARRITO_SELS.delete(key); }
+      else {
+        for (const a of (JORNADA?.partidos || [])) {
+          for (const s of (a.sel || [])) {
+            if (`${a.g.partido}|${s.tipo}` === key) {
+              CARRITO_SELS.set(key, { g: a.g, s });
+            }
+          }
+        }
+      }
+      renderAutorizados();
+      renderCarrito();
+    }
+
+    // =========================================================================
+    // 6. PANEL APOSTADOS (Reservas simples activas + Tickets combinados reales)
+    // =========================================================================
+    function renderApostados() {
+      const fTipo = $("ap-tipo")?.value || "TODOS";
+      const fEst = $("ap-est")?.value || "TODOS";
+      const tks = HIST?.tickets_resumen?.tickets || [];
+      const resv = (HIST?.reservas || []).filter(r => r.tipo_apuesta === "SIMPLE");
+
+      const filas = [];
+      for (const r of resv) {
+        filas.push({
+          clase: "SIMPLE",
+          id: `RES-${r.id}`,
+          partido: r.partido_key,
+          mercado: "Reserva Simple",
+          seleccion: r.idempotency_key || "—",
+          cuota: null,
+          stake: r.stake_reservado,
+          fecha: r.created_at || r.fecha,
+          estado: r.estado_reserva === "ACTIVA" ? "PENDIENTE" : "LIBERADA",
+          raw: r,
+        });
+      }
+      for (const t of tks) {
+        filas.push({
+          clase: "COMBINADA",
+          id: `TK-${t.id}`,
+          partido: `${(t.patas || []).length} piernas`,
+          mercado: "Ticket Combinado",
+          seleccion: (t.patas || []).map(p => `${p.partido}: ${p.seleccion} @${fmtCuota(p.cuota)}`).join(" | "),
+          cuota: t.cuota_total,
+          stake: t.stake,
+          fecha: t.fecha,
+          estado: t.resultado,
+          patas: t.patas || [],
+          piernas_estado: t.piernas_estado || [],
+          raw: t,
+        });
+      }
+
+      const fil = filas.filter(x => {
+        if (fTipo === "SIMPLE" && x.clase !== "SIMPLE") return false;
+        if (fTipo === "COMBINADA" && x.clase !== "COMBINADA") return false;
+        if (fEst === "PENDIENTE" && x.estado !== "PENDIENTE") return false;
+        if (fEst === "CANCELADA" && x.estado !== "ANULADA" && x.estado !== "LIBERADA") return false;
+        return true;
+      });
+
+      $("v-apos").innerHTML = `
+        <div class="panel">
+          <h2><span>🎟️ Apuestas y Tickets Registrados (${fil.length})</span>
+            <span class="mut">Exposición real en reservas_exposicion y tickets</span></h2>
+          <div class="filters">
+            <select id="ap-tipo" onchange="renderApostados()">
+              <option value="TODOS" ${fTipo==="TODOS"?"selected":""}>Simples y Combinadas</option>
+              <option value="SIMPLE" ${fTipo==="SIMPLE"?"selected":""}>Solo Simples</option>
+              <option value="COMBINADA" ${fTipo==="COMBINADA"?"selected":""}>Solo Combinadas</option>
+            </select>
+            <select id="ap-est" onchange="renderApostados()">
+              <option value="TODOS" ${fEst==="TODOS"?"selected":""}>Todos los estados</option>
+              <option value="PENDIENTE" ${fEst==="PENDIENTE"?"selected":""}>Pendientes</option>
+              <option value="CANCELADA" ${fEst==="CANCELADA"?"selected":""}>Anuladas / Liberadas</option>
+            </select>
           </div>
-          <table><thead><tr><th>✓</th><th>Mercado</th><th>Selección</th><th>Cuota</th><th>Prob.</th><th>EV</th><th>Estado</th></tr></thead>
-          <tbody>${sels.map(s => {
-            const pid = `${g.id}|${s.tipo}`;
-            return `<tr>
-              <td>${s.cuota_est ? `<span title="Cuota estimada">⚠️</span>` : `<input type="checkbox" ${PICKS.has(pid) ? "checked" : ""} onchange="togglePick('${pid}')">`}</td>
-              <td>${s.tipo}</td><td><b>${s.seleccion}</b></td>
-              <td>${s.cuota.toFixed(2)}${s.cuota_est ? "*" : ""}</td><td class="pos">${pct(s.prob)}</td>
-              <td class="${s.ventaja > 0 ? 'pos' : 'neg'}">${(s.ventaja * 100).toFixed(1)}%</td>
-              <td><span class="tag ${cls(s.estado)}">${s.estado.split(":")[0]}</span></td>
-            </tr>`;
-          }).join("")}</tbody></table>
+          ${fil.length ? fil.map(x => `
+            <div class="card" style="margin-bottom:10px;border-left-color:${x.clase==="COMBINADA"?"var(--warn)":"var(--acc)"}">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+                <div><span class="tag info">${esc(x.id)}</span> <b>${esc(x.clase)}</b> · ${esc(x.partido)}</div>
+                <div>${badgeLiquidacion(x.estado)}</div>
+              </div>
+              <div class="mut" style="margin-top:5px">Registro: ${esc(x.fecha)} · Stake / Exp. Reservada: <b>$${Number(x.stake).toFixed(2)}</b> ${x.cuota ? `· Cuota Total: <b>${Number(x.cuota).toFixed(2)}</b>` : ""}</div>
+              ${x.clase === "COMBINADA" && (x.patas || []).length ? `
+                <div class="table-wrap" style="margin-top:8px">
+                  <table>
+                    <thead><tr><th>Partido</th><th>Mercado</th><th>Selección</th><th>Cuota</th><th>Estado Pierna</th></tr></thead>
+                    <tbody>${x.patas.map((pt, i) => {
+                      const estP = (x.piernas_estado[i] || {}).estado_liquidacion || pt.estado_liquidacion || x.estado;
+                      return `<tr><td><b>${esc(pt.partido)}</b></td><td>${esc(pt.mercado || "—")}</td><td>${esc(pt.seleccion)}</td><td>${fmtCuota(pt.cuota)}</td><td>${badgeLiquidacion(estP)}</td></tr>`;
+                    }).join("")}</tbody>
+                  </table>
+                </div>` : `<div style="margin-top:5px">${esc(x.seleccion)}</div>`}
+            </div>`).join("") : `<div class="alert-box alert-warn">SIN DATOS: No hay apuestas simples ni tickets combinados registrados todavía.</div>`}
         </div>`;
-      }).join("");
+    }
 
-      $("v-res").innerHTML = `
-        <div class="grid2">
-          ${fijasCard}
-          ${renderComboCard("🟡 Dobles — Riesgo Medio", "#eab308", "0.15x Kelly", menu.dobles, 2)}
-          ${renderComboCard("🟠 Triples — Riesgo Alto", "#f97316", "⚠️ 0.05x Kelly", menu.triples, 3)}
-          ${renderComboCard("🔴 Cuádruples — Riesgo Muy Alto", "#ef4444", "⚠️ 0.02x Kelly", menu.cuadruples, 4)}
+    // =========================================================================
+    // 7. PANEL LIQUIDADOS (Estados reales confirmados por historial.py)
+    // =========================================================================
+    function renderLiquidados() {
+      const fEst = $("lq-est")?.value || "TODOS";
+      const fMkt = $("lq-mkt")?.value || "TODOS";
+      const fLiga = $("lq-liga")?.value || "TODAS";
+      const fFecha = $("lq-fecha")?.value || "";
+
+      const picks = (HIST?.picks || []).filter(p => p.resultado && p.resultado !== "PENDIENTE");
+      const mkts = ["TODOS", ...new Set(picks.map(p => p.mercado_canonico || p.mercado).filter(Boolean))];
+      const ligas = ["TODAS", ...new Set(picks.map(p => p.liga).filter(Boolean))];
+
+      const fil = picks.filter(p => {
+        if (fEst !== "TODOS" && p.resultado !== fEst) return false;
+        if (fMkt !== "TODOS" && (p.mercado_canonico || p.mercado) !== fMkt) return false;
+        if (fLiga !== "TODAS" && p.liga !== fLiga) return false;
+        if (fFecha && p.fecha !== fFecha) return false;
+        return true;
+      });
+
+      const liqStats = HIST?.liquidados || {};
+      $("v-liq").innerHTML = `
+        <div class="panel">
+          <h2><span>⚖️ Picks Liquidados (${fil.length} mostrados · Total BD: ${liqStats.total ?? 0})</span>
+            <span class="mut">Beneficio neto BD: <b>${fmtNum(liqStats.beneficio_u, 2)}u</b> · ROI: <b>${fmtPct(liqStats.roi)}</b></span></h2>
+          <div class="filters">
+            <select id="lq-est" onchange="renderLiquidados()">
+              <option value="TODOS">Todos los estados</option>
+              ${["GANADA","PERDIDA","PUSH","MEDIA_GANADA","MEDIA_PERDIDA","ANULADA","REVISION_MANUAL"].map(e => `<option value="${e}" ${e===fEst?"selected":""}>${e}</option>`).join("")}
+            </select>
+            <select id="lq-mkt" onchange="renderLiquidados()">${mkts.map(m => `<option value="${esc(m)}" ${m===fMkt?"selected":""}>${esc(m)}</option>`).join("")}</select>
+            <select id="lq-liga" onchange="renderLiquidados()">${ligas.map(l => `<option value="${esc(l)}" ${l===fLiga?"selected":""}>${esc(l)}</option>`).join("")}</select>
+            <input type="date" id="lq-fecha" value="${esc(fFecha)}" onchange="renderLiquidados()">
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Fecha</th><th>Partido</th><th>Mercado / Sel.</th><th>Cuota</th><th>Marcador</th>
+                  <th>Estado</th><th>Stake Orig.</th><th>Devuelto</th><th>Beneficio Neto</th>
+                  <th>Fracc. (G/P/D)</th><th>Fuente / Fecha Liq.</th><th>Regla</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${fil.slice(0, 100).map(p => `
+                  <tr>
+                    <td>${esc(p.fecha)}</td>
+                    <td><b>${esc(p.partido)}</b><div class="mut">${esc(p.liga)}</div></td>
+                    <td>${esc(p.mercado_canonico || p.mercado)}<div class="mut">${esc(p.seleccion)}</div></td>
+                    <td>${fmtCuota(p.cuota_ejecutable ?? p.cuota)}</td>
+                    <td><b>${esc(p.marcador || "NO DISPONIBLE")}</b></td>
+                    <td>${badgeLiquidacion(p.resultado)}</td>
+                    <td>${p.stake_aprobado != null ? `$${Number(p.stake_aprobado).toFixed(2)}` : "1.00u (plano)"}</td>
+                    <td>${p.importe_devuelto != null ? `$${Number(p.importe_devuelto).toFixed(2)}` : "NO DISPONIBLE"}</td>
+                    <td class="${(p.beneficio_neto ?? 0) >= 0 ? "pos" : "neg"}">${p.beneficio_neto != null ? fmtNum(p.beneficio_neto, 2) : "NO DISPONIBLE"}</td>
+                    <td class="mut">${p.fraccion_ganada != null ? `${p.fraccion_ganada}/${p.fraccion_perdida}/${p.fraccion_devuelta}` : "NO DISPONIBLE"}</td>
+                    <td class="mut">${esc(p.fuente_resultado || "ESPN")}<div>${esc(p.liquidado_at || "Histórico")}</div></td>
+                    <td class="mut">${esc(p.regla_liquidacion_version || "v1")}</td>
+                  </tr>`).join("") || `<tr><td colspan="12" class="mut">SIN DATOS para los filtros actuales.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    // =========================================================================
+    // 10. MÓDULO CLV (Métricas separadas CLV Cuota vs CLV Probabilidad)
+    // =========================================================================
+    function renderCLV() {
+      const cr = HIST?.clv_resumen || {};
+      const cc = cr.clv_cuota || {};
+      const cp = cr.clv_prob || {};
+      const picks = (HIST?.picks || []).filter(p => p.clv_estado || p.cuota_apertura != null || p.cuota_cierre != null);
+
+      $("v-clv").innerHTML = `
+        <div class="panel">
+          <h2><span>📈 Módulo CLV (Cierre Prepartido UTC)</span><span class="mut">Convención: CLV_prob = P_cierre_novig - P_entrada_novig</span></h2>
+          <div class="grid2" style="margin-bottom:12px">
+            <div class="card">
+              <h3>CLV de Cuota ((O_tomada / O_cierre) - 1) × 100</h3>
+              <div class="mut">Observaciones: <b>${cc.n ?? 0}</b> · Media: <b>${fmtPct100(cc.media_pct)}</b> · Mediana: <b>${fmtPct100(cc.mediana_pct)}</b></div>
+              <div class="mut">Positivos: <b class="pos">${cc.positivos ?? 0}</b> · Negativos: <b class="neg">${cc.negativos ?? 0}</b></div>
+            </div>
+            <div class="card" style="border-left-color:var(--purp)">
+              <h3>CLV de Probabilidad (P_cierre_novig - P_entrada_novig)</h3>
+              <div class="mut">Observaciones: <b>${cp.n ?? 0}</b> · Media: <b>${fmtNum(cp.media, 4)}</b> · Mediana: <b>${fmtNum(cp.mediana, 4)}</b></div>
+              <div class="mut">Favorables: <b class="pos">${cp.positivos ?? 0}</b> · Desfavorables: <b class="neg">${cp.negativos ?? 0}</b> · No disp.: <b>${cr.no_disponibles ?? 0}</b></div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Fecha</th><th>Partido</th><th>Mercado / Sel.</th><th>O.Apertura</th><th>O.Tomada</th><th>O.Cierre</th>
+                  <th>P.Ent NoVig</th><th>P.Cierre NoVig</th><th>CLV Cuota</th><th>CLV Prob.</th><th>Ref. Bookmaker / Método</th><th>Estado</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${picks.slice(0, 80).map(p => `
+                  <tr>
+                    <td>${esc(p.fecha)}</td>
+                    <td><b>${esc(p.partido)}</b></td>
+                    <td>${esc(p.mercado_canonico || p.mercado)}<div class="mut">${esc(p.seleccion)}</div></td>
+                    <td>${fmtCuota(p.cuota_apertura)}<div class="mut">${esc(p.cuota_apertura_at || "—")}</div></td>
+                    <td>${fmtCuota(p.cuota_tomada ?? p.cuota_ejecutable)}</td>
+                    <td>${fmtCuota(p.cuota_cierre)}<div class="mut">${esc(p.cuota_cierre_at || "—")}</div></td>
+                    <td>${fmtPct(p.prob_entrada_novig ?? p.prob_mercado_novig, 2)}</td>
+                    <td>${fmtPct(p.prob_cierre_novig, 2)}</td>
+                    <td class="${p.clv_cuota_pct != null ? (p.clv_cuota_pct >= 0 ? "pos" : "neg") : "mut"}">${fmtPct100(p.clv_cuota_pct)}</td>
+                    <td class="${p.clv_prob != null ? (p.clv_prob >= 0 ? "pos" : "neg") : "mut"}">${p.clv_prob != null ? `${p.clv_prob >= 0 ? "+" : ""}${Number(p.clv_prob).toFixed(4)} (${p.clv_prob > 0 ? "Favorable" : p.clv_prob < 0 ? "Desfavorable" : "Neutro"})` : "NO DISPONIBLE"}</td>
+                    <td class="mut">${esc(p.bookmaker_cuota || "—")}<div>${esc(p.clv_metodo || "—")}</div></td>
+                    <td><span class="tag ${p.clv_estado==="CALCULADO"?"ok":"warn"}">${esc(p.clv_estado || "NO DISPONIBLE")}</span></td>
+                  </tr>`).join("") || `<tr><td colspan="12" class="mut">NO DISPONIBLE: Aún no hay observaciones CLV calculadas en historial.db.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    // =========================================================================
+    // 11. EDITOR CSV — 13 MERCADOS + HÁNDICAPS ah_*
+    // =========================================================================
+    async function cargarCuotas() {
+      try {
+        CUOTAS_DATA = await apiJson(`/api/cuotas?fecha=${encodeURIComponent($("fecha-sel").value || JORNADA?.fecha || "")}`);
+        if (VISTA === "csv") renderCSV();
+      } catch (err) {
+        mostrarBanner("alert-err", `Error cargando CSV: ${err.message}`);
+      }
+    }
+
+    function renderCSV() {
+      const campos = (CUOTAS_DATA?.campos || ["partido","ml_local","ml_empate","ml_visita","dc_1x","dc_x2","over15","under15","over25","under25","over35","under35","btts_si","btts_no"]).slice(1);
+      const partidos = (JORNADA?.partidos || []).map(a => a.g.partido);
+      const selP = $("csv-partido")?.value || partidos[0] || "";
+      const cuotasP = (CUOTAS_DATA?.cuotas || {})[selP] || {};
+
+      $("v-csv").innerHTML = `
+        <div class="panel">
+          <h2><span>⚙️ Editor Manual y CSV (13 Mercados + Hándicaps <code>ah_*</code>)</span>
+            <span style="display:flex;gap:8px">
+              <button onclick="window.location='/api/cuotas/exportar?fecha='+encodeURIComponent($('fecha-sel').value||'')">⬇ Exportar CSV</button>
+            </span></h2>
+          <div class="card" style="margin-bottom:12px">
+            <h3>Edición por Partido (Procedencia: <code>csv_manual</code>)</h3>
+            <div class="filters">
+              <label class="mut" for="csv-partido">Partido:</label>
+              <select id="csv-partido" onchange="renderCSV()">${partidos.map(p => `<option value="${esc(p)}" ${p===selP?"selected":""}>${esc(p)}</option>`).join("") || '<option value="">SIN PARTIDOS</option>'}</select>
+            </div>
+            ${selP ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px">
+              ${campos.map(c => `<div><label class="mut" style="display:block">${esc(c)}</label><input data-csv-col="${esc(c)}" value="${esc(cuotasP[c] ?? "")}" placeholder="> 1.00" style="width:100%"></div>`).join("")}
+              <div><label class="mut" style="display:block">ah_away_+1.5</label><input data-csv-col="ah_away_+1.5" value="${esc(cuotasP["ah_away_+1.5"] ?? "")}" placeholder="Opcional" style="width:100%"></div>
+            </div>
+            <div style="margin-top:10px"><button class="btn-ok" onclick="guardarEdicionManual('${esc(selP)}',this)">💾 Guardar Cuotas del Partido</button></div>` : `<p class="mut">Sin partidos para editar.</p>`}
+          </div>
+
+          <div class="card" style="border-left-color:var(--warn)">
+            <h3>Importar CSV con Previsualización y Validación Obligatoria</h3>
+            <p class="mut">Separador <code>;</code>. Columnas admitidas: <code>partido;${esc(campos.join(";"))};ah_home_-0.5;ah_away_+1.5</code></p>
+            <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+              <input type="file" accept=".csv,text/csv" onchange="leerArchivoCSV(this)">
+            </div>
+            <textarea id="csv-raw" rows="5" style="width:100%" placeholder="partido;over25;under25&#10;ARS vs CHE;1,90;1,95">${esc(CSV_TEXTO_ACTUAL)}</textarea>
+            <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+              <button onclick="validarCSVTexto(this)">🔍 Previsualizar y Validar CSV</button>
+              <button id="btn-confirm-csv" class="btn-ok" ${CSV_PREVIEW?.ok ? "" : "disabled"} onclick="confirmarImportacionCSV(this)">✅ Confirmar Importación</button>
+            </div>
+            ${CSV_PREVIEW ? renderPreviewCSV(CSV_PREVIEW) : ""}
+          </div>
+        </div>`;
+    }
+
+    function renderPreviewCSV(pv) {
+      return `
+        <div style="margin-top:10px">
+          ${pv.errores?.length ? `<div class="alert-box alert-err"><b>Errores detectados (no se guardará hasta corregir):</b><br>${pv.errores.map(e => `Fila ${esc(e.fila)} ${esc(e.partido || e.columna || "")}: ${esc(e.motivo)}`).join("<br>")}</div>` : ""}
+          ${pv.faltantes?.length ? `<div class="alert-box alert-warn"><b>Lados faltantes detectados:</b><br>${pv.faltantes.map(f => esc(f)).join("<br>")}</div>` : ""}
+          ${pv.filas_validas?.length ? `<div class="alert-box alert-ok">Filas válidas listas para confirmar: <b>${pv.filas_validas.length}</b> (${pv.filas_validas.map(f => `${esc(f.partido)} [${Object.keys(f.cuotas).length} cuotas]`).join(", ")})</div>` : ""}
+        </div>`;
+    }
+
+    function leerArchivoCSV(input) {
+      const file = input.files?.[0];
+      if (!file) return;
+      const r = new FileReader();
+      r.onload = () => { CSV_TEXTO_ACTUAL = String(r.result || ""); $("csv-raw").value = CSV_TEXTO_ACTUAL; CSV_PREVIEW = null; renderCSV(); };
+      r.readAsText(file, "utf-8");
+    }
+
+    async function validarCSVTexto(btn) {
+      CSV_TEXTO_ACTUAL = $("csv-raw").value;
+      btn.disabled = true;
+      try {
+        CSV_PREVIEW = await apiJson(`/api/cuotas/validar_csv?fecha=${encodeURIComponent($("fecha-sel").value || "")}`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ csv_texto: CSV_TEXTO_ACTUAL }),
+        });
+        renderCSV();
+      } catch (err) {
+        mostrarBanner("alert-err", err.message);
+      } finally { btn.disabled = false; }
+    }
+
+    async function confirmarImportacionCSV(btn) {
+      if (!CSV_PREVIEW?.ok || BUSY) return;
+      BUSY = true; btn.disabled = true;
+      try {
+        const res = await apiJson(`/api/cuotas/importar_csv?fecha=${encodeURIComponent($("fecha-sel").value || "")}&bankroll=${getBankrollInput()}`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ csv_texto: CSV_TEXTO_ACTUAL, confirmado: true }),
+        });
+        CSV_PREVIEW = null; CUOTAS_DATA = null;
+        mostrarBanner("alert-ok", `CSV importado (${res.importados} partidos) y jornada recalculada.`);
+        await cargarCuotas();
+        await cargarTodo(false);
+      } catch (err) {
+        mostrarBanner("alert-err", `Error importando CSV: ${err.message}`);
+      } finally { BUSY = false; btn.disabled = false; }
+    }
+
+    async function guardarEdicionManual(partido, btn) {
+      if (BUSY) return;
+      const cols = {};
+      for (const inp of document.querySelectorAll("[data-csv-col]")) {
+        const val = inp.value.trim();
+        if (!val) continue;
+        const num = parseFloat(val.replace(",", "."));
+        if (!Number.isFinite(num) || num <= 1.0) {
+          mostrarBanner("alert-err", `Cuota inválida en ${inp.dataset.csvCol}: debe ser decimal > 1.00.`);
+          return;
+        }
+        cols[inp.dataset.csvCol] = num;
+      }
+      BUSY = true; btn.disabled = true;
+      try {
+        await apiJson(`/api/cuotas?fecha=${encodeURIComponent($("fecha-sel").value || "")}&bankroll=${getBankrollInput()}`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ [partido]: cols }),
+        });
+        CUOTAS_DATA = null;
+        mostrarBanner("alert-ok", `Cuotas manuales guardadas para ${partido}.`);
+        await cargarCuotas();
+        await cargarTodo(false);
+      } catch (err) {
+        mostrarBanner("alert-err", err.message);
+      } finally { BUSY = false; btn.disabled = false; }
+    }
+
+    // =========================================================================
+    // 12. PANEL DE DIAGNÓSTICO DESPLEGABLE POR PARTIDO
+    // =========================================================================
+    function renderDiagnostico() {
+      const partidos = JORNADA?.partidos || [];
+      $("v-diag").innerHTML = `
+        <div class="panel">
+          <h2><span>🔬 Diagnóstico Detallado por Partido (${partidos.length})</span><span class="mut">Datos exactos de motor.py y gestion_riesgo.py</span></h2>
+          ${partidos.length ? partidos.map(a => {
+            const g = a.g || {}, p = a.proy || {}, sh = a.sh || {}, sa = a.sa || {};
+            return `<details class="diag-card">
+              <summary>
+                <span>${esc(g.partido)} · <span class="mut">${esc(g.liga_nombre)} · ${esc(g.hora)}</span></span>
+                <span class="tag info">λ: ${esc(p.cal_h)} - ${esc(p.cal_a)} (Total ${esc(p.total)})</span>
+              </summary>
+              <div style="margin-top:10px" class="mut">
+                <b>Local (${esc(g.home?.nombre)}):</b> ${esc(sh.pj ?? "—")} PJ · GF/G ${esc(sh.gf_pg ?? "—")} · GC/G ${esc(sh.gc_pg ?? "—")} · Descanso: ${esc(a.dias_h ?? "—")}d |
+                <b>Visita (${esc(g.away?.nombre)}):</b> ${esc(sa.pj ?? "—")} PJ · GF/G ${esc(sa.gf_pg ?? "—")} · GC/G ${esc(sa.gc_pg ?? "—")} · Descanso: ${esc(a.dias_a ?? "—")}d
+              </div>
+              <div class="table-wrap" style="margin-top:8px">
+                <table>
+                  <thead><tr><th>Mercado</th><th>Esc.1 / Esc.2</th><th>NoVig (Método)</th><th>w_mod</th><th>P.Final</th><th>Ref / Ejec</th><th>EV Real</th><th>Heur. Orden.</th><th>Estado / Motivo</th></tr></thead>
+                  <tbody>${(a.sel || []).map(s => `
+                    <tr>
+                      <td><b>${esc(s.tipo)}</b><div class="mut">${esc(s.seleccion)}</div></td>
+                      <td>${fmtPct(s.prob_modelo_esc1)} / ${fmtPct(s.prob_modelo_esc2)}</td>
+                      <td>${fmtPct(s.prob_mercado_novig)}<div class="mut">${esc(s.metodo_devig || "—")}</div></td>
+                      <td>${fmtNum(s.w_mod, 2)}</td>
+                      <td><b>${fmtPct(s.probabilidad_final)}</b></td>
+                      <td>${fmtCuota(s.cuota_referencia)} / <b>${fmtCuota(s.mejor_cuota_ejecutable)}</b></td>
+                      <td class="${(s.ev_real ?? -1) >= 0 ? "pos" : "neg"}">${fmtPct(s.ev_real)}</td>
+                      <td class="mut">${fmtNum(s.ev_ajustado, 4)}</td>
+                      <td>${s.autorizado_operativamente ? '<span class="tag ok">AUTORIZADO OP.</span>' : `<span class="tag bad">${esc((s.motivos_bloqueo || [s.motivo_rechazo || "BLOQUEADO"]).join(", "))}</span>`}</td>
+                    </tr>`).join("")}</tbody>
+                </table>
+              </div>
+            </details>`;
+          }).join("") : `<div class="alert-box alert-warn">SIN DATOS para diagnóstico en esta fecha.</div>`}
+        </div>`;
+    }
+
+    // =========================================================================
+    // 9. MÓDULO LATERAL DE RIESGO, CARRITO DE TICKETS Y ESTADO DE INGESTA
+    // =========================================================================
+    function renderRiesgoLateral() {
+      const r = JORNADA?.riesgo || {};
+      const util = Math.min(100, Math.max(0, Number(r.utilizacion_pct || 0)));
+      const barColor = util >= 95 ? "var(--bad)" : (util >= 70 ? "var(--warn)" : "var(--ok)");
+      const agotado = r.exposicion_disponible != null && Number(r.exposicion_disponible) <= 0;
+
+      $("p-riesgo").innerHTML = `
+        <h3>💰 Riesgo y Banca <span class="tag ${agotado ? "bad" : "ok"}">${util.toFixed(1)}% usado</span></h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <label class="mut" for="inp-bk">Banca referencia ($)</label>
+          <input id="inp-bk" type="number" min="1" step="10" value="${esc(getBankrollInput())}" style="width:90px"
+            onchange="localStorage.setItem('fut_bankroll_v3',this.value);cargarTodo(false)">
         </div>
-        <h3 style="margin:6px 0 10px;font-size:14px">📋 Partidos y Análisis (${prox.length} próximos)</h3>
-        ${filasPartidos || '<div class="card"><p class="mut">Sin partidos próximos para este filtro. Prueba <b>📅 Mañana</b>.</p></div>'}`;
-    }
-
-    function renderRanking() {
-      const prox = partidosFiltrados().filter(a => !jugado(a.g));
-      const todas = prox.flatMap(a => a.sel.map(s => ({ a, s, id: a.g.id + "|" + s.tipo })));
-      todas.sort((x, y) => (bloq(x.s.estado) - bloq(y.s.estado)) || ((y.s.ev_ajustado ?? y.s.ventaja) - (x.s.ev_ajustado ?? x.s.ventaja)));
-      const tipos = ["TODOS", "Doble Oportunidad", "Ambos Marcan", "Total OVER 2.5", "Total UNDER 2.5", "Total OVER 1.5", "Total UNDER 3.5", "Ganador (2 Goles)", "Hándicap +1.5"];
-      const lista = RK_FILTRO === "TODOS" ? todas : todas.filter(x => x.s.tipo === RK_FILTRO);
-      $("v-rk").innerHTML = `
-        <div class="pills">${tipos.map(t => `<button class="${RK_FILTRO === t ? 'on' : ''}" onclick="RK_FILTRO='${t}';renderRanking()">${t}</button>`).join("")}</div>
-        <div class="card"><h3>🏆 Ranking Completo por EV Ajustado (${lista.length})</h3>
-        <table><thead><tr><th>✓</th><th>Hora</th><th>Partido</th><th>Mercado</th><th>Selección</th><th>Cuota</th><th>Prob.</th><th>EV</th><th>Estado</th></tr></thead>
-        <tbody>${lista.map(x => `<tr>
-          <td>${x.s.cuota_est ? "⚠️" : `<input type="checkbox" ${PICKS.has(x.id) ? "checked" : ""} onchange="togglePick('${x.id}')">`}</td>
-          <td>${x.a.g.hora}</td><td>${mLogo(x.a.g)}</td><td>${x.s.tipo}</td><td><b>${x.s.seleccion}</b></td>
-          <td>${x.s.cuota.toFixed(2)}</td><td class="pos">${pct(x.s.prob)}</td>
-          <td class="${x.s.ventaja > 0 ? 'pos' : 'neg'}">${(x.s.ventaja * 100).toFixed(1)}%</td>
-          <td><span class="tag ${cls(x.s.estado)}">${x.s.estado.split(":")[0]}</span></td>
-        </tr>`).join("")}</tbody></table></div>`;
-    }
-
-    function renderProps() {
-      const prox = partidosFiltrados().filter(a => !jugado(a.g));
-      const all = prox.flatMap(a => a.props || []).sort((x, y) => y.prob - x.prob);
-      const cats = [["TODOS", "Todos"], ["PORTEROS", "🧤 Porteros"], ["A PUERTA", "🎯 A Puerta"], ["REMATES", "⚡ Remates"]];
-      const sec = (k, tit) => {
-        const sub = all.filter(p => p.cat === k).slice(0, 20);
-        return `<div class="card" style="margin-bottom:12px"><h3>${tit} <span class="mut">NB2 · ${sub.length}</span></h3>
-        <table><thead><tr><th>#</th><th>Jugador</th><th>Equipo</th><th>Partido</th><th>Prop</th><th>Prom.</th><th>Prob.</th></tr></thead>
-        <tbody>${sub.map((p, i) => `<tr><td>${i + 1}</td><td><b>${p.jugador}</b></td><td>${p.logo ? `<img class="logo" src="${p.logo}"> ` : ""}${p.equipo}</td>
-          <td>${p.partido}</td><td><b>${p.prop}</b></td><td class="mut">${p.promedio}</td><td class="pos">${pct(p.prob)}</td></tr>`).join("") || '<tr><td colspan="7" class="mut">Sin datos.</td></tr>'}</tbody></table></div>`;
-      };
-      $("v-pr").innerHTML = `<div class="pills">${cats.map(([k, l]) => `<button class="${PR_FILTRO === k ? 'on' : ''}" onclick="PR_FILTRO='${k}';renderProps()">${l}</button>`).join("")}</div>` +
-        (PR_FILTRO === "TODOS" ? sec("PORTEROS", "🧤 Porteros (Atajadas)") + sec("A PUERTA", "🎯 Remates a Puerta") + sec("REMATES", "⚡ Remates Totales") : sec(PR_FILTRO, PR_FILTRO));
-    }
-
-    function validarParley(sel, cuota, probAdj) {
-      const err = [];
-      if (sel.length > 4) err.push("Máximo 4 patas.");
-      if (new Set(sel.map(x => x.a.g.id)).size < sel.length) err.push("Máx. 1 pata por partido.");
-      if (sel.filter(x => ["uefa.champions", "uefa.europa"].includes(x.a.g.liga)).length > 3) err.push("Máx. 3 patas UCL/UEL.");
-      if (sel.some(x => x.s.cuota_est)) err.push("Contiene cuota estimada (⚠️).");
-      if (sel.some(x => MERCADOS_DESACTIVADOS.has(x.s.tipo))) err.push("Mercado desactivado.");
-      if (sel.length && (probAdj * cuota - 1) > 0.30) err.push("SOBRECONFIANZA: EV > 30%.");
-      return err;
+        <div class="bar-bg"><div class="bar-fill" style="width:${util}%;background:${barColor}"></div></div>
+        <div style="margin-top:8px;font-size:12px">
+          <div style="display:flex;justify-content:space-between"><span class="mut">Límite diario (5%):</span><b>$${Number(r.riesgo_maximo_diario || 0).toFixed(2)}</b></div>
+          <div style="display:flex;justify-content:space-between"><span class="mut">Exposición reservada:</span><b>$${Number(r.exposicion_comprometida || 0).toFixed(2)}</b></div>
+          <div style="display:flex;justify-content:space-between"><span class="mut">Exposición libre:</span><b class="${agotado ? "neg" : "pos"}">$${Number(r.exposicion_disponible || 0).toFixed(2)}</b></div>
+          <div style="display:flex;justify-content:space-between"><span class="mut">Stakes aprobados hoy:</span><b>$${Number(r.stakes_aprobados_total || 0).toFixed(2)}</b></div>
+          <div style="display:flex;justify-content:space-between"><span class="mut">Tickets activos:</span><b>${r.tickets_activos ?? 0}</b></div>
+        </div>
+        ${agotado ? `<div class="alert-box alert-err" style="margin-top:8px;margin-bottom:0">⚠️ Exposición diaria disponible agotada ($0.00). El backend rechazará nuevas reservas hoy.</div>` : ""}`;
     }
 
     function renderCarrito() {
-      if (!DATA) return;
-      const todas = DATA.partidos.flatMap(a => a.sel.map(s => ({ a, s, id: a.g.id + "|" + s.tipo })));
-      const sel = todas.filter(x => PICKS.has(x.id) && !jugado(x.a.g));
-      const cuota = sel.reduce((c, x) => c * x.s.cuota, 1);
-      const corrPen = sel.length > 1 ? Math.pow(0.92, sel.length - 1) : 1.0;
-      const prob = sel.reduce((p, x) => p * x.s.prob, 1) * corrPen;
-      const bk = parseFloat(localStorage.getItem("fut_bankroll") || "100");
-      const ev = sel.length ? prob * cuota - 1 : 0;
-      const kMult = sel.length <= 1 ? 0.25 : sel.length === 2 ? 0.15 : sel.length === 3 ? 0.05 : 0.02;
-      const kellyQ = ev > 0 ? Math.min(0.05, (ev / Math.max(0.01, cuota - 1)) * kMult) : 0;
-      const stake = bk * kellyQ;
-      const err = validarParley(sel, cuota, prob);
-
+      const items = [...CARRITO_SELS.values()];
       $("p-carrito").innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <div class="panel-title" style="margin:0">🎟️ Carrito (${sel.length})</div>
-          ${sel.length ? `<button onclick="PICKS.clear();renderActual();renderCarrito()" style="padding:3px 7px;font-size:11px">Limpiar</button>` : ""}
-        </div>
-        ${err.length ? `<div class="alert-box">${err.map(e => "• " + e).join("<br>")}</div>` : ""}
-        ${sel.length ? sel.map(x => `<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--brd);font-size:12px">
-          <div><b>${x.a.g.partido}</b><div class="mut">${x.s.seleccion} @${x.s.cuota.toFixed(2)}</div></div>
-          <button onclick="togglePick('${x.id}')" style="padding:2px 6px">✕</button>
-        </div>`).join("") + `
-        <div class="kpi">
-          <div><span class="mut">Cuota</span><b>${cuota.toFixed(2)}</b></div>
-          <div><span class="mut">Prob.</span><b class="pos">${pct(prob)}</b></div>
-          <div><span class="mut">EV</span><b class="${ev > 0 ? 'pos' : 'neg'}">${(ev * 100).toFixed(1)}%</b></div>
-          <div><span class="mut">${kMult}x Kelly</span><b>$${stake.toFixed(2)}</b></div>
-        </div>
-        <div style="display:flex;gap:6px;margin-top:8px">
-          <input type="number" id="tk-stake" value="${Math.max(0.5, +(stake || 2)).toFixed(2)}" step="0.5" style="width:75px" title="Stake $">
-          <input id="tk-notas" placeholder="Nota..." style="flex:1">
-        </div>
-        <button onclick="guardarTicketActual()" ${err.length ? 'disabled style="width:100%;margin-top:8px;opacity:.4"' : 'style="width:100%;margin-top:8px;background:var(--ok);color:#000;font-weight:700"'}>💾 Guardar Ticket</button>`
-        : '<p class="mut">Marca checkboxes en los partidos para armar tu apuesta.</p>'}`;
-
-      $("p-banca").innerHTML = `
-        <div class="panel-title">💰 Resumen de Banca</div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-          <span class="mut">Bankroll ($)</span>
-          <input type="number" value="${bk}" style="width:85px" onchange="localStorage.setItem('fut_bankroll',this.value);renderCarrito()">
-        </div>
-        <div class="mut">Cap diario máx (5%): <b>$${(bk * 0.05).toFixed(2)}</b></div>`;
-    }
-
-    function renderAlertas() {
-      const estCnt = DATA.partidos.filter(a => a.sel.some(s => s.cuota_est)).length;
-      $("p-alertas").innerHTML = `
-        <div class="panel-title">🔔 Alertas del Sistema</div>
-        <div class="mut">${estCnt ? `⚠️ ${estCnt} partidos tienen mercados secundarios con cuota estimada.` : "🟢 Cobertura completa de cuotas reales."}</div>`;
-    }
-
-    async function guardarTicketActual() {
-      const todas = DATA.partidos.flatMap(a => a.sel.map(s => ({ a, s, id: a.g.id + "|" + s.tipo })));
-      const sel = todas.filter(x => PICKS.has(x.id) && !jugado(x.a.g));
-      if (!sel.length) return;
-      const cuota = sel.reduce((c, x) => c * x.s.cuota, 1);
-      const prob = sel.reduce((p, x) => p * x.s.prob, 1) * Math.pow(0.92, Math.max(0, sel.length - 1));
-      const bk = parseFloat(localStorage.getItem("fut_bankroll") || "100");
-      const r = await fetch("/api/tickets", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fecha: DATA.fecha, bankroll: bk, stake: parseFloat($("tk-stake").value) || 2,
-          cuota_total: +cuota.toFixed(3), prob_conjunta: +prob.toFixed(4), notas: $("tk-notas").value.trim(),
-          patas: sel.map(x => ({ hora: x.a.g.hora, partido: x.a.g.partido, mercado: x.s.tipo, seleccion: x.s.seleccion, cuota: x.s.cuota })),
-        }),
-      });
-      if (!r.ok) { alert("⚠️ " + ((await r.json()).detail || "Error al guardar")); return; }
-      PICKS.clear(); renderActual(); renderCarrito(); cargarTicketsGuardados();
-    }
-
-    async function cargarTicketsGuardados() {
-      const d = await (await fetch("/api/tickets")).json();
-      $("p-tickets").innerHTML = `
-        <div class="panel-title">🗂️ Tickets (${d.total}) · <span class="${d.beneficio >= 0 ? 'pos' : 'neg'}">${d.beneficio >= 0 ? '+' : ''}$${d.beneficio.toFixed(2)}</span></div>
-        ${d.tickets.slice(0, 6).map(t => `<div style="padding:5px 0;border-bottom:1px solid var(--brd);font-size:11.5px">
-          <div style="display:flex;justify-content:space-between"><b>${t.fecha} · @${t.cuota_total.toFixed(2)} ($${t.stake})</b><span class="tag ${t.resultado==='GANADA'?'ok':t.resultado==='PERDIDA'?'bad':'warn'}">${t.resultado}</span></div>
-          <div class="mut">${t.patas.map(p => `${p.partido}: ${p.seleccion}`).join(" · ")}</div>
-          <div style="margin-top:3px;display:flex;gap:4px">
-            <button onclick="setEstadoTicket(${t.id},'GANADA')" style="padding:1px 6px">✓</button>
-            <button onclick="setEstadoTicket(${t.id},'PERDIDA')" style="padding:1px 6px">✕</button>
-            <button onclick="delTicket(${t.id})" style="padding:1px 6px">🗑</button>
+        <h3>🎟️ Constructor de Ticket (${items.length})</h3>
+        ${items.length ? items.map(({ g, s }) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--brd);font-size:12px">
+            <div><b>${esc(g.partido)}</b><div class="mut">${esc(s.seleccion)} @${fmtCuota(s.mejor_cuota_ejecutable)}</div></div>
+            <button onclick="toggleCarritoAutorizado('${esc(g.partido)}|${esc(s.tipo)}')" style="padding:2px 6px">✕</button>
+          </div>`).join("") + `
+          <div style="display:flex;gap:6px;margin-top:8px">
+            <input id="tk-stake-in" type="number" step="0.5" min="0.5" value="2.00" style="width:85px" title="Stake ($)">
+            <input id="tk-notas-in" placeholder="Notas del ticket..." style="flex:1">
           </div>
-        </div>`).join("") || '<span class="mut">Sin tickets guardados.</span>'}`;
-    }
-    async function setEstadoTicket(id, resultado) { await fetch("/api/tickets/" + id, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resultado }) }); cargarTicketsGuardados(); }
-    async function delTicket(id) { await fetch("/api/tickets/" + id, { method: "DELETE" }); cargarTicketsGuardados(); }
-
-    async function cargarCuotas() {
-      const c = await (await fetch("/api/cuotas?fecha=" + $("fecha").value)).json();
-      const campos = ["ml_local", "dc_1x", "dc_x2", "under35", "over15"];
-      const prox = (DATA?.partidos || []).filter(a => !jugado(a.g));
-      $("v-cuo").innerHTML = `<div class="card hero"><h2>⚙️ Cuotas Reales Manuales (CSV)</h2>
-        <table><thead><tr><th>Hora</th><th>Partido</th>${campos.map(k => `<th>${k}</th>`).join("")}</tr></thead>
-        <tbody>${prox.map(a => `<tr><td>${a.g.hora}</td><td><b>${a.g.partido}</b></td>
-          ${campos.map(k => `<td><input data-p="${a.g.partido}" data-k="${k}" value="${(c[a.g.partido] || {})[k] ?? ''}" style="width:66px"></td>`).join("")}</tr>`).join("")}</tbody></table>
-        <p><button onclick="guardarCuotasCasa()" style="background:var(--ok);color:#000;font-weight:700">💾 Guardar y Recalcular</button></p></div>`;
-    }
-    async function guardarCuotasCasa() {
-      const datos = {};
-      document.querySelectorAll("#v-cuo input").forEach(i => { datos[i.dataset.p] = datos[i.dataset.p] || {}; if (i.value.trim()) datos[i.dataset.p][i.dataset.k] = i.value.trim(); });
-      await fetch("/api/cuotas?fecha=" + $("fecha").value, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(datos) });
-      cargar(false);
+          <button class="btn-ok" style="width:100%;margin-top:8px" onclick="registrarTicketDesdeCarrito(this)">💾 Registrar Ticket en Backend</button>
+          <div class="mut" style="margin-top:5px">El backend valida límite del 5% y bloquea duplicaciones multipartido.</div>`
+        : `<p class="mut">Añade selecciones desde el panel <b>✅ Autorizados</b> para construir un ticket validado por el backend.</p>`}`;
     }
 
-    async function cargarHistorial(verif) {
-      HIST = await (await fetch(`/api/historial?verificar=${verif}&solo_limpios=${SOLO_LIMPIOS}`)).json();
-      pintarHistorial();
-    }
-    function pintarHistorial() {
-      const h = HIST; if (!h) return;
-      const pf = h.por_fecha || {};
-      const meses = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
-      const startDay = (new Date(CAL_Y, CAL_M, 1).getDay() + 6) % 7, days = new Date(CAL_Y, CAL_M + 1, 0).getDate();
-      let cells = "<div></div>".repeat(startDay);
-      for (let d = 1; d <= days; d++) {
-        const iso = `${CAL_Y}-${String(CAL_M + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`, info = pf[iso];
-        const bg = !info ? "#0f172a" : (info.beneficio_u > 0 ? "#064e3b" : info.beneficio_u < 0 ? "#7f1d1d" : "#1e3a5f");
-        cells += `<div onclick="CAL_SEL=(CAL_SEL==='${iso}'?'':'${iso}');pintarHistorial()" style="cursor:pointer;background:${bg};border:${CAL_SEL===iso?'2px solid var(--acc)':'1px solid var(--brd)'};border-radius:7px;padding:5px;min-height:48px;font-size:11px">
-          <div style="display:flex;justify-content:space-between"><b>${d}</b>${info ? `<span class="mut">${info.ganadas}G/${info.perdidas}P</span>` : ""}</div>
-          ${info ? `<div style="font-weight:700;color:${info.beneficio_u>=0?'#6ee7b7':'#fca5a5'}">${info.beneficio_u>=0?'+':''}${info.beneficio_u}u</div>` : ""}</div>`;
+    async function registrarTicketDesdeCarrito(btn) {
+      if (BUSY || !CARRITO_SELS.size) return;
+      const stake = parseFloat($("tk-stake-in").value);
+      if (!Number.isFinite(stake) || stake <= 0) {
+        mostrarBanner("alert-err", "El stake del ticket debe ser mayor a 0.");
+        return;
       }
-      let listaH = CAL_SEL ? (h.picks || []).filter(x => x.fecha === CAL_SEL) : (h.picks || []);
-      const ligasH = ["TODAS", ...new Set(listaH.map(x => x.liga))];
-      if (HIS_LIGA !== "TODAS") listaH = listaH.filter(x => x.liga === HIS_LIGA);
-      const mktsH = ["TODOS", ...new Set(listaH.map(x => x.mercado))];
-      if (HIS_MKT !== "TODOS") listaH = listaH.filter(x => x.mercado === HIS_MKT);
-      const grpH = new Map();
-      listaH.forEach(x => {
-        const k = `${x.fecha}|${x.liga}|${x.partido}`;
-        if (!grpH.has(k)) grpH.set(k, { fecha: x.fecha, liga: x.liga, partido: x.partido, marcador: x.marcador || "—", items: [] });
-        grpH.get(k).items.push(x);
-      });
-      const bloquesH = [...grpH.values()].map(gr => {
-        const gC = gr.items.filter(i => i.resultado === "GANADA").length, pC = gr.items.filter(i => i.resultado === "PERDIDA").length;
-        return `<details class="card" style="margin-top:8px;padding:10px">
-          <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-weight:700">
-            <span>${LIGA_ICON[gr.liga]} ${gr.partido} <span class="mut" style="margin-left:6px">${gr.fecha} · Marcador: <b>${gr.marcador}</b></span></span>
-            <span><span class="tag ok">${gC}G</span> <span class="tag bad">${pC}P</span></span>
-          </summary>
-          <table style="margin-top:6px"><thead><tr><th>Mercado</th><th>Selección</th><th>Cuota</th><th>Prob.</th><th>Resultado</th></tr></thead>
-          <tbody>${gr.items.map(x => `<tr><td>${x.mercado}</td><td><b>${x.seleccion}</b></td><td>${x.cuota.toFixed(2)}</td><td>${pct(x.prob_real)}</td>
-            <td><span class="tag ${x.resultado==='GANADA'?'ok':x.resultado==='PERDIDA'?'bad':'warn'}">${x.resultado}</span></td></tr>`).join("")}</tbody></table>
-        </details>`;
-      }).join("");
-
-      $("v-his").innerHTML = `
-        <div class="card hero">
-          <h2>📊 Historial & Backtesting
-            <span style="display:flex;gap:6px">
-              <button class="${SOLO_LIMPIOS ? 'on' : ''}" onclick="SOLO_LIMPIOS=!SOLO_LIMPIOS;cargarHistorial(false)">Muestra Limpia (${h.muestra_limpia || 0}/100)</button>
-              <button onclick="cargarHistorial(true)">⟳ Verificar ESPN</button>
-            </span>
-          </h2>
-          <div class="kpi">
-            <div><span class="mut">Total</span><b>${h.total}</b></div>
-            <div><span class="mut">G/P/Pend</span><b>${h.ganadas}/${h.perdidas}/${h.pendientes}</b></div>
-            <div><span class="mut">Acierto</span><b class="pos">${pct(h.acierto)}</b></div>
-            <div><span class="mut">ROI</span><b class="${(h.roi||0)>=0?'pos':'neg'}">${pct(h.roi)}</b></div>
-            <div><span class="mut">Max DD</span><b class="neg">-${(h.max_dd_u||0).toFixed(2)}u</b></div>
-            <div><span class="mut">Brier M/Mkt</span><b>${h.brier!=null?h.brier.toFixed(3):'—'}/${h.brier_mercado!=null?h.brier_mercado.toFixed(3):'—'}</b></div>
-            <div><span class="mut">CLV</span><b>${h.clv_medio!=null?(h.clv_medio*100).toFixed(2)+'%':'—'}</b></div>
-          </div>
-        </div>
-        <div class="card" style="margin-bottom:12px"><h3>📈 Equity Curve</h3><canvas id="eq-chart" height="65"></canvas></div>
-        ${(h.por_mercado||[]).length ? `<div class="card" style="margin-bottom:12px"><h3>🔬 Diagnóstico por Mercado (IC 95% Wilson)</h3>
-          <table><thead><tr><th>Mercado</th><th>G/P</th><th>Mod.</th><th>Real</th><th>IC 95%</th><th>ROI</th><th>Muestra</th></tr></thead>
-          <tbody>${h.por_mercado.map(m => `<tr><td><b>${m.mercado}</b></td><td>${m.ganadas}/${m.perdidas}</td><td>${pct(m.prob_esperada)}</td><td><b>${pct(m.acierto)}</b></td>
-            <td class="mut">${m.ic_lo!=null?`[${pct(m.ic_lo)},${pct(m.ic_hi)}]`:'—'}</td><td class="${(m.roi||0)>=0?'pos':'neg'}">${m.roi!=null?(m.roi*100).toFixed(1)+'%':'—'}</td>
-            <td><span class="tag ${(m.dec||0)>=100?'ok':(m.dec||0)>=30?'warn':'bad'}">${m.muestra}</span></td></tr>`).join("")}</tbody></table></div>` : ""}
-        <div class="card"><h3><span>📅 ${meses[CAL_M]} ${CAL_Y} ${CAL_SEL ? `<span class="tag ok" style="margin-left:6px">${CAL_SEL}</span>` : ""}</span><span>${CAL_SEL ? `<button onclick="CAL_SEL='';pintarHistorial()">Ver todos</button> ` : ""}<button onclick="CAL_M--;if(CAL_M<0){CAL_M=11;CAL_Y--;}pintarHistorial()">◀</button> <button onclick="CAL_M++;if(CAL_M>11){CAL_M=0;CAL_Y++;}pintarHistorial()">▶</button></span></h3>
-          <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:5px">${cells}</div></div>
-        <div class="pills" style="margin-top:12px">${ligasH.map(l => `<button class="${HIS_LIGA === l ? 'on' : ''}" onclick="HIS_LIGA='${l}';pintarHistorial()">${l === 'TODAS' ? 'Todas las Ligas' : LIGA_ICON[l] + ' ' + l}</button>`).join("")}</div>
-        <div class="pills">${mktsH.map(m => `<button class="${HIS_MKT === m ? 'on' : ''}" onclick="HIS_MKT='${m}';pintarHistorial()">${m}</button>`).join("")}</div>
-        ${bloquesH || '<div class="card" style="margin-top:8px"><p class="mut">Sin registros para este filtro.</p></div>'}`;
-      if (window.Chart && $("eq-chart")) {
-        let ac = 0; const pts = [], lbs = [];
-        [...(h.picks || [])].reverse().forEach((r, i) => { if (r.resultado==="GANADA") ac+=(r.cuota-1); else if (r.resultado==="PERDIDA") ac-=1; else return; lbs.push(`#${i+1}`); pts.push(+ac.toFixed(2)); });
-        new Chart($("eq-chart"), { type:"line", data:{ labels:lbs, datasets:[{ data:pts, borderColor:"#38bdf8", backgroundColor:"rgba(56,189,248,0.12)", fill:true, tension:.25, pointRadius:1 }] }, options:{ plugins:{legend:{display:false}}, scales:{x:{ticks:{color:"#94a3b8",maxTicksLimit:8}}, y:{ticks:{color:"#94a3b8"}}} } });
-      }
+      const patas = [...CARRITO_SELS.values()].map(({ g, s }) => ({
+        game_id: g.id, partido: g.partido, mercado: s.tipo, seleccion: s.seleccion,
+        linea: s.linea_alt, cuota: s.mejor_cuota_ejecutable,
+        home_nombre: g.home?.nombre || "", away_nombre: g.away?.nombre || "",
+      }));
+      BUSY = true; btn.disabled = true;
+      try {
+        const res = await apiJson("/api/tickets", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fecha: JORNADA.fecha, bankroll: getBankrollInput(), stake,
+            cuota_total: patas.reduce((a, p) => a * Number(p.cuota || 1), 1),
+            prob_conjunta: 0.0, notas: $("tk-notas-in").value.trim(), patas,
+          }),
+        });
+        CARRITO_SELS.clear();
+        mostrarBanner("alert-ok", `Ticket #${res.id} registrado correctamente con reserva de exposición atómica.`);
+        await cargarTodo(false);
+      } catch (err) {
+        mostrarBanner("alert-err", `Ticket rechazado por el backend: ${err.message}`);
+      } finally { BUSY = false; btn.disabled = false; }
     }
 
-    function descargarExcel() { window.location = "/api/excel" + ($("fecha").value ? `?fecha=${$("fecha").value}` : ""); }
-    cargar(false);
+    function renderIngestaLateral() {
+      const im = JORNADA?.ingesta_meta || {};
+      const bz = im.bzzoiro || {};
+      const cr = im.creditos_oddsapi || {};
+      $("p-ingesta").innerHTML = `
+        <h3>📡 Estado de Ingesta y Créditos</h3>
+        <div class="mut">Bzzoiro: <b>${bz.completo ? "COMPLETA" : (bz.truncado ? "TRUNCADA" : "SIN DATOS")}</b> (${bz.paginas ?? 0} págs.)</div>
+        <div class="mut">The Odds API: <b>${cr.remaining != null ? `${cr.remaining} créditos` : esc(cr.motivo || "SIN DATOS")}</b> (${esc(cr.periodo || "—")})</div>
+        <div class="mut">Errores CSV hoy: <b>${(im.errores_csv || []).length}</b></div>`;
+    }
+
+    function descargarExcel() {
+      const f = $("fecha-sel").value || JORNADA?.fecha || "";
+      window.location = "/api/excel" + (f ? `?fecha=${encodeURIComponent(f)}` : "");
+    }
+
+    cargarTodo(false);
   </script>
 </body>
 </html>
