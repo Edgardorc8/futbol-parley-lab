@@ -1,4 +1,3 @@
-import gc
 """Suite de pruebas automáticas de Línea Base — Fútbol Parley Lab V3 (Bloque 0).
 Comprueba el comportamiento actual sin modificar fórmulas ni tocar historial.db real.
 Ejecución: python tests/test_v3_baseline.py
@@ -119,7 +118,7 @@ def test_05_player_props_nb2():
 
 
 def test_06_historial_aislado_tickets_cap_y_metricas():
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
         tmp_p = Path(tmp)
         orig_db, orig_bkp = H.DB, H.BACKUPS
         try:
@@ -155,11 +154,10 @@ def test_06_historial_aislado_tickets_cap_y_metricas():
             assert tks["ganadas"] == 1 and abs(tks["beneficio"] - 3.30) < 1e-6
         finally:
             H.DB, H.BACKUPS = orig_db, orig_bkp
-            gc.collect()  # Necesario en Windows porque historial._conn() no cierra conexiones al salir del bloque with
 
 
 def test_07_excel_generacion_aislada():
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
         out_xlsx = Path(tmp) / "test_reporte.xlsx"
         g = _partido_sintetico()
         proy = _proy_sintetica()
