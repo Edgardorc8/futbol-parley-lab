@@ -50,32 +50,70 @@ def test_01_proteccion_endpoint_administrativo_banca():
             )
             assert r_403.status_code == 403
 
-            # 4. Protección CSRF: origen cross-site rechazado incluso con token -> HTTP 403
-            r_csrf = client.post(
-                "/api/config/banca",
-                json={"bankroll": 500.0, "confirmado": True},
-                headers={"Authorization": "Bearer secreto_admin_b52_xyz", "Origin": "https://atacante.example"},
-            )
-            assert r_csrf.status_code == 403
+            # 4. Validación exacta de Origin (sin startswith inseguro) y ausencia de CORS permisivo
+            origenes_rechazados = [
+                "http://localhost.ejemplo.com",
+                "http://127.0.0.1.ejemplo.com",
+                "http://evil-localhost.com",
+                "https://localhost",
+                "null",
+                "",
+                "malformado_sin_esquema",
+                "http://[::1",
+                "http://localhost:9999",
+                "http://localhost:8001/ruta",
+                "http://user@localhost:8001",
+            ]
+            for org_bad in origenes_rechazados:
+                r_bad_org = client.post(
+                    "/api/config/banca",
+                    json={"bankroll": 500.0, "confirmado": True},
+                    headers={"Authorization": "Bearer secreto_admin_b52_xyz", "Origin": org_bad},
+                )
+                assert r_bad_org.status_code == 403, f"Origin inseguro aceptado: {org_bad!r} -> {r_bad_org.status_code}"
+                assert "access-control-allow-origin" not in {k.lower() for k in r_bad_org.headers}
 
-            # 5. Banca no cambió en ninguno de los intentos fallidos
             assert S._obtener_banca_canonica() == 100.0
 
-            # 6. Solicitud autorizada con token válido -> HTTP 200 y registro en auditoria_banca
-            r_ok = client.post(
+            # 4b. Orígenes locales permitidos exactos (con y sin puerto 8001)
+            for org_ok in ("http://localhost", "http://localhost:8001", "http://127.0.0.1", "http://127.0.0.1:8001"):
+                r_org_ok = client.post(
+                    "/api/config/banca",
+                    json={"bankroll": 150.0, "confirmado": True, "motivo": f"Origin {org_ok}"},
+                    headers={"Authorization": "Bearer secreto_admin_b52_xyz", "Origin": org_ok},
+                )
+                assert r_org_ok.status_code == 200, f"Origin local legítimo rechazado: {org_ok!r}"
+                assert "access-control-allow-origin" not in {k.lower() for k in r_org_ok.headers}
+                assert "access-control-allow-credentials" not in {k.lower() for k in r_org_ok.headers}
+
+            # 4c. Rotación de token y no persistencia en SQLite ni respuestas
+            os.environ["FPL_ADMIN_TOKEN"] = "nuevo_token_rotado_b52"
+            r_old_tok = client.post(
+                "/api/config/banca",
+                json={"bankroll": 300.0, "confirmado": True},
+                headers={"Authorization": "Bearer secreto_admin_b52_xyz"},
+            )
+            assert r_old_tok.status_code == 403
+            r_rot_ok = client.post(
                 "/api/config/banca",
                 json={"bankroll": 250.0, "confirmado": True, "motivo": "Aporte auditado"},
-                headers={"Authorization": "Bearer secreto_admin_b52_xyz", "Origin": "http://127.0.0.1:8001"},
+                headers={"Authorization": "Bearer nuevo_token_rotado_b52"},
             )
-            assert r_ok.status_code == 200 and r_ok.json()["banca_nueva"] == 250.0
+            assert r_rot_ok.status_code == 200 and r_rot_ok.json()["banca_nueva"] == 250.0
+            assert "nuevo_token_rotado_b52" not in r_rot_ok.text
+            assert "secreto_admin_b52_xyz" not in r_old_tok.text
+
             with H._conn() as c:
                 aud = c.execute("SELECT * FROM auditoria_banca ORDER BY id DESC LIMIT 1").fetchone()
-                assert aud["banca_anterior"] == 100.0 and aud["banca_nueva"] == 250.0
+                assert aud["banca_anterior"] == 150.0 and aud["banca_nueva"] == 250.0
                 assert aud["origen"] == "admin_token_verificado"
+                dump_cfg = str(c.execute("SELECT * FROM config_operativa").fetchall()) + str(dict(aud))
+                assert "nuevo_token_rotado_b52" not in dump_cfg and "secreto_admin_b52_xyz" not in dump_cfg
 
-            # 7. Confirmar que el servidor escucha únicamente en interfaz local 127.0.0.1
+            # 5. Confirmar que el servidor escucha únicamente en interfaz local 127.0.0.1 y sin CORSMiddleware
             srv_src = Path(S.__file__).read_text(encoding="utf-8")
             assert 'host="127.0.0.1"' in srv_src
+            assert "CORSMiddleware" not in srv_src and "Access-Control-Allow-Origin" not in srv_src
         finally:
             if orig_tok is None:
                 os.environ.pop("FPL_ADMIN_TOKEN", None)
@@ -174,6 +212,11 @@ def test_03_unicidad_idempotencia_selecciones_distintas_y_lineas():
                 assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
                 sql_picks = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='picks'").fetchone()[0]
                 assert "UNIQUE(fecha, game_id, mercado, seleccion, linea_clave)" in sql_picks
+                idx_list = c.execute("PRAGMA index_list('picks')").fetchall()
+                idx_map = {r["name"]: r["unique"] for r in idx_list}
+                assert idx_map.get("idx_picks_clave_legacy") == 0
+                auto_cols = [r["name"] for r in c.execute("PRAGMA index_info('sqlite_autoindex_picks_1')").fetchall()]
+                assert auto_cols == ["fecha", "game_id", "mercado", "seleccion", "linea_clave"]
                 liq_row = c.execute("SELECT resultado, marcador, seleccion FROM picks WHERE game_id='9000'").fetchone()
                 assert liq_row["resultado"] == "GANADA" and liq_row["marcador"] == "2-0"
 

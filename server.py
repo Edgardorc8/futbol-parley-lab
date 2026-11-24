@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -303,20 +304,38 @@ def jornada(fecha: str = None, refrescar: bool = False):
     )
 
 
+PUERTOS_LOCALES_PERMITIDOS = frozenset({8001})
+
+
+def _es_origen_local_permitido(origin: str) -> bool:
+    """Valida el Origin completo sin comparaciones por prefijo inseguras."""
+    try:
+        parsed = urlsplit(origin.strip())
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "http":
+        return False
+    if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+        return False
+    if (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost"):
+        return False
+    if parsed.port is not None and parsed.port not in PUERTOS_LOCALES_PERMITIDOS:
+        return False
+    return True
+
+
 def _verificar_autorizacion_admin(request: Request) -> None:
-    """Valida token administrativo en entorno (sin secretos por defecto) y origen local."""
+    """Valida token administrativo en entorno (sin secretos por defecto) y Origin exacto."""
     token_cfg = os.environ.get("FPL_ADMIN_TOKEN", "").strip()
     if not token_cfg:
         raise HTTPException(
             503,
             "Endpoint administrativo deshabilitado: configure FPL_ADMIN_TOKEN en el entorno del servidor.",
         )
-    origin = (request.headers.get("origin") or "").strip().lower()
-    if origin and not (
-        origin.startswith("http://127.0.0.1")
-        or origin.startswith("http://localhost")
-    ):
-        raise HTTPException(403, "Origen cross-site rechazado por protección CSRF.")
+    origin_raw = request.headers.get("origin")
+    if origin_raw is not None:
+        if not origin_raw.strip() or not _es_origen_local_permitido(origin_raw):
+            raise HTTPException(403, "Origen rechazado por protección CSRF.")
 
     auth_hdr = (request.headers.get("authorization") or "").strip()
     x_hdr = (request.headers.get("x-admin-token") or "").strip()
