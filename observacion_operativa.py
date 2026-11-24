@@ -68,6 +68,145 @@ def _es_mercado_compatible_liquidacion(mercado: str | None) -> bool:
     return mu.startswith("TOTAL OVER") or mu.startswith("TOTAL UNDER") or mu.startswith("HÁNDICAP") or mu.startswith("HANDICAP")
 
 
+def determinar_activacion_operativa(
+    db_path: Path | str | None = None,
+    *,
+    activacion_at: str | None = None,
+) -> str | None:
+    """Obtiene la fecha/hora UTC verificable de activación de capturas inmutables (None si no existe)."""
+    if activacion_at:
+        d = AP._parse_utc(activacion_at)
+        return d.isoformat(timespec="seconds") if d else None
+    p = Path(db_path or H.DB)
+    if not p.exists():
+        return None
+    c = _conn_ro(p)
+    try:
+        try:
+            row = c.execute("SELECT valor FROM config_operativa WHERE clave='activacion_capturas_at'").fetchone()
+            if row and row["valor"]:
+                d = AP._parse_utc(row["valor"])
+                if d is not None:
+                    return d.isoformat(timespec="seconds")
+        except sqlite3.OperationalError:
+            pass
+        try:
+            row_c = c.execute("SELECT MIN(prediccion_at) AS min_p FROM predicciones_capturas").fetchone()
+            if row_c and row_c["min_p"]:
+                d = AP._parse_utc(row_c["min_p"])
+                if d is not None:
+                    return d.isoformat(timespec="seconds")
+        except sqlite3.OperationalError:
+            pass
+        return None
+    finally:
+        c.close()
+
+
+def _es_pick_elegible_para_captura(p: dict) -> bool:
+    """Determina si un pick cumplía los requisitos prepartido para generar captura inmutable."""
+    if int(p.get("is_legacy") or 0) == 1:
+        return False
+    if int(p.get("cuota_es_directa") or 0) != 1 or int(p.get("cuota_es_sintetica") or 0) == 1:
+        return False
+    if int(p.get("cuota_es_real") or 0) != 1:
+        return False
+    tp = str(p.get("tipo_cuota") or "").upper()
+    if tp in ("SINTETICA", "ESTIMADA", "HISTORICA", "OBSOLETA"):
+        return False
+    c_ej = p.get("cuota_ejecutable") if p.get("cuota_ejecutable") is not None else p.get("cuota")
+    if c_ej is None or float(c_ej) <= 1.0:
+        return False
+    pr = p.get("prob_real")
+    if pr is None or not (0.0 < float(pr) < 1.0):
+        return False
+    return AP.clasificar_temporalidad_observacion(p) == "PREPARTIDO_VERIFICADO"
+
+
+def clasificar_cohortes(
+    db_path: Path | str | None = None,
+    *,
+    activacion_at: str | None = None,
+) -> dict:
+    """Separa picks deduplicados en cohortes mutuamente excluyentes respecto a activacion_at."""
+    picks, caps = _cargar_tablas_ro(db_path)
+    act_iso = determinar_activacion_operativa(db_path, activacion_at=activacion_at)
+    act_dt = AP._parse_utc(act_iso) if act_iso else None
+    caps_ids = {int(c["id"]) for c in caps}
+
+    conteos = {
+        "HISTORICOS_PRE_CAPTURA": 0,
+        "OPERATIVOS_ELEGIBLES": 0,
+        "OPERATIVOS_NO_ELEGIBLES": 0,
+        "TEMPORALIDAD_NO_VERIFICABLE": 0,
+    }
+    elegibles_con_captura = 0
+    elegibles_sin_captura = 0
+    vistos: set[tuple] = set()
+
+    for p in picks:
+        kl = _clave_logica_pick(p)
+        if kl in vistos:
+            continue
+        vistos.add(kl)
+
+        if act_dt is None:
+            conteos["TEMPORALIDAD_NO_VERIFICABLE"] += 1
+            continue
+
+        ts_pk = AP._parse_utc(p.get("prediccion_at") or p.get("cuota_captured_at"))
+        if ts_pk is None:
+            # Si es legacy sin timestamp y su fecha de partido es estrictamente anterior al día de activación
+            try:
+                f_pk = dt.date.fromisoformat(str(p.get("fecha") or ""))
+                if f_pk < act_dt.astimezone(AP.ZONA_VET).date():
+                    conteos["HISTORICOS_PRE_CAPTURA"] += 1
+                else:
+                    conteos["TEMPORALIDAD_NO_VERIFICABLE"] += 1
+            except ValueError:
+                conteos["TEMPORALIDAD_NO_VERIFICABLE"] += 1
+            continue
+
+        if ts_pk < act_dt:
+            conteos["HISTORICOS_PRE_CAPTURA"] += 1
+            continue
+
+        # Posterior o igual a la activación -> OPERATIVOS_POST_ACTIVACION
+        if _es_pick_elegible_para_captura(p):
+            conteos["OPERATIVOS_ELEGIBLES"] += 1
+            cid = p.get("prediccion_captura_id")
+            if cid is not None and int(cid) in caps_ids:
+                elegibles_con_captura += 1
+            else:
+                elegibles_sin_captura += 1
+        else:
+            conteos["OPERATIVOS_NO_ELEGIBLES"] += 1
+
+    op_post = conteos["OPERATIVOS_ELEGIBLES"] + conteos["OPERATIVOS_NO_ELEGIBLES"]
+    n_elig = conteos["OPERATIVOS_ELEGIBLES"]
+    if n_elig == 0:
+        cob_op = {"estado": "SIN MUESTRA OPERATIVA", "numerador": 0, "denominador": 0, "valor_pct": None}
+    else:
+        cob_op = {
+            "estado": "EVALUABLE",
+            "numerador": elegibles_con_captura,
+            "denominador": n_elig,
+            "valor_pct": _pct(elegibles_con_captura, n_elig),
+        }
+
+    return {
+        "activacion_at": act_iso,
+        "total_picks_unicos": len(vistos),
+        "cohortes": {
+            **conteos,
+            "OPERATIVOS_POST_ACTIVACION": op_post,
+        },
+        "elegibles_con_captura": elegibles_con_captura,
+        "elegibles_sin_captura": elegibles_sin_captura,
+        "cobertura_operativa_captura": cob_op,
+    }
+
+
 def _pct(num: int, den: int) -> float:
     """Porcentaje seguro acotado a [0.0, 100.0] sin división por cero."""
     if den <= 0:
@@ -513,6 +652,7 @@ def generar_informe_observacion(db_path: Path | str | None = None, *, persistir:
     dataset_hash = hashlib.sha256(huella_src.encode("utf-8")).hexdigest()[:16]
     ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
+    coh = clasificar_cohortes(target)
     informe = {
         "generado_at": ahora_utc,
         "version_informe": VERSION_INFORME_OBSERVACION,
@@ -530,6 +670,7 @@ def generar_informe_observacion(db_path: Path | str | None = None, *, persistir:
         "predicciones_evaluables": n_eval,
         "motivos_exclusion": motivos,
         "problemas_integridad": res_cap["capturas_problemas_integridad"],
+        "cohortes_operativas": coh,
         "cobertura_temporal": res_tmp,
         "cobertura_liquidaciones": {k: v for k, v in cob.items() if k != "observaciones_evaluables"},
         "resumen_capturas": res_cap,
