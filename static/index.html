@@ -400,6 +400,7 @@
     }
 
     function renderVistaActual() {
+      $("kpi-global")?.classList.toggle("hide", VISTA === "centro");
       if (VISTA === "centro") renderCentroPronosticos();
       else if (VISTA === "aut") renderAutorizados();
       else if (VISTA === "tickets") renderConstructorDedicado();
@@ -416,46 +417,140 @@
     // =========================================================================
     // 1. CENTRO DE PRONÓSTICOS (PANTALLA PRINCIPAL)
     // =========================================================================
-    function renderHeroOportunidades(opps) {
-      const top3 = (opps || []).slice(0, 3);
-      if (!top3.length) {
-        return `<div class="panel"><div class="alert-box alert-warn" style="margin:0"><b>⚡ Mejores Oportunidades del Día:</b> El modelo no ha encontrado oportunidades que cumplan todos los criterios actuales.</div></div>`;
-      }
+    function renderPropuestasPrincipales() {
+      const pd = CENTRO?.pick_duro_jornada;
+      const c1 = CENTRO?.combinada_1;
+      const c2 = CENTRO?.combinada_2;
+
+      const renderCombCard = (comb, clave, titulo, subtitulo, acento) => {
+        if (!comb || !comb.disponible) {
+          return `<div class="opp-card" style="border-color:${acento}">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <span class="tag info">${esc(titulo)}</span>
+              <span class="mut">${esc(subtitulo)}</span>
+            </div>
+            <div class="alert-box alert-warn" style="margin:6px 0 0">${esc(comb?.motivo || "No disponible con las selecciones actuales.")}</div>
+          </div>`;
+        }
+        return `<div class="opp-card" style="border-color:${acento}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <span class="tag purp">${esc(titulo)} (${comb.num_selecciones} sel.)</span>
+            <span class="odds-pill">@${fmtCuota(comb.cuota_total)}</span>
+          </div>
+          <div class="mut" style="font-size:11px">${esc(comb.justificacion)}</div>
+          <div style="display:grid;gap:4px;font-size:11.5px">
+            ${(comb.piernas || []).map(pt => `
+              <div style="display:flex;justify-content:space-between;gap:6px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.06)">
+                <span><b>${esc(pt.partido)}</b> · ${esc(pt.seleccion)}</span>
+                <span class="pos">@${fmtCuota(pt.cuota_ejecutable)}</span>
+              </div>`).join("")}
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:11px">
+            <span>Prob. conjunta: <b>${(Number(comb.probabilidad_conjunta || 0) * 100).toFixed(1)}%</b></span>
+            <span class="${Number(comb.ev_conjunto || 0) >= 0 ? "pos" : "neg"}">EV: <b>${fmtPct(comb.ev_conjunto)}</b></span>
+          </div>
+          <div class="mut" style="font-size:10.5px">${esc(comb.control_correlacion)}</div>
+          <button class="btn-purp" style="width:100%;margin-top:auto;padding:7px" onclick="cargarCombinadaPrincipal('${esc(clave)}')">
+            ⚡ Agregar ${esc(titulo)} al Constructor
+          </button>
+        </div>`;
+      };
+
+      const pdKey = pd?.disponible ? `${pd.partido}|${pd.mercado}` : "";
+      const pdEnTicket = pdKey && CARRITO_SELS.has(pdKey);
+      const pdCard = pd && pd.disponible ? `
+        <div class="opp-card tier-EXCELENTE">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <span class="tag ok">PICK DURO · ${esc(pd.confianza_nivel || "VALIDADO")}</span>
+            <span class="odds-pill">@${fmtCuota(pd.cuota_ejecutable)}</span>
+          </div>
+          <div>
+            <div class="mut">${esc(pd.liga_nombre || "")} · ${esc(pd.hora || "")} · ${esc(pd.bookmaker || "—")} (${esc(pd.fuente_cuota || pd.tipo_cuota || "")})</div>
+            <b style="font-size:14px">${esc(pd.partido)} — ${esc(pd.seleccion)}</b>
+            <div class="mut" style="margin-top:2px">${esc(pd.mercado)}</div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:11.5px">
+            <span>Prob.: <b>${fmtPct(pd.probabilidad)}</b></span>
+            <span class="pos">EV: <b>${fmtPct(pd.ev_real)}</b></span>
+          </div>
+          <div class="mut" style="font-size:11px">${esc(pd.explicacion)}</div>
+          <div style="display:flex;justify-content:space-between;gap:6px;margin-top:auto;padding-top:4px">
+            <button onclick="abrirModalPartido('${esc(pd.game_id)}')" style="padding:5px 9px;font-size:11.5px">Ver análisis</button>
+            <button class="${pdEnTicket ? "on" : "btn-ok"}" onclick="toggleCarritoAutorizado('${esc(pdKey)}')" style="padding:6px 11px;font-size:12px">
+              ${pdEnTicket ? "✓ En Ticket" : "+ Agregar PICK DURO"}
+            </button>
+          </div>
+        </div>` : `
+        <div class="opp-card">
+          <span class="tag warn">PICK DURO</span>
+          <div class="alert-box alert-warn" style="margin:6px 0 0">${esc(pd?.motivo || CENTRO?.mensaje_sin_oportunidades || "Sin selección individual válida.")}</div>
+        </div>`;
+
       return `
-        <div style="margin-bottom:6px;display:flex;justify-content:space-between;align-items:center">
-          <h2 style="margin:0;font-size:15px">⚡ Mejores Oportunidades del Día <span class="tag ok">${opps.length} autorizadas</span></h2>
-          <button onclick="setVista('aut')" class="mut" style="padding:4px 9px">Ver todas →</button>
+        <div style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <div>
+            <h2 style="margin:0;font-size:15.5px">🎯 Propuestas Principales del Día — Analizar · Seleccionar · Construir</h2>
+            <div class="mut" style="font-size:11.5px">1 Pick Duro individual y 2 Combinadas diferenciadas (sin cuotas sintéticas ni selecciones inventadas)</div>
+          </div>
+          <button onclick="setVista('univ')" class="mut" style="padding:4px 9px">Ver módulo estadístico →</button>
         </div>
         <div class="hero-grid">
-          ${top3.map(op => {
-            const key = `${op.partido}|${op.mercado}`;
-            const enTicket = CARRITO_SELS.has(key);
-            return `<div class="opp-card tier-${esc(op.clasificacion)}">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                ${badgeClasificacion(op.clasificacion)}
-                <span class="odds-pill">@${fmtCuota(op.cuota_ejecutable)}</span>
-              </div>
-              <div>
-                <div class="mut">${esc(op.liga_nombre)} · ${esc(op.hora)}</div>
-                <b style="font-size:14px">${esc(op.partido)} — ${esc(op.seleccion)}</b>
-                <div class="mut" style="margin-top:2px">${esc(op.mercado)} ${op.linea != null ? `(${esc(op.linea)})` : ""} · ${esc(op.bookmaker || "—")}</div>
-              </div>
-              <div>
-                <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px">
-                  <span class="mut">Confianza / Prob: <b>${Number(op.confianza_pct || 0).toFixed(1)}%</b></span>
-                  <span class="pos">EV ${fmtPct(op.ev_real)}</span>
-                </div>
-                <div class="conf-bar"><div class="conf-fill" style="width:${Math.min(100, Number(op.confianza_pct || 0))}%"></div></div>
-              </div>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:auto;padding-top:4px">
-                <button onclick="abrirModalPartido('${esc(op.game_id)}')" style="padding:5px 9px;font-size:11.5px">Ver análisis</button>
-                <button class="${enTicket ? "on" : "btn-ok"}" onclick="toggleCarritoAutorizado('${esc(key)}')" style="padding:6px 11px;font-size:12px">
-                  ${enTicket ? "✓ En Ticket" : "+ Añadir al Ticket"}
-                </button>
-              </div>
-            </div>`;
-          }).join("")}
+          ${pdCard}
+          ${renderCombCard(c1, "combinada_1", "COMBINADA 1", "Planteamiento sólido", "rgba(139,92,246,.45)")}
+          ${renderCombCard(c2, "combinada_2", "COMBINADA 2", "Perfil alternativo", "rgba(56,189,248,.45)")}
         </div>`;
+    }
+
+    function renderEquipoPrevioHtml(eq, etiqueta) {
+      if (!eq) return "";
+      const ult = eq.ultimos_5 || [];
+      const cond = eq.rendimiento_condicion;
+      return `
+        <div style="background:rgba(15,23,42,.55);border:1px solid #1e293b;border-radius:10px;padding:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px">
+            <b>${esc(etiqueta)}: ${esc(eq.equipo)}</b>
+            <span class="tag ${eq.datos_completos ? "info" : "warn"}">${eq.partidos_disponibles}/5 partidos</span>
+          </div>
+          ${ult.length ? `
+            <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;font-size:11px;margin-bottom:6px">
+              <div>V-E-P: <b>${eq.victorias}-${eq.empates}-${eq.derrotas}</b></div>
+              <div>Goles: <b>${eq.goles_anotados}:${eq.goles_recibidos}</b></div>
+              <div>Prom: <b>${eq.promedio_goles_anotados ?? "—"}/${eq.promedio_goles_recibidos ?? "—"}</b></div>
+              <div>O1.5/O2.5: <b>${eq.over_15}/${eq.over_25}</b></div>
+              <div>O3.5/U2.5: <b>${eq.over_35}/${eq.under_25}</b></div>
+              <div>BTTS/P.0: <b>${eq.btts_si}/${eq.porterias_cero}</b></div>
+            </div>
+            ${cond ? `<div class="mut" style="font-size:10.5px;margin-bottom:5px">Como ${esc(cond.condicion)} (${cond.partidos} PJ): ${cond.victorias}V-${cond.empates}E-${cond.derrotas}P · ${cond.goles_anotados}:${cond.goles_recibidos} goles</div>` : ""}
+            <div style="display:flex;flex-wrap:wrap;gap:4px">
+              ${ult.map(r => {
+                const cls = r.resultado === "G" ? "ok" : (r.resultado === "E" ? "warn" : "bad");
+                return `<span class="tag ${cls}" title="${esc(r.fecha)} (${esc(r.condicion)})">${esc(r.resultado)} ${esc(r.marcador)} vs ${esc(r.rival)} (${esc(r.fecha.slice(5))})</span>`;
+              }).join("")}
+            </div>
+          ` : `<div class="mut" style="font-size:11.5px">Sin historial reciente disponible (no se completan valores ficticios).</div>`}
+        </div>`;
+    }
+
+    function cargarCombinadaPrincipal(clave) {
+      const comb = CENTRO?.[clave];
+      if (!comb || !comb.disponible) return;
+      CARRITO_SELS.clear();
+      for (const pt of (comb.piernas || [])) {
+        for (const a of (JORNADA?.partidos || [])) {
+          if (a.g.partido === pt.partido) {
+            for (const s of (a.sel || [])) {
+              if (s.tipo === pt.mercado) CARRITO_SELS.set(`${pt.partido}|${pt.mercado}`, { g: a.g, s });
+            }
+          }
+        }
+      }
+      TICKET_EVAL = null;
+      renderVistaActual();
+      evaluarManualEnVivo();
+    }
+
+    function renderHeroOportunidades(opps) {
+      return renderPropuestasPrincipales();
     }
 
     function renderBetSlipHtml() {
@@ -586,15 +681,16 @@
             ${filCards.length ? filCards.map(c => {
               const m = c.mejor_mercado;
               const p = c.perfil || {};
-              const key = m ? `${c.partido}|${m.mercado}` : "";
-              const enTicket = key && CARRITO_SELS.has(key);
-              const puedeAdd = m && m.autorizado_operativamente;
+              const ap = c.analisis_previo || {};
+              const pd = c.pick_duro || {};
+              const pdKey = pd.disponible ? `${c.partido}|${pd.mercado}` : "";
+              const enTicket = pdKey && CARRITO_SELS.has(pdKey);
               return `<div class="match-row">
                 <div class="match-top">
                   <span class="mut"><b>${esc(c.liga_nombre)}</b> · ${esc(c.hora)}</span>
-                  <div style="display:flex;gap:6px;align-items:center">
+                  <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
                     <span class="tag info">xG ${esc(p.goles_esperados_local)} - ${esc(p.goles_esperados_visitante)} (Tot ${esc(p.goles_esperados_totales)})</span>
-                    ${m ? badgeClasificacion(m.clasificacion) : ""}
+                    ${ap.tendencia_goles ? `<span class="tag purp">${esc(ap.tendencia_goles)}</span>` : ""}
                   </div>
                 </div>
                 <div class="match-teams">
@@ -605,21 +701,34 @@
                     ${c.away?.logo ? `<img class="logo" src="${esc(c.away.logo)}" alt="">` : ""}
                     <span>${esc(c.away?.nombre || "")}</span>
                   </div>
-                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                    ${m ? `<span class="odds-pill ${enTicket ? "active" : ""}">@${fmtCuota(m.cuota_ejecutable)}</span>` : ""}
+                  ${pd.disponible ? `<span class="odds-pill ${enTicket ? "active" : ""}">@${fmtCuota(pd.cuota_ejecutable)}</span>` : ""}
+                </div>
+                <div class="grid2" style="margin-top:8px;gap:8px">
+                  ${renderEquipoPrevioHtml(ap.local, "Local")}
+                  ${renderEquipoPrevioHtml(ap.visitante, "Visita")}
+                </div>
+                ${ap.conclusion ? `
+                  <div style="margin-top:8px;padding:7px 10px;border-radius:8px;background:rgba(56,189,248,.07);border:1px solid rgba(56,189,248,.22);font-size:11.5px">
+                    <b>Lectura previa:</b> ${esc(ap.conclusion)}
+                  </div>` : ""}
+                <div style="margin-top:8px;padding-top:8px;border-top:1px solid #1e293b;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  ${pd.disponible ? `
+                    <div style="min-width:0;flex:1">
+                      <span class="tag ok">PICK DURO · ${esc(pd.confianza_nivel || "VALIDADO")}</span>
+                      <b style="margin-left:6px">${esc(pd.mercado)} — ${esc(pd.seleccion)}</b>
+                      <div class="mut" style="margin-top:3px">Prob: <b>${fmtPct(pd.probabilidad)}</b> · EV: <b class="pos">${fmtPct(pd.ev_real)}</b> · ${esc(pd.bookmaker || "—")} (${esc(pd.fuente_cuota || pd.tipo_cuota || "")})</div>
+                      <div class="mut" style="margin-top:2px;font-size:11px">${esc(pd.explicacion)}</div>
+                    </div>` : `
+                    <div style="min-width:0;flex:1">
+                      <span class="tag warn">Sin PICK DURO ejecutable</span>
+                      <div class="mut" style="margin-top:3px">${esc(pd.motivo || (m ? `Mejor señal (${m.mercado}) no cumple criterios ejecutables de valor.` : "Sin selecciones válidas."))}</div>
+                      ${pd.referencia_informativa ? `<div class="mut" style="font-size:10.5px;margin-top:2px">Ref. informativa (sin valor EV): ${esc(pd.referencia_informativa.mercado)} (${fmtPct(pd.referencia_informativa.probabilidad)}, EV ${fmtPct(pd.referencia_informativa.ev_real)})</div>` : ""}
+                    </div>`}
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <button onclick="abrirModalPartido('${esc(c.game_id)}')">🔍 Ver análisis completo</button>
+                    ${pd.disponible ? `<button class="${enTicket ? "on" : "btn-ok"}" onclick="toggleCarritoAutorizado('${esc(pdKey)}')">${enTicket ? "✓ En Ticket" : "+ Agregar PICK DURO"}</button>` : ""}
                   </div>
                 </div>
-                ${m ? `
-                  <div style="margin-top:8px;padding-top:8px;border-top:1px solid #1e293b;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                    <div>
-                      <span class="mut">Mejor señal:</span> <b>${esc(m.mercado)} — ${esc(m.seleccion)}</b>
-                      <div class="mut">Prob: <b>${fmtPct(m.probabilidad)}</b> · EV: <b class="${(m.ev_real ?? -1)>=0?"pos":"neg"}">${fmtPct(m.ev_real)}</b> · ${badgeCoherencia(m.coherencia?.estado)}</div>
-                    </div>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap">
-                      <button onclick="abrirModalPartido('${esc(c.game_id)}')">🔍 Ver análisis completo</button>
-                      ${puedeAdd ? `<button class="${enTicket ? "on" : "btn-ok"}" onclick="toggleCarritoAutorizado('${esc(key)}')">${enTicket ? "✓ En Ticket" : "+ Añadir al Ticket"}</button>` : `<span class="tag mut-tag">No ejecutable</span>`}
-                    </div>
-                  </div>` : ""}
               </div>`;
             }).join("") : `<div class="panel"><div class="alert-box alert-warn">No hay partidos programados para esta fecha/filtro.</div></div>`}
           </div>
