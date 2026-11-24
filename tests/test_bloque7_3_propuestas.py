@@ -148,11 +148,11 @@ def test_02_pick_duro_multimercado_y_exclusiones():
     assert pd_rma["mercado"] == "1X2"
     assert pd_rma["confianza_nivel"] in ("ALTA", "MEDIA", "MODERADA")
 
-    # En GET vs CAD solo hay EV negativo y cuota OBSOLETA -> NO recomienda apuesta de valor
+    # En GET vs CAD con cuota directa y EV negativo: se entrega como mejor candidata disponible (sin desaparecer), pero marcada es_valor_positivo=False
     pd_get = cards["GET vs CAD"]["pick_duro"]
-    assert pd_get["disponible"] is False
-    assert pd_get["referencia_informativa"] is not None
-    assert pd_get["referencia_informativa"]["ev_real"] <= 0
+    assert pd_get["disponible"] is True
+    assert pd_get["es_valor_positivo"] is False
+    assert pd_get["mercado"] == "1X2"
 
 
 def test_03_combinadas_diferenciadas_correlacion_y_sin_inventar():

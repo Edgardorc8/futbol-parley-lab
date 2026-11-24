@@ -50,10 +50,10 @@ def test_02_estados_tarjeta_coherentes_y_pick_duro_riesgo():
     assert cards["RMA vs PSV"]["pick_duro"]["estado_ejecutabilidad"] == "EJECUTABLE"
     assert cards["RMA vs PSV"]["pick_duro"]["riesgo_principal"]
 
-    # GET vs CAD tiene cuota negativa/obsoleta con referencia informativa -> EVALUADA (no RECOMENDADA)
-    assert cards["GET vs CAD"]["estado_tarjeta"]["estado"] == "EVALUADA"
-    assert cards["GET vs CAD"]["estado_tarjeta"]["ejecutable"] is False
-    assert cards["GET vs CAD"]["pick_duro"]["estado_ejecutabilidad"] == "NO EJECUTABLE"
+    # GET vs CAD tiene cuota directa con EV negativo -> CANDIDATA (mejor candidata disponible, no apuesta de valor positivo)
+    assert cards["GET vs CAD"]["estado_tarjeta"]["estado"] == "CANDIDATA"
+    assert cards["GET vs CAD"]["estado_tarjeta"]["ejecutable"] is True
+    assert cards["GET vs CAD"]["pick_duro"]["es_valor_positivo"] is False
 
     # VAL vs SEV sin mercados -> SIN APUESTA
     assert cards["VAL vs SEV"]["estado_tarjeta"]["estado"] == "SIN APUESTA"
@@ -75,11 +75,14 @@ def test_03_ui_consolida_modulos_sin_contradicciones():
         "PICK DURO",
         "COMBINADA 1",
         "COMBINADA 2",
-        "U1.5/U2.5/U3.5",
-        "Lectura táctica y previa",
+        "ANÁLISIS DEL PARTIDO",
+        "¿CÓMO SE ESPERA QUE SEA EL PARTIDO?",
+        "MEJOR SELECCIÓN",
+        "OTRA ALTERNATIVA",
     ):
         assert texto in html, f"Falta en UI: {texto}"
     assert "Mejor señal:" not in html
+    assert "U1.5/U2.5/U3.5" not in html
 
 
 if __name__ == "__main__":
