@@ -1073,6 +1073,14 @@ def registrar_jornada(fecha, partidos) -> dict:
             tp_temp_cuota = s.get("temporalidad_cuota") or cot_s.get("temporalidad_cuota") or (
                 "CUOTA_PREPARTIDO_CAPTURADA" if ep["cap_c"] else "CUOTA_TEMPORALIDAD_DESCONOCIDA"
             )
+            elegible_captura = (
+                est_temp_cap == "PREPARTIDO_VERIFICADO"
+                and ep["es_dir_i"] == 1
+                and ep["es_sint_i"] == 0
+                and ep["cuota_ejecutable"] is not None
+                and tp_temp_cuota not in ("CUOTA_CIERRE", "CUOTA_POSTPARTIDO", "CUOTA_TEMPORALIDAD_DESCONOCIDA")
+                and 0.0 < float(s["prob"]) < 1.0
+            )
             cap_dict = {
                 "game_id": str(g["id"]),
                 "fecha_partido": f_str,
@@ -1104,7 +1112,7 @@ def registrar_jornada(fecha, partidos) -> dict:
                     "model_version": MODEL_VERSION,
                     "config_version": CONFIG_VERSION,
                 },
-            }
+            } if elegible_captura else None
             capturas_lote.append(cap_dict)
             picks_lote.append((
                 f_str, str(g["id"]), g["liga"], g["partido"], g["hora"],
@@ -1118,7 +1126,7 @@ def registrar_jornada(fecha, partidos) -> dict:
                 ep["tp_fin"], ep["es_dir_i"], ep["es_sint_i"], ep["es_fres_i"],
                 ep["fnt_c"], ep["bm_c"], ep["cap_c"], ep["eid_c"],
                 ep["aut_op_i"], ep["mot_op_s"], ep["kelly_t"], ep["stk_t"], ep["stk_a"],
-                ep["c_ap"], s.get("prob_novig"), pred_at_utc,
+                ep["c_ap"], s.get("prob_novig"), (pred_at_utc if elegible_captura else None),
             ))
 
     with _conn() as c:
@@ -1131,8 +1139,8 @@ def registrar_jornada(fecha, partidos) -> dict:
                 snap,
             )
         for pk, cap_d in zip(picks_lote, capturas_lote):
-            cap_res = _insertar_captura_inmutable_en_conn(c, cap_d)
-            pk_con_cap = pk + (cap_res["id"],)
+            cap_id = _insertar_captura_inmutable_en_conn(c, cap_d)["id"] if cap_d is not None else None
+            pk_con_cap = pk + (cap_id,)
             # Si la fila existente ya estaba verificada (is_legacy=0) y llega una observación incompleta (excluded.is_legacy=1),
             # preservamos los datos verificados para impedir re-contaminación por caídas temporales de APIs.
             c.execute(
