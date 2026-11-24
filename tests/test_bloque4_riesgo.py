@@ -266,6 +266,75 @@ def test_20_conservacion_stake_teorico_en_riesgo_y_diagnostico():
     assert r["porcentaje_banca"] == 0.50
 
 
+# 21. Bloque 4.1: Caso numérico exacto de Kelly multiestado (7.065%, 1.766%, $17.66), derivadas, vecinos y tolerancia
+def test_21_auditoria_kelly_multiestado_caso_referencia():
+    dist = {"GANADA": 0.46, "MEDIA_PERDIDA": 0.20, "PERDIDA": 0.34}
+    cuota = 2.10
+    km = GR.calcular_kelly_multiestado(dist, cuota=cuota, fraccion=0.25)
+    assert km["valido"] is True
+    assert abs(km["ev"] - 0.066) < 1e-6
+    f_star = km["kelly_completo"]
+    f_op = km["kelly_fraccionado"]
+    assert abs(f_star - 0.070653) < 1e-4, f"Esperado ~0.070653, obtuvo {f_star}"
+    assert abs(f_op - 0.017663) < 1e-4
+    assert GR.truncar_a_centavos(1000.0 * f_op) == 17.66
+
+    # Dominio admisible: 1 + f*r_i > 0 para todos los resultados con p_i > 0
+    for r_i in (1.10, -0.50, -1.00):
+        assert (1.0 + f_star * r_i) > 0.0
+
+    # Primera derivada ~ 0 y segunda derivada < 0 en el óptimo
+    g1 = 0.506 / (1.0 + 1.10 * f_star) - 0.10 / (1.0 - 0.50 * f_star) - 0.34 / (1.0 - f_star)
+    g2 = -0.46 * (1.10 ** 2) / ((1.0 + 1.10 * f_star) ** 2) - 0.20 * (0.50 ** 2) / ((1.0 - 0.50 * f_star) ** 2) - 0.34 / ((1.0 - f_star) ** 2)
+    assert abs(g1) < 1e-4, f"Derivada primera no es ~0: {g1}"
+    assert g2 < 0.0, f"Segunda derivada debe ser negativa: {g2}"
+
+    # Valor objetivo mayor que en puntos vecinos (ej. 0.05, 0.1018 erróneo del informe anterior, 0.09)
+    def _obj(f):
+        return 0.46 * math.log(1.0 + 1.10 * f) + 0.20 * math.log(1.0 - 0.50 * f) + 0.34 * math.log(1.0 - f)
+
+    assert _obj(f_star) > _obj(0.05) and _obj(f_star) > _obj(0.1018) and _obj(f_star) > _obj(0.09)
+
+    # Distribución completa con los 5 estados (victoria, media victoria, push, media pérdida, derrota)
+    dist_5 = {"GANADA": 0.38, "MEDIA_GANADA": 0.12, "PUSH": 0.15, "MEDIA_PERDIDA": 0.10, "PERDIDA": 0.25}
+    km5 = GR.calcular_kelly_multiestado(dist_5, cuota=2.20, fraccion=0.25)
+    assert km5["valido"] is True and km5["kelly_completo"] > 0.0
+
+    # Tolerancia ante pequeños errores de redondeo (suma = 1.0004 <= 1e-3)
+    dist_tol = {"GANADA": 0.4602, "MEDIA_PERDIDA": 0.2001, "PERDIDA": 0.3401}
+    km_tol = GR.calcular_kelly_multiestado(dist_tol, cuota=2.10, fraccion=0.25)
+    assert km_tol["valido"] is True and abs(km_tol["kelly_completo"] - f_star) < 0.002
+
+
+# 22. Bloque 4.1: No duplicación de exposición entre apuestas simples y tickets activos
+def test_22_no_duplicacion_entre_simple_y_ticket():
+    with tempfile.TemporaryDirectory() as tmp:
+        orig_db, orig_bkp = H.DB, H.BACKUPS
+        try:
+            H.DB = Path(tmp) / "no_dup_tk.db"
+            H.BACKUPS = Path(tmp) / "backups"
+            tid = H.guardar_ticket({
+                "fecha": "2026-11-24", "bankroll": 100.0, "stake": 2.0, "cuota_total": 3.0, "prob_conjunta": 0.45,
+                "patas": [
+                    {"game_id": "g1", "partido": "ARS vs CHE", "mercado": "Doble Oportunidad", "seleccion": "1X", "cuota": 1.5},
+                    {"game_id": "g2", "partido": "LIV vs TOT", "mercado": "Ambos Marcan", "seleccion": "SÍ", "cuota": 2.0},
+                ],
+            })
+            assert H.exposicion_diaria("2026-11-24") == 2.0
+            # Intentar reservar una apuesta SIMPLE sobre ARS vs CHE mientras el ticket está activo -> bloqueado
+            res_s = H.reservar_exposicion_atomica(
+                idempotency_key="simple_ars_che", fecha="2026-11-24",
+                partido_key="ARS vs CHE", game_id="g1", stake=1.5, bankroll=100.0, tipo_apuesta="SIMPLE",
+            )
+            assert res_s["ok"] is False and res_s["motivo"] == "EXPOSICION_DUPLICADA_CON_TICKET_ACTIVO"
+            assert H.exposicion_diaria("2026-11-24") == 2.0
+            # Al anular/liquidar el ticket, se libera únicamente los $2.00
+            H.estado_ticket(tid, "ANULADA")
+            assert H.exposicion_diaria("2026-11-24") == 0.0
+        finally:
+            H.DB, H.BACKUPS = orig_db, orig_bkp
+
+
 if __name__ == "__main__":
     pruebas = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     ok, fail = 0, 0

@@ -79,8 +79,13 @@ def test_01_apertura_tomada_cierre_y_exclusion_en_directo():
             assert r["cuota_cierre"] == 1.85 and r["cuota_cierre_at"] == "2026-11-24T19:50:00+00:00"
             # CLV cuota = ((2.10 / 1.85) - 1) * 100 = +13.51%
             assert abs(r["clv_cuota_pct"] - 13.51) < 0.05
-            assert r["clv_prob"] is not None and r["clv_prob"] < 0 or r["prob_cierre_novig"] > 0.50
+            # Convención Bloque 4.1: CLV_prob = P_cierre_novig - P_entrada_novig > 0 (cierre ~0.525 > entrada 0.4902)
+            assert r["prob_cierre_novig"] > 0.50
+            assert r["clv_prob"] == round(r["prob_cierre_novig"] - 0.4902, 4) and r["clv_prob"] > 0
             assert r["clv_estado"] == "CALCULADO"
+            fuentes = json.loads(r["clv_fuentes_json"])
+            assert fuentes["version"] == "clv_v4_1"
+            assert fuentes["referencia_clv_prob"] == "pinnacle"
         finally:
             H.DB, H.BACKUPS = orig_db, orig_bkp
 
@@ -126,7 +131,7 @@ def test_03_mercado_incompleto_sin_devigging_y_casas_no_mezcladas():
                 )
             assert res["clv_cuota_pct"] is not None
             assert res["prob_cierre_novig"] is None and res["clv_prob"] is None
-            assert res["clv_metodo"] == "solo_cuota_directa"
+            assert res["clv_metodo"] == "clv_v4_1:solo_cuota_directa"
         finally:
             H.DB, H.BACKUPS = orig_db, orig_bkp
 
@@ -151,33 +156,84 @@ def test_04_linea_distinta_no_comparada():
             H.DB, H.BACKUPS = orig_db, orig_bkp
 
 
-# 10: CLV positivo y CLV negativo exactos
-def test_05_clv_positivo_y_negativo():
+# 10: CLV_prob positivo, negativo, cero y rechazo de operadores mezclados (Bloque 4.1)
+def test_05_clv_positivo_negativo_cero_y_operadores_mezclados():
     with tempfile.TemporaryDirectory() as tmp:
         orig_db, orig_bkp = H.DB, H.BACKUPS
         try:
             H.DB = Path(tmp) / "clv_signos.db"
             H.BACKUPS = Path(tmp) / "backups"
             with H._conn() as c:
+                # Caso 1: cierre Pinnacle {"over": 1.72, "under": 2.20} -> P_cierre_novig = 0.5612 (con 1.72/2.20 ~ 0.5612; ajustamos exacto 0.5600)
+                # Con 1.70 y 2.1636 -> P_cierre_novig = (1/1.70)/(1/1.70 + 1/2.1636) = 0.5600
                 c.execute(
                     """INSERT INTO odds_snapshots
                        (fecha, game_id, liga, partido, captured_at, mercado, seleccion, linea, bookmaker,
                         fuente, cuota, captured_at_utc, estado_mercado, capture_id, es_valida_clv, lados_json, inicio_iso)
-                       VALUES ('2026-11-24','g_pos','eng.1','A vs B','2026-11-24T19:45:00+00:00','totals',
-                       'Over 2.5 Goles',2.5,'pinnacle','oddsapi',1.80,'2026-11-24T19:45:00+00:00',
-                       'PREPARTIDO','cap_pos',1,'{"over":1.80,"under":2.10}','2026-11-24T20:00:00+00:00')"""
+                       VALUES ('2026-11-24','g_fav','eng.1','A vs B','2026-11-24T19:45:00+00:00','totals',
+                       'Over 2.5 Goles',2.5,'pinnacle','oddsapi',1.70,'2026-11-24T19:45:00+00:00',
+                       'PREPARTIDO','cap_fav',1,'{"over":1.70,"under":2.1636}','2026-11-24T20:00:00+00:00')"""
                 )
+                # Caso favorable obligatorio: P_entrada=0.5385, P_cierre=0.5600 -> CLV_prob = +0.0215 (y O_tom=1.87 vs 1.70 -> +10.0%)
                 r_pos = H.calcular_clv_desde_snapshots(
-                    c, game_id="g_pos", mercado="Total OVER 2.5", seleccion="Over 2.5 Goles",
-                    linea=2.5, cuota_tomada=1.98, prob_entrada_novig=0.56, inicio_iso="2026-11-24T20:00:00Z",
+                    c, game_id="g_fav", mercado="Total OVER 2.5", seleccion="Over 2.5 Goles",
+                    linea=2.5, cuota_tomada=1.87, prob_entrada_novig=0.5385,
+                    inicio_iso="2026-11-24T20:00:00Z", bookmaker_referencia="pinnacle",
                 )
+                assert r_pos["prob_cierre_novig"] == 0.5600
+                assert r_pos["clv_prob"] == 0.0215
+                assert r_pos["clv_cuota_pct"] == 10.0
+
+                # Caso 2: cierre Pinnacle {"over": 1.80, "under": 2.10} -> P_cierre_novig = 0.5385
+                c.execute(
+                    """INSERT INTO odds_snapshots
+                       (fecha, game_id, liga, partido, captured_at, mercado, seleccion, linea, bookmaker,
+                        fuente, cuota, captured_at_utc, estado_mercado, capture_id, es_valida_clv, lados_json, inicio_iso)
+                       VALUES ('2026-11-24','g_desf','eng.1','A vs B','2026-11-24T19:45:00+00:00','totals',
+                       'Over 2.5 Goles',2.5,'pinnacle','oddsapi',1.80,'2026-11-24T19:45:00+00:00',
+                       'PREPARTIDO','cap_desf',1,'{"over":1.80,"under":2.10}','2026-11-24T20:00:00+00:00')"""
+                )
+                # Caso desfavorable obligatorio: P_entrada=0.5600, P_cierre=0.5385 -> CLV_prob = -0.0215 (y O_tom=1.71 vs 1.80 -> -5.0%)
                 r_neg = H.calcular_clv_desde_snapshots(
-                    c, game_id="g_pos", mercado="Total OVER 2.5", seleccion="Over 2.5 Goles",
-                    linea=2.5, cuota_tomada=1.71, prob_entrada_novig=0.51, inicio_iso="2026-11-24T20:00:00Z",
+                    c, game_id="g_desf", mercado="Total OVER 2.5", seleccion="Over 2.5 Goles",
+                    linea=2.5, cuota_tomada=1.71, prob_entrada_novig=0.5600,
+                    inicio_iso="2026-11-24T20:00:00Z", bookmaker_referencia="pinnacle",
                 )
-            assert r_pos["clv_cuota_pct"] == 10.0  # (1.98/1.80 - 1)*100
-            assert r_neg["clv_cuota_pct"] == -5.0  # (1.71/1.80 - 1)*100
-            assert r_pos["clv_prob"] > 0 and r_neg["clv_prob"] < 0
+                assert r_neg["prob_cierre_novig"] == 0.5385
+                assert r_neg["clv_prob"] == -0.0215
+                assert r_neg["clv_cuota_pct"] == -5.0
+
+                # Caso 3: CLV_prob == 0 cuando no hubo movimiento
+                r_cero = H.calcular_clv_desde_snapshots(
+                    c, game_id="g_desf", mercado="Total OVER 2.5", seleccion="Over 2.5 Goles",
+                    linea=2.5, cuota_tomada=1.80, prob_entrada_novig=0.5385,
+                    inicio_iso="2026-11-24T20:00:00Z", bookmaker_referencia="pinnacle",
+                )
+                assert r_cero["clv_prob"] == 0.0 and r_cero["clv_cuota_pct"] == 0.0
+
+                # Caso 4: Operadores mezclados (apertura bet365 vs cierre pinnacle) -> rechaza clv_prob sin inventar
+                c.execute(
+                    """INSERT INTO odds_snapshots
+                       (fecha, game_id, liga, partido, captured_at, mercado, seleccion, linea, bookmaker,
+                        fuente, cuota, captured_at_utc, estado_mercado, capture_id, es_valida_clv, lados_json, inicio_iso)
+                       VALUES ('2026-11-24','g_mix','eng.1','A vs B','2026-11-24T12:00:00+00:00','totals',
+                       'Over 2.5 Goles',2.5,'bet365','oddsapi',1.90,'2026-11-24T12:00:00+00:00',
+                       'PREPARTIDO','cap_mix1',1,'{"over":1.90,"under":1.95}','2026-11-24T20:00:00+00:00')"""
+                )
+                c.execute(
+                    """INSERT INTO odds_snapshots
+                       (fecha, game_id, liga, partido, captured_at, mercado, seleccion, linea, bookmaker,
+                        fuente, cuota, captured_at_utc, estado_mercado, capture_id, es_valida_clv, lados_json, inicio_iso)
+                       VALUES ('2026-11-24','g_mix','eng.1','A vs B','2026-11-24T19:45:00+00:00','totals',
+                       'Over 2.5 Goles',2.5,'pinnacle','oddsapi',1.80,'2026-11-24T19:45:00+00:00',
+                       'PREPARTIDO','cap_mix2',1,'{"over":1.80,"under":2.10}','2026-11-24T20:00:00+00:00')"""
+                )
+                r_mix = H.calcular_clv_desde_snapshots(
+                    c, game_id="g_mix", mercado="Total OVER 2.5", seleccion="Over 2.5 Goles",
+                    linea=2.5, cuota_tomada=1.90, prob_entrada_novig=0.51, inicio_iso="2026-11-24T20:00:00Z",
+                )
+                assert r_mix["clv_prob"] is None
+                assert r_mix["clv_metodo"] == "clv_v4_1:operadores_distintos_sin_clv_prob"
         finally:
             H.DB, H.BACKUPS = orig_db, orig_bkp
 

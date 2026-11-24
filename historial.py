@@ -634,7 +634,7 @@ def reservar_exposicion_atomica(
                 "estado_reserva": prev["estado_reserva"],
             }
 
-        # Prevenir exposición duplicada sobre el mismo partido en apuestas simples activas
+        # Prevenir exposición duplicada sobre el mismo partido en apuestas simples activas o tickets activos
         if tipo_apuesta == "SIMPLE" and partido_key:
             dup = c.execute(
                 "SELECT id FROM reservas_exposicion WHERE fecha=? AND partido_key=? AND tipo_apuesta='SIMPLE' AND estado_reserva='ACTIVA'",
@@ -642,6 +642,14 @@ def reservar_exposicion_atomica(
             ).fetchone()
             if dup is not None:
                 return {"ok": False, "motivo": "EXPOSICION_DUPLICADA_PARTIDO", "stake_reservado": 0.0}
+            tks_act = c.execute(
+                "SELECT patas_json FROM tickets WHERE fecha=? AND COALESCE(es_activo, 1)=1 AND resultado='PENDIENTE'",
+                (f_str,),
+            ).fetchall()
+            for r_tk in tks_act:
+                for pt in json.loads(r_tk["patas_json"] or "[]"):
+                    if str(pt.get("partido") or "") == str(partido_key) or (game_id and str(pt.get("game_id") or "") == str(game_id)):
+                        return {"ok": False, "motivo": "EXPOSICION_DUPLICADA_CON_TICKET_ACTIVO", "stake_reservado": 0.0}
 
         exp_act = _exposicion_diaria_en_conn(c, f_str)
         info_cap = GR.calcular_exposicion_disponible(bankroll, exp_act)
@@ -1039,14 +1047,21 @@ def calcular_clv_desde_snapshots(
     cuota_tomada: float | None,
     prob_entrada_novig: float | None = None,
     inicio_iso: str | None = None,
+    bookmaker_referencia: str | None = None,
+    bookmaker_tomada: str | None = None,
 ) -> dict:
-    """Calcula apertura, cierre prepartido, CLV de cuota y CLV de probabilidad sin mezclar líneas ni casas."""
+    """Calcula apertura, cierre prepartido, CLV de cuota y CLV_prob = P_cierre_novig - P_entrada_novig
+    garantizando mismo evento, misma selección, misma línea, mismo operador y mercado completo prepartido.
+    """
     ini_utc = _normalizar_utc_iso(inicio_iso)
     params: list = [str(game_id), str(seleccion)]
-    q = """SELECT cuota, linea, bookmaker, fuente, captured_at_utc, lados_json, inicio_iso
+    q = """SELECT cuota, linea, bookmaker, fuente, mercado, captured_at_utc, lados_json, inicio_iso
            FROM odds_snapshots
            WHERE game_id=? AND seleccion=? AND es_valida_clv=1 AND estado_mercado='PREPARTIDO'
              AND cuota IS NOT NULL AND cuota > 1.0"""
+    if bookmaker_referencia:
+        q += " AND bookmaker=?"
+        params.append(str(bookmaker_referencia))
     if ini_utc:
         q += " AND captured_at_utc < ?"
         params.append(ini_utc)
@@ -1084,22 +1099,25 @@ def calcular_clv_desde_snapshots(
             "clv_cuota_pct": None,
             "clv_prob": None,
             "prob_cierre_novig": None,
-            "clv_metodo": "bloqueado_cambio_de_linea",
-            "clv_fuentes_json": json.dumps({"apertura": ap, "cierre": ci}, ensure_ascii=False),
+            "clv_metodo": "clv_v4_1:bloqueado_cambio_de_linea",
+            "clv_fuentes_json": json.dumps({"version": "clv_v4_1", "apertura": ap, "cierre": ci}, ensure_ascii=False),
         }
 
-    # Calcular CLV de precio usando cuota_tomada real (si falta cuota_tomada o cierre, NO fabricar)
-    if cuota_tomada is None or float(cuota_tomada) <= 1.0 or len(snaps) < 2 and o_ap == o_ci and ap["captured_at_utc"] == ci["captured_at_utc"] and cuota_tomada is None:
+    # Calcular CLV de precio usando cuota_tomada real (si falta cuota_tomada, NO fabricar)
+    if cuota_tomada is None or float(cuota_tomada) <= 1.0:
         return {"clv_estado": "NO_DISPONIBLE", "clv_cuota_pct": None, "clv_prob": None}
 
     o_tom = float(cuota_tomada)
     clv_cuota_pct = round(((o_tom / o_ci) - 1.0) * 100.0, 2)
 
-    # Calcular probabilidad de cierre sin margen SOLO con lados completos del mismo bookmaker en el snapshot de cierre
+    # Calcular probabilidad de cierre sin margen SOLO con lados completos del mismo bookmaker, evento y línea
     p_ci_nv = None
     clv_prob = None
-    metodo_clv = "solo_cuota_directa"
-    if ci.get("lados_json"):
+    metodo_clv = "clv_v4_1:solo_cuota_directa"
+    mismo_operador_ap_ci = (ap.get("bookmaker") == ci.get("bookmaker")) or (bookmaker_referencia is not None)
+    mismo_operador_ent_ci = (bookmaker_referencia is None) or (ci.get("bookmaker") == bookmaker_referencia)
+
+    if ci.get("lados_json") and mismo_operador_ap_ci and mismo_operador_ent_ci:
         try:
             lados = json.loads(ci["lados_json"])
             if isinstance(lados, dict):
@@ -1122,16 +1140,21 @@ def calcular_clv_desde_snapshots(
                         p_ci_nv = psi if ("SÍ" in seleccion or "SI" in seleccion.upper()) else pno
         except Exception:
             p_ci_nv = None
+    elif ci.get("lados_json") and not (mismo_operador_ap_ci and mismo_operador_ent_ci):
+        metodo_clv = "clv_v4_1:operadores_distintos_sin_clv_prob"
 
     if p_ci_nv is not None and prob_entrada_novig is not None and 0.0 < float(prob_entrada_novig) < 1.0:
-        # P_entrada_novig - P_cierre_novig: positivo cuando el mercado se movió a favor (cierre más probable que entrada)
-        clv_prob = round(float(prob_entrada_novig) - float(p_ci_nv), 4)
-        metodo_clv = f"devig_cierre_{ci.get('bookmaker') or 'misma_casa'}"
+        # Convención estándar CLV_prob = P_cierre_novig - P_entrada_novig:
+        # > 0 cuando el cierre asigna mayor probabilidad justa que la entrada (movimiento favorable al precio tomado).
+        clv_prob = round(float(p_ci_nv) - float(prob_entrada_novig), 4)
+        metodo_clv = f"clv_v4_1:devig_cierre_{ci.get('bookmaker') or 'misma_casa'}"
 
     fuentes_meta = {
+        "version": "clv_v4_1",
         "apertura": {"cuota": o_ap, "bookmaker": ap["bookmaker"], "ts": ap["captured_at_utc"], "linea": ln_ap},
         "cierre": {"cuota": o_ci, "bookmaker": ci["bookmaker"], "ts": ci["captured_at_utc"], "linea": ln_ci},
-        "tomada": {"cuota": o_tom},
+        "tomada": {"cuota": o_tom, "bookmaker": bookmaker_tomada or bookmaker_referencia or ci["bookmaker"]},
+        "referencia_clv_prob": ci["bookmaker"],
     }
     return {
         "clv_estado": "CALCULADO",
@@ -1153,7 +1176,7 @@ def actualizar_clv_picks(fecha: str | None = None) -> int:
     actualizados = 0
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
-        q = """SELECT id, game_id, mercado_canonico, seleccion, linea_canonica,
+        q = """SELECT id, game_id, mercado_canonico, seleccion, linea_canonica, bookmaker_cuota,
                       COALESCE(cuota_tomada, cuota_ejecutable) AS o_tom,
                       COALESCE(prob_entrada_novig, prob_mercado_novig) AS p_ent
                FROM picks WHERE COALESCE(is_legacy, 0)=0"""
@@ -1171,6 +1194,8 @@ def actualizar_clv_picks(fecha: str | None = None) -> int:
                 linea=r["linea_canonica"],
                 cuota_tomada=r["o_tom"],
                 prob_entrada_novig=r["p_ent"],
+                bookmaker_referencia=r.get("bookmaker_cuota"),
+                bookmaker_tomada=r.get("bookmaker_cuota"),
             )
             if res_clv["clv_estado"] in ("CALCULADO", "LINEA_MODIFICADA"):
                 c.execute(
