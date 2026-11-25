@@ -1243,8 +1243,8 @@
         const pC = gr.items.filter(i => i.resultado === "PERDIDA").length;
         return `<details class="diag-card" style="margin-bottom:6px">
           <summary><span>${ligaIco(gr.liga)} <b>${esc(gr.partido)}</b> <span class="mut">${esc(gr.fecha)} · Marcador: <b>${esc(gr.marcador)}</b></span></span><span><span class="tag ok">${gC}G</span> <span class="tag bad">${pC}P</span></span></summary>
-          <div class="table-wrap" style="margin-top:6px"><table><thead><tr><th>Mercado</th><th>Selección</th><th>Cuota</th><th>Estado</th></tr></thead>
-          <tbody>${gr.items.map(x => `<tr><td>${esc(x.mercado_canonico || x.mercado)}</td><td><b>${esc(x.seleccion)}</b></td><td>${fmtCuota(x.cuota_tomada ?? x.cuota)}</td><td>${badgeLiquidacion(x.resultado)}</td></tr>`).join("")}</tbody></table></div>
+          <div class="table-wrap" style="margin-top:6px"><table><thead><tr><th>Mercado</th><th>Selección</th><th>Prob. Modelo</th><th>Cuota</th><th>Estado</th></tr></thead>
+          <tbody>${gr.items.map(x => `<tr><td>${esc(x.mercado_canonico || x.mercado)}</td><td><b>${esc(x.seleccion)}</b></td><td><b>${fmtPct(x.prob_real ?? x.prob_modelo ?? x.prob)}</b></td><td>${fmtCuota(x.cuota_tomada ?? x.cuota)}</td><td>${badgeLiquidacion(x.resultado)}</td></tr>`).join("")}</tbody></table></div>
         </details>`;
       }).join("");
 
@@ -1282,19 +1282,20 @@
           <h2><span>⚖️ Picks Liquidados (${picks.length})</span><span class="mut">Beneficio teórico (1u/pick): ${liqStats.beneficio_u ?? "SIN DATOS"}u</span></h2>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Fecha</th><th>Partido</th><th>Mercado / Sel.</th><th>Cuota</th><th>Marcador</th><th>Estado</th><th>Devuelto</th><th>Beneficio Neto</th></tr></thead>
+              <thead><tr><th>Fecha</th><th>Partido</th><th>Mercado / Sel.</th><th>Prob. Modelo</th><th>Cuota</th><th>Marcador</th><th>Estado</th><th>Devuelto</th><th>Beneficio Neto</th></tr></thead>
               <tbody>
                 ${picks.length ? picks.slice(0, 100).map(p => `
                   <tr>
                     <td>${esc(p.fecha)}</td>
                     <td><b>${esc(p.partido)}</b></td>
                     <td>${esc(p.mercado_canonico || p.mercado)}<div class="mut">${esc(p.seleccion)}</div></td>
+                    <td><b>${fmtPct(p.prob_real ?? p.prob_modelo ?? p.prob)}</b></td>
                     <td>${fmtCuota(p.cuota_tomada ?? p.cuota)}</td>
                     <td>${esc(p.marcador || "NO DISPONIBLE")}</td>
                     <td>${badgeLiquidacion(p.resultado)}</td>
                     <td>${p.importe_devuelto != null ? `$${Number(p.importe_devuelto).toFixed(2)}` : "NO DISPONIBLE"}</td>
                     <td>${p.beneficio_neto != null ? Number(p.beneficio_neto).toFixed(2) : "NO DISPONIBLE"}</td>
-                  </tr>`).join("") : `<tr><td colspan="8" class="mut">SIN DATOS liquidados.</td></tr>`}
+                  </tr>`).join("") : `<tr><td colspan="9" class="mut">SIN DATOS liquidados.</td></tr>`}
               </tbody>
             </table>
           </div>
