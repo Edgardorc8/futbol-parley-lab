@@ -525,10 +525,10 @@ def seleccionar_pick_duro_partido(a: dict, mercados_eval: list[dict], analisis_p
     sin_contra = [m for m in todos_cands if (m.get("coherencia") or {}).get("estado") != "CONTRADICCIÓN QUE REQUIERE REVISIÓN"]
     base = sin_contra or todos_cands
 
-    # Prioridad estricta para PICK DURO: nunca elegir un 50% o 19% si existe una selección sólida >=60% con cuota útil >=1.25
-    tier_duro = [m for m in base if float(m.get("probabilidad") or 0.0) >= 0.60 and float(m.get("cuota_ejecutable") or 0.0) >= 1.25]
-    tier_solido = [m for m in base if float(m.get("probabilidad") or 0.0) >= 0.52 and float(m.get("cuota_ejecutable") or 0.0) >= 1.25]
-    tier_prob = [m for m in base if float(m.get("probabilidad") or 0.0) >= 0.55]
+    # Prioridad estricta para PICK DURO (plan V2+V3): >=62% y cuota 1.30-2.40; respaldo >=56% y cuota >=1.25
+    tier_duro = [m for m in base if float(m.get("probabilidad") or 0.0) >= 0.62 and 1.30 <= float(m.get("cuota_ejecutable") or 0.0) <= 2.40]
+    tier_solido = [m for m in base if float(m.get("probabilidad") or 0.0) >= 0.56 and float(m.get("cuota_ejecutable") or 0.0) >= 1.25]
+    tier_prob = [m for m in base if float(m.get("probabilidad") or 0.0) >= 0.52 and float(m.get("cuota_ejecutable") or 0.0) >= 1.20]
     candidatos = tier_duro or tier_solido or tier_prob or base
 
     candidatos_ord = sorted(
@@ -638,6 +638,8 @@ def _construir_combinada(
         prob_conj *= float(pt["probabilidad"])
 
     ev_conj = round(cuota_tot * prob_conj - 1.0, 4)
+    corr_factor = 0.92 ** max(0, len(piernas) - 1)
+    prob_adj = round(prob_conj * corr_factor, 4)
     disp = float(riesgo.get("exposicion_disponible") or 0.0)
     stk_sug = round(min(disp, min(float(pt.get("stake_aprobado") or 1.0) for pt in piernas)), 2)
 
@@ -647,6 +649,8 @@ def _construir_combinada(
         "num_selecciones": len(piernas),
         "cuota_total": round(cuota_tot, 2),
         "probabilidad_conjunta": round(prob_conj, 4),
+        "probabilidad_conjunta_ajustada": prob_adj,
+        "factor_correlacion": round(corr_factor, 4),
         "ev_conjunto": ev_conj,
         "stake_sugerido": stk_sug,
         "retorno_potencial": round(stk_sug * cuota_tot, 2),
@@ -805,13 +809,15 @@ def generar_combinadas_principales(candidatas_pronostico: list[dict], riesgo: di
     utiles = [x for x in candidatas_pronostico if float(x.get("cuota_ejecutable") or 0.0) >= 1.25]
     pool = utiles if len({str(x.get("partido")) for x in utiles}) >= 2 else candidatas_pronostico
 
-    # COMBINADA 1: Mejor equilibrio entre coherencia, probabilidad útil y diversidad de mercados (2-3 piernas)
+    # COMBINADA 1 (Sólida): prioriza prob >= 58% y cuota 1.25-2.20 entre partidos independientes
+    pool_c1_estricto = [x for x in pool if float(x.get("probabilidad") or 0.0) >= 0.58 and 1.25 <= float(x.get("cuota_ejecutable") or 0.0) <= 2.20]
+    pool_c1 = pool_c1_estricto if len({str(x.get("partido")) for x in pool_c1_estricto}) >= 2 else pool
     ord_c1 = sorted(
-        pool,
+        pool_c1,
         key=lambda x: (
             0 if _es_seleccion_valida_apuesta(x) else 1,
             0 if x["coherencia"]["estado"] == "COHERENTE" else (1 if x["coherencia"]["estado"] == "COHERENCIA PARCIAL" else 2),
-            -(float(x.get("probabilidad") or 0.0) * (1.0 if float(x.get("cuota_ejecutable") or 1.0) >= 1.25 else 0.5)),
+            -(float(x.get("probabilidad") or 0.0)),
             -(float(x.get("ev_real") or -9.0)),
         ),
     )
@@ -855,14 +861,20 @@ def generar_combinadas_principales(candidatas_pronostico: list[dict], riesgo: di
         "Combinación equilibrada con cuotas útiles, coherencia táctica y mercados variados entre partidos independientes.",
     )
 
-    # COMBINADA 2: Alternativa diferenciada realista (prob >= 0.35 y cuota <= 4.00 cuando existan)
+    # COMBINADA 2 (Alternativa de cuota media realista): prob >= 45% y cuota 1.50-3.20
     claves_c1 = {(str(x.get("partido")), str(x.get("mercado")), str(x.get("seleccion"))) for x in piernas_c1}
     pool_c2 = [
         x for x in pool
-        if float(x.get("probabilidad") or 0.0) >= 0.35
-        and float(x.get("cuota_ejecutable") or 99.0) <= 4.00
+        if float(x.get("probabilidad") or 0.0) >= 0.45
+        and 1.50 <= float(x.get("cuota_ejecutable") or 99.0) <= 3.20
         and (x.get("coherencia") or {}).get("estado") != "CONTRADICCIÓN QUE REQUIERE REVISIÓN"
     ]
+    if len({str(x.get("partido")) for x in pool_c2}) < 2:
+        pool_c2 = [
+            x for x in pool
+            if float(x.get("probabilidad") or 0.0) >= 0.35
+            and float(x.get("cuota_ejecutable") or 99.0) <= 3.80
+        ]
     if len({str(x.get("partido")) for x in pool_c2}) < 2:
         pool_c2 = pool
     ord_c2 = sorted(
