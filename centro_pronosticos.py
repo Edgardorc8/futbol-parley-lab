@@ -731,11 +731,20 @@ def _expandir_mercados_catalogo(a: dict, perfil: dict, existentes: list[dict]) -
         }
 
     extras = []
-    # Ganador Directo 1X2 (Local, Empate, Visitante)
+    # Ganador Directo 1X2 (Local, Empate, Visitante) con fallback a cuotas ESPN/DraftKings si faltan en catálogo
+    dk = g.get("dk") or {}
+    def _cot_o_dk(k_cat: str, k_dk: str):
+        if cat.get(k_cat):
+            return cat.get(k_cat)
+        v_dk = dk.get(k_dk)
+        if v_dk is not None and float(v_dk) > 1.0:
+            return {"valor": float(v_dk), "bookmaker": "ESPN / DraftKings", "fuente": "espn_dk", "es_directa": True, "es_fresca": True, "es_sintetica": False}
+        return None
+
     specs = [
-        ("1X2", home_nom, pm["p_home"], cat.get("ml_local"), None),
-        ("1X2", "Empate", pm["p_draw"], cat.get("ml_empate"), None),
-        ("1X2", away_nom, pm["p_away"], cat.get("ml_visita"), None),
+        ("1X2", home_nom, pm["p_home"], _cot_o_dk("ml_local", "ml_home"), None),
+        ("1X2", "Empate", pm["p_draw"], _cot_o_dk("ml_empate", "ml_draw"), None),
+        ("1X2", away_nom, pm["p_away"], _cot_o_dk("ml_visita", "ml_away"), None),
         ("Doble Oportunidad", f"{home_nom} o {away_nom} (12)", pm["p_home"] + pm["p_away"], cat.get("dc_12"), None),
         ("Total UNDER 1.5", "Under 1.5 Goles", p_u15, cat.get("under15"), 1.5),
         ("Total OVER 0.5", "Over 0.5 Goles", p_o05, cat.get("over05"), 0.5),

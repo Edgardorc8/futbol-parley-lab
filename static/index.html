@@ -1206,7 +1206,9 @@
       }
 
       const grpH = new Map();
-      (CAL_SEL ? picksDia : (h.picks || []).filter(p => p.resultado && p.resultado !== "PENDIENTE").slice(0, 60)).forEach(x => {
+      const basePicks = (CAL_SEL ? picksDia : (h.picks || []).filter(p => p.resultado && p.resultado !== "PENDIENTE").slice(0, 80))
+        .filter(p => p.resultado && p.resultado !== "PENDIENTE" && p.resultado !== "REVISION_MANUAL");
+      basePicks.forEach(x => {
         const k = `${x.fecha}|${x.liga}|${x.partido}`;
         if (!grpH.has(k)) grpH.set(k, { fecha: x.fecha, liga: x.liga, partido: x.partido, marcador: x.marcador || "—", items: [] });
         grpH.get(k).items.push(x);
@@ -1244,7 +1246,9 @@
     }
 
     function renderLiquidados() {
-      const picks = (HIST?.picks || []).filter(p => p.resultado && p.resultado !== "PENDIENTE");
+      const todosLiq = (HIST?.picks || []).filter(p => p.resultado && p.resultado !== "PENDIENTE");
+      const picks = todosLiq.filter(p => p.resultado !== "REVISION_MANUAL");
+      const revManual = todosLiq.filter(p => p.resultado === "REVISION_MANUAL");
       const liqStats = HIST?.liquidados || {};
       $("v-liq").innerHTML = `
         ${renderResumenDiaYCalendarioHtml()}
@@ -1269,6 +1273,7 @@
               </tbody>
             </table>
           </div>
+          ${revManual.length ? `<details style="margin-top:10px"><summary class="mut" style="cursor:pointer;font-size:11.5px">Ver ${revManual.length} registros sin cuota o en revisión manual (Hándicap sin cuota / Pago Anticipado 2G)</summary><div class="mut" style="font-size:11px;margin-top:6px">${revManual.slice(0, 25).map(p => `${esc(p.fecha)} · ${esc(p.partido)} · ${esc(p.mercado)} (${esc(p.marcador || "—")})`).join("<br>")}</div></details>` : ""}
         </div>`;
     }
 
