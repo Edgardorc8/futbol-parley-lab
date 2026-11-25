@@ -194,92 +194,102 @@ def _resumir_equipo_l5(nombre: str, l5: list[dict], stats_temp: dict, condicion_
     }
 
 
-def construir_analisis_previo(a: dict) -> dict:
-    """Construye el análisis previo comprensible del partido (forma reciente, goles y conclusión)."""
+def _frase_momento_equipo(eq: dict, es_local: bool) -> str:
+    """Describe el momento real del equipo en lenguaje futbolístico natural y sin plantillas robóticas."""
+    nom = eq.get("equipo") or ("Local" if es_local else "Visitante")
+    n = int(eq.get("partidos_disponibles") or 0)
+    if n == 0:
+        return f"{nom} no cuenta con partidos recientes registrados para evaluar su racha."
+    v, e, d = int(eq.get("victorias") or 0), int(eq.get("empates") or 0), int(eq.get("derrotas") or 0)
+    gf, gc = int(eq.get("goles_anotados") or 0), int(eq.get("goles_recibidos") or 0)
+    if v >= 4:
+        return f"{nom} atraviesa una gran racha con {v} victorias en sus últimos {n} encuentros ({gf} goles a favor)."
+    if v >= 3 and d == 0:
+        return f"{nom} llega invicto en sus últimos {n} compromisos ({v} triunfos y {e} empates)."
+    if d >= 3:
+        return f"{nom} viene golpeado tras caer en {d} de sus últimos {n} partidos y ha sufrido atrás ({gc} goles recibidos)."
+    if int(eq.get("porterias_cero") or 0) >= 3:
+        return f"{nom} se apoya en el orden defensivo, con {eq['porterias_cero']} porterías a cero recientes."
+    if gf >= n * 2:
+        return f"{nom} llega con pegada arriba ({gf} goles en {n} partidos), aunque concede espacios."
+    return f"{nom} muestra un paso irregular ({v}V-{e}E-{d}P en {n} encuentros)."
+
+
+def construir_analisis_previo(a: dict, enriq: dict | None = None) -> dict:
+    """Construye una lectura futbolística natural y sencilla del partido (sin jerga estadística repetitiva)."""
     g = a.get("g") or {}
     sh = a.get("sh") or {}
     sa = a.get("sa") or {}
     proy = a.get("proy") or {}
+    enr = enriq or {}
     home_nom = (g.get("home") or {}).get("nombre") or "Local"
     away_nom = (g.get("away") or {}).get("nombre") or "Visitante"
 
     loc = _resumir_equipo_l5(home_nom, a.get("l5h") or [], sh, "Local")
     vis = _resumir_equipo_l5(away_nom, a.get("l5a") or [], sa, "Visita")
 
-    frases: list[str] = []
     nh, na = loc["partidos_disponibles"], vis["partidos_disponibles"]
-
     if nh > 0 and na > 0:
-        if loc["promedio_goles_anotados"] > vis["promedio_goles_anotados"] + 0.25:
-            frases.append(
-                f"{home_nom} llega con mayor producción ofensiva reciente ({loc['promedio_goles_anotados']:.2f} vs {vis['promedio_goles_anotados']:.2f} goles/PJ)."
-            )
-        elif vis["promedio_goles_anotados"] > loc["promedio_goles_anotados"] + 0.25:
-            frases.append(
-                f"{away_nom} llega con mayor producción ofensiva reciente ({vis['promedio_goles_anotados']:.2f} vs {loc['promedio_goles_anotados']:.2f} goles/PJ)."
-            )
-        else:
-            frases.append(
-                f"Rendimiento ofensivo reciente parejo ({loc['promedio_goles_anotados']:.2f} vs {vis['promedio_goles_anotados']:.2f} goles/PJ)."
-            )
-
-        if vis["promedio_goles_recibidos"] > loc["promedio_goles_recibidos"] + 0.25:
-            frases.append(
-                f"{away_nom} ha concedido más goles en sus últimos {na} partidos ({vis['goles_recibidos']} recibidos, {vis['promedio_goles_recibidos']:.2f}/PJ)."
-            )
-        elif loc["promedio_goles_recibidos"] > vis["promedio_goles_recibidos"] + 0.25:
-            frases.append(
-                f"{home_nom} ha mostrado mayor fragilidad atrás en sus últimos {nh} partidos ({loc['goles_recibidos']} recibidos, {loc['promedio_goles_recibidos']:.2f}/PJ)."
-            )
-
         tot_muestra = nh + na
         tot_o25 = loc["over_25"] + vis["over_25"]
         tot_u25 = loc["under_25"] + vis["under_25"]
-        tot_btts = loc["btts_si"] + vis["btts_si"]
         if tot_o25 >= math.ceil(tot_muestra * 0.6):
             tendencia_goles = "Tendencia alta de goles"
-            frases.append(f"Los resultados recientes apuntan a partido con goles ({tot_o25}/{tot_muestra} encuentros con Over 2.5).")
         elif tot_u25 >= math.ceil(tot_muestra * 0.6):
             tendencia_goles = "Tendencia cerrada / pocos goles"
-            frases.append(f"Los resultados recientes apuntan a ritmo contenido ({tot_u25}/{tot_muestra} encuentros con Under 2.5).")
         else:
             tendencia_goles = "Tendencia equilibrada"
-            frases.append(f"Tendencia mixta de goles ({tot_o25} Over 2.5 y {tot_u25} Under 2.5 en {tot_muestra} juegos).")
-
-        if tot_btts >= math.ceil(tot_muestra * 0.6):
-            frases.append(f"El contexto favorece ambos equipos marcando ({tot_btts}/{tot_muestra} con BTTS SÍ).")
-        elif loc["porterias_cero"] + vis["porterias_cero"] >= math.ceil(tot_muestra * 0.45):
-            frases.append(
-                f"Presencia frecuente de porterías a cero ({loc['porterias_cero'] + vis['porterias_cero']}/{tot_muestra} partidos)."
-            )
     else:
         tendencia_goles = "Datos recientes insuficientes"
-        frases.append(
-            f"Muestra reciente incompleta ({home_nom}: {nh} partidos, {away_nom}: {na} partidos); no se completan estadísticas faltantes."
-        )
 
     cal_h = float(proy.get("cal_h") or 0.0)
     cal_a = float(proy.get("cal_a") or 0.0)
     tot_p = float(proy.get("total") or (cal_h + cal_a))
-    if tot_p >= 2.75:
-        escenario = "Se espera un partido abierto"
-    elif tot_p <= 2.25 and tot_p > 0:
-        escenario = "Se espera un partido cerrado"
+
+    partes: list[str] = []
+    claves: list[str] = []
+    estadio = enr.get("estadio") or ""
+    alins = enr.get("alineaciones") or []
+
+    if estadio:
+        partes.append(f"En {estadio}, {_frase_momento_equipo(loc, True)}")
     else:
-        escenario = "Se espera un partido equilibrado"
+        partes.append(_frase_momento_equipo(loc, True))
+    partes.append(_frase_momento_equipo(vis, False))
+
+    if len(alins) == 2 and alins[0].get("formacion") and alins[1].get("formacion"):
+        f_txt = f"Planteamiento táctico: {alins[0]['equipo']} ({alins[0]['formacion']}) frente a {alins[1]['equipo']} ({alins[1]['formacion']})."
+        partes.append(f_txt)
+        claves.append(f_txt)
+
     if cal_h - cal_a >= 0.45:
-        escenario += f" con ventaja proyectada para {home_nom}."
+        claves.append(f"Iniciativa esperada para {home_nom} jugando en casa.")
     elif cal_a - cal_h >= 0.45:
-        escenario += f" con ventaja proyectada para {away_nom}."
+        claves.append(f"{away_nom} llega con mayor peso ofensivo pese a jugar fuera.")
     else:
-        escenario += "."
-    frases.append(escenario)
+        claves.append("Duelo parejo donde los detalles y la eficacia en las áreas pesarán mucho.")
+
+    if tot_p >= 2.75:
+        partes.append("El cruce apunta a un partido dinámico con llegadas en ambas áreas.")
+        claves.append("Ritmo alto: ambos perfiles invitan a un encuentro con ocasiones.")
+    elif tot_p <= 2.20 and tot_p > 0:
+        partes.append("Todo apunta a un encuentro táctico, más cerrado y de pocos espacios.")
+        claves.append("Ritmo bajo: defensas protagonistas y margen reducido de gol.")
+    else:
+        partes.append("Se perfila un choque disputado con fases alternas de dominio.")
+        claves.append("Ritmo medio: partido equilibrado sin tendencia extrema.")
+
+    if proy.get("fat_h"):
+        claves.append(f"Atención al desgaste físico de {home_nom} ({a.get('dias_h')} días de descanso).")
+    if proy.get("fat_a"):
+        claves.append(f"Atención al desgaste físico de {away_nom} ({a.get('dias_a')} días de descanso).")
 
     return {
         "local": loc,
         "visitante": vis,
         "tendencia_goles": tendencia_goles,
-        "conclusion": " ".join(frases),
+        "claves_partido": claves,
+        "conclusion": " ".join(partes),
     }
 
 
@@ -856,6 +866,10 @@ def _construir_analisis_modal(a: dict, perfil: dict, analisis_previo: dict, merc
         "A_como_llegan": {
             "local": analisis_previo.get("local"),
             "visitante": analisis_previo.get("visitante"),
+            "claves_partido": analisis_previo.get("claves_partido") or [],
+            "estadio": enriq.get("estadio") or "",
+            "arbitro": enriq.get("arbitro") or "",
+            "alineaciones": enriq.get("alineaciones") or [],
             "h2h": enriq.get("h2h") or [],
             "fuentes_api": enriq.get("fuentes") or [],
             "datos_no_disponibles": enriq.get("datos_no_disponibles") or [],
@@ -899,8 +913,13 @@ def construir_centro_pronosticos(analisis: list[dict], riesgo: dict) -> dict:
 
     for a in analisis or []:
         g = a.get("g") or {}
+        try:
+            enriq = EA.enriquecer_partido(a)
+        except Exception:
+            enriq = {"costo_api": "$0 permanente", "fuentes": [], "estadio": "", "arbitro": "", "alineaciones": [], "h2h": [], "datos_no_disponibles": []}
+
         perfil = construir_perfil_partido(a)
-        analisis_previo = construir_analisis_previo(a)
+        analisis_previo = construir_analisis_previo(a, enriq=enriq)
         mercados_eval = []
 
         for s in a.get("sel") or []:
@@ -951,11 +970,6 @@ def construir_centro_pronosticos(analisis: list[dict], riesgo: dict) -> dict:
         pick_duro = seleccionar_pick_duro_partido(a, mercados_eval, analisis_previo)
         if pick_duro.get("disponible"):
             picks_duros_partidos.append(pick_duro)
-
-        try:
-            enriq = EA.enriquecer_partido(a)
-        except Exception:
-            enriq = {"costo_api": "$0 permanente", "fuentes": [], "h2h": [], "datos_no_disponibles": []}
 
         mejor = mercados_eval[0] if mercados_eval else None
         estado_tarjeta = determinar_estado_tarjeta(mercados_eval, pick_duro)

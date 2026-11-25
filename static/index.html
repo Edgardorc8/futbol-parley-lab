@@ -740,26 +740,36 @@
       ).join("") || `<div class="mut" style="font-size:11px">Sin cuotas disponibles en este apartado.</div>`;
 
       const loc = ap.local || {}, vis = ap.visitante || {};
-      const h2h = (am.A_como_llegan?.h2h || []);
-      const fuentes = (am.A_como_llegan?.fuentes_api || []);
+      const aSec = am.A_como_llegan || {};
+      const h2h = aSec.h2h || [];
+      const alins = aSec.alineaciones || [];
+      const claves = aSec.claves_partido || ap.claves_partido || [];
+      const estadio = aSec.estadio || "";
+      const arbitro = aSec.arbitro || "";
+      const fuentes = aSec.fuentes_api || [];
       $("modal-analisis-body").innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
           <div>
-            <div class="mut">${esc(card.liga_nombre)} · ${esc(card.hora)}</div>
+            <div class="mut">${esc(card.liga_nombre)} · ${esc(card.hora)}${estadio ? ` · 🏟️ ${esc(estadio)}` : ""}${arbitro ? ` · Árbitro: ${esc(arbitro)}` : ""}</div>
             <h2 style="margin:0">${esc(card.partido)}</h2>
           </div>
           <button onclick="cerrarModal()">✕ Cerrar</button>
         </div>
         <div style="display:grid;gap:10px">
           <div class="card">
-            <b>A. ANÁLISIS DEL PARTIDO — Cómo llegan</b>
-            <div class="mut" style="margin-top:6px;font-size:12px;color:#e2e8f0">${esc(ap.conclusion || "Análisis reciente disponible para ambos equipos.")}</div>
-            <div class="grid2" style="margin-top:8px;gap:8px;font-size:11.5px">
-              <div><b>${esc(loc.equipo || "Local")}:</b> ${loc.partidos_disponibles || 0}/5 PJ · ${loc.victorias || 0}V-${loc.empates || 0}E-${loc.derrotas || 0}P · ${loc.goles_anotados || 0}:${loc.goles_recibidos || 0} goles ${loc.rendimiento_condicion ? `(Local: ${loc.rendimiento_condicion.victorias}V-${loc.rendimiento_condicion.empates}E-${loc.rendimiento_condicion.derrotas}P)` : ""}</div>
-              <div><b>${esc(vis.equipo || "Visita")}:</b> ${vis.partidos_disponibles || 0}/5 PJ · ${vis.victorias || 0}V-${vis.empates || 0}E-${vis.derrotas || 0}P · ${vis.goles_anotados || 0}:${vis.goles_recibidos || 0} goles ${vis.rendimiento_condicion ? `(Visita: ${vis.rendimiento_condicion.victorias}V-${vis.rendimiento_condicion.empates}E-${vis.rendimiento_condicion.derrotas}P)` : ""}</div>
+            <b>A. ANÁLISIS DEL PARTIDO — Contexto y Alineaciones</b>
+            <div class="mut" style="margin-top:6px;font-size:12.5px;color:#e2e8f0">${esc(ap.conclusion || "Lectura previa del encuentro.")}</div>
+            ${claves.length ? `<ul style="margin:8px 0 4px 18px;padding:0;font-size:11.5px;color:#cbd5e1">${claves.map(k => `<li style="margin-bottom:3px">${esc(k)}</li>`).join("")}</ul>` : ""}
+            <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)">
+              <b style="font-size:11.5px">📋 Alineaciones y Formaciones</b>
+              ${alins.length ? `<div class="grid2" style="margin-top:6px;gap:8px;font-size:11.5px">${alins.map(al => `
+                <div style="background:rgba(15,23,42,.5);padding:7px;border-radius:8px;border:1px solid #1e293b">
+                  <div><b>${esc(al.equipo)}</b> ${al.formacion ? `<span class="tag info">${esc(al.formacion)}</span>` : ""}</div>
+                  <div class="mut" style="margin-top:4px;line-height:1.4">${al.titulares?.length ? esc(al.titulares.join(", ")) : "Titulares por confirmar."}</div>
+                </div>`).join("")}</div>` : `<div class="mut" style="font-size:11.5px;margin-top:4px">Alineaciones oficiales pendientes (se publican aprox. 1 hora antes del inicio del partido).</div>`}
             </div>
-            ${h2h.length ? `<div class="mut" style="font-size:11px;margin-top:6px"><b>H2H reciente:</b> ${h2h.slice(0,3).map(h => `${esc(h.fecha)} ${esc(h.local)} ${esc(h.marcador)} ${esc(h.visitante)}`).join(" · ")}</div>` : ""}
-            ${fuentes.length ? `<div class="mut" style="font-size:10.5px;margin-top:4px">Fuentes ($0): ${fuentes.map(f => `${esc(f.proveedor)} (${esc(f.estado)})`).join(", ")}</div>` : ""}
+            ${h2h.length ? `<div class="mut" style="font-size:11px;margin-top:6px"><b>Antecedentes directos (H2H):</b> ${h2h.slice(0,3).map(h => `${esc(h.fecha)} ${esc(h.local)} ${esc(h.marcador)} ${esc(h.visitante)}`).join(" · ")}</div>` : ""}
+            ${fuentes.length ? `<div class="mut" style="font-size:10.5px;margin-top:4px">Fuente ($0): ${fuentes.map(f => `${esc(f.proveedor)} (${esc(f.estado)})`).join(", ")}</div>` : ""}
           </div>
           <div class="card" style="border-left-color:var(--info)">
             <b>B. ¿CÓMO SE ESPERA QUE SEA EL PARTIDO?</b>

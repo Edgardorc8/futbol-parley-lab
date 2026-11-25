@@ -183,10 +183,10 @@ def _norm_txt(s: str) -> str:
 
 
 def obtener_enriquecimiento_espn_partido(slug: str, event_id: str | None) -> dict | None:
-    """Consulta resumen público gratuito ($0 sin clave) de ESPN para estadísticas tácticas reales si existen."""
+    """Consulta resumen público gratuito ($0 sin clave) de ESPN: alineaciones, formaciones, sede y H2H."""
     if not slug or not event_id:
         return None
-    clave = f"espn_summary:{slug}:{event_id}"
+    clave = f"espn_summary_v2:{slug}:{event_id}"
     cached = leer_cache_enriquecimiento(clave)
     if cached and cached["fresco"]:
         return cached
@@ -194,7 +194,28 @@ def obtener_enriquecimiento_espn_partido(slug: str, event_id: str | None) -> dic
     data = _http_json_seguro(url, {"User-Agent": "FutbolParleyLab/3.0"}, "espn_public", 2000)
     if not data:
         return cached
-    # Extraer H2H si ESPN lo incluye en el resumen público
+
+    gi = data.get("gameInfo") or {}
+    estadio = (gi.get("venue") or {}).get("fullName") or ""
+    arbitros = [o.get("fullName") for o in (gi.get("officials") or []) if o.get("fullName")]
+
+    alineaciones = []
+    for ro in (data.get("rosters") or [])[:2]:
+        tm = (ro.get("team") or {}).get("displayName") or ""
+        form = ro.get("formation") or ""
+        titulares = [
+            (p.get("athlete") or {}).get("displayName")
+            for p in (ro.get("roster") or [])
+            if p.get("starter") and (p.get("athlete") or {}).get("displayName")
+        ]
+        if tm and (form or titulares):
+            alineaciones.append({
+                "equipo": tm,
+                "formacion": form,
+                "titulares": titulares[:11],
+                "confirmada": len(titulares) >= 7,
+            })
+
     h2h_raw = data.get("headToHeadGames") or []
     h2h_list = []
     for blk in h2h_raw:
@@ -205,7 +226,11 @@ def obtener_enriquecimiento_espn_partido(slug: str, event_id: str | None) -> dic
                 "local": (ev.get("homeTeam") or {}).get("displayName") or "",
                 "visitante": (ev.get("awayTeam") or {}).get("displayName") or "",
             })
+
     payload = {
+        "estadio": estadio,
+        "arbitro": arbitros[0] if arbitros else "",
+        "alineaciones": alineaciones,
         "h2h": h2h_list,
         "fuente_costo": "$0 permanente (ESPN Public Site API)",
     }
@@ -260,7 +285,11 @@ def enriquecer_partido(a: dict) -> dict:
     espn_res = obtener_enriquecimiento_espn_partido(slug, g.get("id"))
     fd_res = obtener_standings_football_data(slug)
 
-    h2h = (espn_res or {}).get("datos", {}).get("h2h") or []
+    espn_d = (espn_res or {}).get("datos") or {}
+    h2h = espn_d.get("h2h") or []
+    alineaciones = espn_d.get("alineaciones") or []
+    estadio = espn_d.get("estadio") or ""
+    arbitro = espn_d.get("arbitro") or ""
     fd_eqs = (fd_res or {}).get("datos", {}).get("equipos") or {}
     fd_home = fd_eqs.get(_norm_txt(home_nom))
     fd_away = fd_eqs.get(_norm_txt(away_nom))
@@ -274,14 +303,17 @@ def enriquecer_partido(a: dict) -> dict:
     return {
         "costo_api": "$0 permanente",
         "fuentes": fuentes,
+        "estadio": estadio,
+        "arbitro": arbitro,
+        "alineaciones": alineaciones,
         "h2h": h2h,
         "standings_fd_home": fd_home,
         "standings_fd_away": fd_away,
         "datos_no_disponibles": [
             d for d, ok in (
                 ("Enfrentamientos directos (H2H)", bool(h2h)),
+                ("Alineaciones oficiales prepartido", bool(alineaciones)),
                 ("xG / xGA oficial de proveedor externo", False),
-                ("Alineaciones confirmadas prepartido", False),
             ) if not ok
         ],
     }
