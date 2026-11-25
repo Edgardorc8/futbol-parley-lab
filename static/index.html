@@ -649,7 +649,8 @@
     }
 
     function _seleccionPorFiltro(card, filtro) {
-      const mkts = (card.mercados || []).filter(m =>
+      const todos = card.mercados || [];
+      const directos = todos.filter(m =>
         m.cuota_ejecutable != null &&
         Number(m.cuota_ejecutable) > 1.0 &&
         !["SINTETICA", "ESTIMADA", "OBSOLETA"].includes(String(m.tipo_cuota || "").toUpperCase())
@@ -657,15 +658,14 @@
       if (filtro === "TODOS") {
         return card.pick_duro?.disponible ? card.pick_duro : null;
       }
-      let pool = mkts;
-      if (filtro === "1X2") pool = mkts.filter(m => String(m.mercado || "") === "1X2");
-      else if (filtro === "DOBLE") pool = mkts.filter(m => String(m.mercado || "").toUpperCase().includes("DOBLE"));
-      else if (filtro === "OVER") pool = mkts.filter(m => String(m.mercado || "").toUpperCase().includes("OVER"));
-      else if (filtro === "UNDER") pool = mkts.filter(m => String(m.mercado || "").toUpperCase().includes("UNDER"));
-      else if (filtro === "BTTS") pool = mkts.filter(m => String(m.mercado || "").toUpperCase().includes("AMBOS MARCAN"));
-      else if (filtro === "HANDICAP") pool = mkts.filter(m => String(m.mercado || "").toUpperCase().includes("HÁNDICAP") || String(m.mercado || "").toUpperCase().includes("HANDICAP"));
+      let pool = directos;
+      if (filtro === "1X2") pool = directos.filter(m => String(m.mercado || "") === "1X2");
+      else if (filtro === "DOBLE") pool = todos.filter(m => String(m.mercado || "").toUpperCase().includes("DOBLE") && m.probabilidad != null);
+      else if (filtro === "OVER") pool = directos.filter(m => String(m.mercado || "").toUpperCase().includes("OVER"));
+      else if (filtro === "UNDER") pool = directos.filter(m => String(m.mercado || "").toUpperCase().includes("UNDER"));
+      else if (filtro === "BTTS") pool = directos.filter(m => String(m.mercado || "").toUpperCase().includes("AMBOS MARCAN"));
+      else if (filtro === "HANDICAP") pool = todos.filter(m => (String(m.mercado || "").toUpperCase().includes("HÁNDICAP") || String(m.mercado || "").toUpperCase().includes("HANDICAP")) && m.probabilidad != null);
       if (!pool.length) return null;
-      // Ordenar por mayor probabilidad real del tipo de apuesta elegido
       return [...pool].sort((a, b) => (Number(b.probabilidad || 0) - Number(a.probabilidad || 0)) || (Number(b.ev_real || -9) - Number(a.ev_real || -9)))[0];
     }
 
@@ -725,7 +725,7 @@
                     ${c.away?.logo ? `<img class="logo" src="${esc(c.away.logo)}" alt="">` : ""}
                     <span>${esc(c.away?.nombre || "")}</span>
                   </div>
-                  ${sel ? `<div style="display:flex;align-items:center;gap:6px"><span class="tag ok">${fmtPct(sel.probabilidad)}</span><span class="odds-pill ${enTicket ? "active" : ""}">@${fmtCuota(sel.cuota_ejecutable)}</span></div>` : `<span class="tag mut-tag">Sin cuota</span>`}
+                  ${sel ? `<div style="display:flex;align-items:center;gap:6px"><span class="tag ok">${fmtPct(sel.probabilidad)}</span>${sel.cuota_ejecutable != null ? `<span class="odds-pill ${enTicket ? "active" : ""}">@${fmtCuota(sel.cuota_ejecutable)}</span>` : (sel.cuota_referencia != null ? `<span class="tag purp">Ref. @${fmtCuota(sel.cuota_referencia)}</span>` : `<span class="tag mut-tag">Solo prob.</span>`)}</div>` : `<span class="tag mut-tag">Sin cuota</span>`}
                 </div>
                 <div style="margin-top:8px;padding-top:8px;border-top:1px solid #1e293b;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
                   ${sel ? `
@@ -735,7 +735,7 @@
                     </div>` : `<div class="mut" style="flex:1">Sin cuota directa disponible para este partido.</div>`}
                   <div style="display:flex;gap:6px;flex-wrap:wrap">
                     <button onclick="abrirModalPartido('${esc(c.game_id)}')">Ver por qué</button>
-                    ${sel ? `<button class="${enTicket ? "on" : "btn-ok"}" onclick="toggleCarritoAutorizado('${esc(pdKey)}')">${enTicket ? "✓ En Ticket" : "+ Ticket"}</button>` : ""}
+                    ${sel && sel.cuota_ejecutable != null ? `<button class="${enTicket ? "on" : "btn-ok"}" onclick="toggleCarritoAutorizado('${esc(pdKey)}')">${enTicket ? "✓ En Ticket" : "+ Ticket"}</button>` : ""}
                   </div>
                 </div>
               </div>`;
@@ -1102,10 +1102,37 @@
         </div>`;
     }
 
+    function renderTablaPorMercadoHtml() {
+      const pm = HIST?.por_mercado || [];
+      if (!pm.length) return "";
+      return `
+        <div class="panel">
+          <h2><span>📊 Rendimiento Histórico por Mercado (Over 2.5, Under 2.5, BTTS, Doble, Hándicap)</span><span class="mut">Base de datos completa</span></h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Mercado</th><th>Ganadas</th><th>Perdidas</th><th>Pendientes</th><th>% Acierto</th><th>Prob. Esp.</th><th>ROI</th><th>Beneficio (u)</th></tr></thead>
+              <tbody>
+                ${pm.map(m => `<tr>
+                  <td><b>${esc(m.mercado)}</b></td>
+                  <td class="pos">${m.ganadas ?? 0}</td>
+                  <td class="neg">${m.perdidas ?? 0}</td>
+                  <td class="mut">${m.pendientes ?? 0}</td>
+                  <td><b>${m.acierto != null ? (Number(m.acierto)*100).toFixed(1)+"%" : "—"}</b></td>
+                  <td class="mut">${m.prob_esperada != null ? (Number(m.prob_esperada)*100).toFixed(1)+"%" : "—"}</td>
+                  <td class="${(m.roi ?? 0)>=0?"pos":"neg"}">${m.roi != null ? (Number(m.roi)*100).toFixed(1)+"%" : "—"}</td>
+                  <td class="${(m.beneficio_u ?? 0)>=0?"pos":"neg"}"><b>${m.beneficio_u != null ? `${Number(m.beneficio_u)>=0?"+":""}${Number(m.beneficio_u).toFixed(2)}u` : "—"}</b></td>
+                </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
     function renderLiquidados() {
       const picks = (HIST?.picks || []).filter(p => p.resultado && p.resultado !== "PENDIENTE");
       const liqStats = HIST?.liquidados || {};
       $("v-liq").innerHTML = `
+        ${renderTablaPorMercadoHtml()}
         <div class="panel">
           <h2><span>⚖️ Picks Liquidados (${picks.length})</span><span class="mut">Beneficio teórico (1u/pick): ${liqStats.beneficio_u ?? "SIN DATOS"}u</span></h2>
           <div class="table-wrap">
@@ -1133,8 +1160,22 @@
       const cr = HIST?.clv_resumen || {};
       const cc = cr.clv_cuota || {};
       const cp = cr.clv_prob || {};
+      const fHoy = JORNADA?.fecha || JORNADA?.fecha_operativa || "";
+      const picksHoy = (HIST?.picks || []).filter(p => String(p.fecha || "") === String(fHoy) && p.resultado && p.resultado !== "PENDIENTE");
       const picksClv = (HIST?.picks || []).filter(p => p.cuota_cierre != null || p.clv_cuota_pct != null);
       $("v-clv").innerHTML = `
+        <div class="panel">
+          <h2><span>📅 Picks Liquidados de la Jornada (${esc(fHoy || "Hoy")}: ${picksHoy.length})</span><span class="mut">Ganados y perdidos registrados</span></h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Partido</th><th>Mercado / Sel.</th><th>Cuota</th><th>Marcador</th><th>Estado</th></tr></thead>
+              <tbody>
+                ${picksHoy.length ? picksHoy.map(p => `<tr><td><b>${esc(p.partido)}</b></td><td>${esc(p.mercado_canonico || p.mercado)}<div class="mut">${esc(p.seleccion)}</div></td><td>${fmtCuota(p.cuota_tomada ?? p.cuota)}</td><td>${esc(p.marcador || "—")}</td><td>${badgeLiquidacion(p.resultado)}</td></tr>`).join("") : `<tr><td colspan="5" class="mut">Sin picks liquidados todavía para ${esc(fHoy || "hoy")}.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        ${renderTablaPorMercadoHtml()}
         <div class="panel">
           <h2><span>📈 Módulo CLV</span><span class="mut">CLV_prob = P_cierre_novig - P_entrada_novig</span></h2>
           <div class="grid2" style="margin-bottom:10px">

@@ -512,18 +512,9 @@ def _nivel_confianza(m: dict) -> str | None:
 
 
 def seleccionar_pick_duro_partido(a: dict, mercados_eval: list[dict], analisis_previo: dict) -> dict:
-    """Selecciona el PICK DURO individual del partido evaluando todos los mercados con cuota real sin descartar todo."""
-    candidatos = [m for m in mercados_eval if _es_seleccion_valida_apuesta(m)]
-    if not candidatos:
-        candidatos = [
-            m for m in mercados_eval
-            if _es_candidata_pronostico(m)
-            and (m.get("coherencia") or {}).get("estado") != "CONTRADICCIÓN QUE REQUIERE REVISIÓN"
-        ]
-    if not candidatos:
-        candidatos = [m for m in mercados_eval if _es_candidata_pronostico(m)]
-
-    if not candidatos:
+    """Selecciona el PICK DURO individual priorizando alta probabilidad (>=60%) y cuota útil (>=1.25)."""
+    todos_cands = [m for m in mercados_eval if _es_candidata_pronostico(m)]
+    if not todos_cands:
         return {
             "disponible": False,
             "estado_ejecutabilidad": "NO EJECUTABLE",
@@ -531,9 +522,19 @@ def seleccionar_pick_duro_partido(a: dict, mercados_eval: list[dict], analisis_p
             "alternativa": None,
         }
 
+    sin_contra = [m for m in todos_cands if (m.get("coherencia") or {}).get("estado") != "CONTRADICCIÓN QUE REQUIERE REVISIÓN"]
+    base = sin_contra or todos_cands
+
+    # Prioridad estricta para PICK DURO: nunca elegir un 50% o 19% si existe una selección sólida >=60% con cuota útil >=1.25
+    tier_duro = [m for m in base if float(m.get("probabilidad") or 0.0) >= 0.60 and float(m.get("cuota_ejecutable") or 0.0) >= 1.25]
+    tier_solido = [m for m in base if float(m.get("probabilidad") or 0.0) >= 0.52 and float(m.get("cuota_ejecutable") or 0.0) >= 1.25]
+    tier_prob = [m for m in base if float(m.get("probabilidad") or 0.0) >= 0.55]
+    candidatos = tier_duro or tier_solido or tier_prob or base
+
     candidatos_ord = sorted(
         candidatos,
         key=lambda m: (
+            0 if _es_seleccion_valida_apuesta(m) else 1,
             -_score_pick_duro(m, analisis_previo),
             -(float(m.get("probabilidad") or 0.0)),
             -(float(m.get("ev_real") or -9.0)),
@@ -741,6 +742,53 @@ def _expandir_mercados_catalogo(a: dict, perfil: dict, existentes: list[dict]) -
         it = _mk_extra(mkt, sel_n, pr, cot, ln)
         if it:
             extras.append(it)
+
+    # Doble Oportunidad (Empata o Gana 1X / X2) y Hándicaps (+1.5 / -0.5) como referencia cuando no haya cuota directa
+    def _mk_ref(mercado: str, seleccion: str, prob: float, cot: dict | None = None, linea=None) -> dict | None:
+        if (mercado, seleccion) in ya:
+            return None
+        val_ref = float(cot["valor"]) if (cot and cot.get("valor") and float(cot["valor"]) > 1.0) else None
+        es_dir = bool(cot and cot.get("es_directa") and cot.get("es_fresca") and not cot.get("es_sintetica") and val_ref)
+        return {
+            "game_id": g.get("id"),
+            "partido": g.get("partido"),
+            "liga": g.get("liga"),
+            "liga_nombre": g.get("liga_nombre") or g.get("liga"),
+            "fecha": a.get("fecha") or "",
+            "hora": g.get("hora"),
+            "home": g.get("home") or {},
+            "away": g.get("away") or {},
+            "mercado": mercado,
+            "seleccion": seleccion,
+            "linea": linea,
+            "probabilidad": round(prob, 4),
+            "prob_novig": None,
+            "cuota_ejecutable": val_ref if es_dir else None,
+            "cuota_referencia": val_ref,
+            "bookmaker": (cot or {}).get("bookmaker") or "Referencia 1X2",
+            "fuente_cuota": (cot or {}).get("fuente") or "modelo",
+            "tipo_cuota": "DIRECTA" if es_dir else "SINTETICA",
+            "ev_real": round(prob * val_ref - 1.0, 4) if es_dir else None,
+            "stake_aprobado": 0.0,
+            "autorizado_operativamente": False,
+            "motivos_bloqueo": [] if es_dir else ["CUOTA_REFERENCIAL_NO_DIRECTA"],
+            "coherencia": {"estado": "COHERENTE" if es_dir else "NO EVALUABLE", "explicacion": "Probabilidad derivada de la matriz del partido."},
+            "clasificacion": "INTERESANTE" if es_dir else "DESCARTADA",
+            "confianza_pct": round(prob * 100.0, 1),
+            "proyeccion_total": perfil["goles_esperados_totales"],
+        }
+
+    p_h_p15 = sum(mat[i][j] for i in range(n) for j in range(n) if (i + 1.5) > j)
+    p_a_p15 = sum(mat[i][j] for i in range(n) for j in range(n) if (j + 1.5) > i)
+    for mkt_r, sel_r, pr_r, cot_r, ln_r in (
+        ("Doble Oportunidad", f"{home_nom} o Empate (1X)", pm["p_1x"], cat.get("dc_1x"), None),
+        ("Doble Oportunidad", f"{away_nom} o Empate (X2)", pm["p_x2"], cat.get("dc_x2"), None),
+        ("Hándicap +1.5", f"{home_nom} +1.5", p_h_p15, cat.get("ah_home_p15"), 1.5),
+        ("Hándicap +1.5", f"{away_nom} +1.5", p_a_p15, cat.get("ah_away_p15"), 1.5),
+    ):
+        it_r = _mk_ref(mkt_r, sel_r, pr_r, cot_r, ln_r)
+        if it_r:
+            extras.append(it_r)
     return extras
 
 
