@@ -250,6 +250,7 @@ def construir_analisis_previo(a: dict, enriq: dict | None = None) -> dict:
     claves: list[str] = []
     estadio = enr.get("estadio") or ""
     alins = enr.get("alineaciones") or []
+    figuras = enr.get("figuras") or []
 
     if estadio:
         partes.append(f"En {estadio}, {_frase_momento_equipo(loc, True)}")
@@ -258,9 +259,19 @@ def construir_analisis_previo(a: dict, enriq: dict | None = None) -> dict:
     partes.append(_frase_momento_equipo(vis, False))
 
     if len(alins) == 2 and alins[0].get("formacion") and alins[1].get("formacion"):
-        f_txt = f"Planteamiento táctico: {alins[0]['equipo']} ({alins[0]['formacion']}) frente a {alins[1]['equipo']} ({alins[1]['formacion']})."
+        etq_f = "Alineaciones confirmadas" if alins[0].get("confirmada") else "Esquemas habituales (último XI oficial)"
+        f_txt = f"{etq_f}: {alins[0]['equipo']} ({alins[0]['formacion']}) frente a {alins[1]['equipo']} ({alins[1]['formacion']})."
         partes.append(f_txt)
         claves.append(f_txt)
+
+    if figuras:
+        nom_figs = []
+        for fg in figuras[:2]:
+            jlist = [x["jugador"] for x in (fg.get("lideres") or [])[:2]]
+            if jlist:
+                nom_figs.append(f"{fg['equipo']} ({', '.join(dict.fromkeys(jlist))})")
+        if nom_figs:
+            claves.append("Figuras a seguir en el torneo: " + " vs ".join(nom_figs) + ".")
 
     if cal_h - cal_a >= 0.45:
         claves.append(f"Iniciativa esperada para {home_nom} jugando en casa.")
@@ -284,12 +295,28 @@ def construir_analisis_previo(a: dict, enriq: dict | None = None) -> dict:
     if proy.get("fat_a"):
         claves.append(f"Atención al desgaste físico de {away_nom} ({a.get('dias_a')} días de descanso).")
 
+    texto_final = " ".join(partes)
+    txt_ia = EA.redactar_analisis_ia_opcional(
+        f"{g.get('id')}:{a.get('fecha') or ''}",
+        {
+            "partido": g.get("partido"),
+            "estadio": estadio,
+            "local_racha": f"{loc['victorias']}V-{loc['empates']}E-{loc['derrotas']}P ({loc['goles_anotados']}:{loc['goles_recibidos']})",
+            "visita_racha": f"{vis['victorias']}V-{vis['empates']}E-{vis['derrotas']}P ({vis['goles_anotados']}:{vis['goles_recibidos']})",
+            "formaciones": [(x.get("equipo"), x.get("formacion"), x.get("estado")) for x in alins],
+            "figuras": figuras,
+            "tendencia_goles": tendencia_goles,
+        },
+    )
+    if txt_ia:
+        texto_final = txt_ia
+
     return {
         "local": loc,
         "visitante": vis,
         "tendencia_goles": tendencia_goles,
         "claves_partido": claves,
-        "conclusion": " ".join(partes),
+        "conclusion": texto_final,
     }
 
 
@@ -939,6 +966,7 @@ def _construir_analisis_modal(a: dict, perfil: dict, analisis_previo: dict, merc
             "estadio": enriq.get("estadio") or "",
             "arbitro": enriq.get("arbitro") or "",
             "alineaciones": enriq.get("alineaciones") or [],
+            "figuras": enriq.get("figuras") or [],
             "h2h": enriq.get("h2h") or [],
             "fuentes_api": enriq.get("fuentes") or [],
             "datos_no_disponibles": enriq.get("datos_no_disponibles") or [],

@@ -182,11 +182,59 @@ def _norm_txt(s: str) -> str:
     return "".join(ch for ch in str(s or "").lower() if ch.isalnum() or ch == " ").strip()
 
 
+def _extraer_rosters_summary(data: dict, estado_etiqueta: str = "CONFIRMADO", fecha_ref: str = "") -> list[dict]:
+    out = []
+    for ro in (data.get("rosters") or [])[:2]:
+        tm_obj = ro.get("team") or {}
+        tm = tm_obj.get("displayName") or ""
+        tid = str(tm_obj.get("id") or "")
+        form = ro.get("formation") or ""
+        titulares = []
+        for p in (ro.get("roster") or []):
+            if not p.get("starter"):
+                continue
+            nom = (p.get("athlete") or {}).get("displayName")
+            if not nom:
+                continue
+            pos = ((p.get("position") or {}).get("abbreviation") or "").upper()
+            titulares.append(f"{nom} ({pos})" if pos else nom)
+        if tm and len(titulares) >= 7:
+            out.append({
+                "equipo": tm,
+                "team_id": tid,
+                "formacion": form,
+                "titulares": titulares[:11],
+                "confirmada": estado_etiqueta == "CONFIRMADO",
+                "estado": estado_etiqueta,
+                "fecha_ref": fecha_ref,
+            })
+    return out
+
+
+def _obtener_ultimo_xi_equipo(slug: str, team_id: str, team_name: str, last_event_id: str, fecha_ref: str) -> dict | None:
+    if not (slug and team_id and last_event_id):
+        return None
+    clave = f"espn_last_xi:{slug}:{team_id}:{last_event_id}"
+    cached = leer_cache_enriquecimiento(clave)
+    if cached and cached["fresco"]:
+        return cached["datos"]
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/summary?event={last_event_id}"
+    data = _http_json_seguro(url, {"User-Agent": "FutbolParleyLab/3.0"}, "espn_public", 2000)
+    if not data:
+        return None
+    ros = _extraer_rosters_summary(data, estado_etiqueta="ULTIMO_XI_REFERENCIA", fecha_ref=fecha_ref)
+    for r in ros:
+        if r.get("team_id") == str(team_id) or _norm_txt(r.get("equipo")) == _norm_txt(team_name):
+            guardar_cache_enriquecimiento(clave, "espn_public", r, estado_dato="REFERENCIA", ttl_segundos=86400)
+            return r
+    return None
+
+
 def obtener_enriquecimiento_espn_partido(slug: str, event_id: str | None) -> dict | None:
-    """Consulta resumen público gratuito ($0 sin clave) de ESPN: alineaciones, formaciones, sede y H2H."""
+    """Consulta resumen público gratuito ($0 sin clave) de ESPN: alineaciones (o último XI), figuras, sede y H2H."""
     if not slug or not event_id:
         return None
-    clave = f"espn_summary_v2:{slug}:{event_id}"
+    clave = f"espn_summary_v3:{slug}:{event_id}"
     cached = leer_cache_enriquecimiento(clave)
     if cached and cached["fresco"]:
         return cached
@@ -199,22 +247,42 @@ def obtener_enriquecimiento_espn_partido(slug: str, event_id: str | None) -> dic
     estadio = (gi.get("venue") or {}).get("fullName") or ""
     arbitros = [o.get("fullName") for o in (gi.get("officials") or []) if o.get("fullName")]
 
-    alineaciones = []
-    for ro in (data.get("rosters") or [])[:2]:
-        tm = (ro.get("team") or {}).get("displayName") or ""
-        form = ro.get("formation") or ""
-        titulares = [
-            (p.get("athlete") or {}).get("displayName")
-            for p in (ro.get("roster") or [])
-            if p.get("starter") and (p.get("athlete") or {}).get("displayName")
-        ]
-        if tm and (form or titulares):
-            alineaciones.append({
-                "equipo": tm,
-                "formacion": form,
-                "titulares": titulares[:11],
-                "confirmada": len(titulares) >= 7,
-            })
+    # 1. Alineaciones confirmadas del partido actual
+    alineaciones = _extraer_rosters_summary(data, estado_etiqueta="CONFIRMADO")
+
+    # 2. Si el partido aún no tiene XI confirmado, extraer Último XI oficial desde lastFiveGames
+    if len(alineaciones) < 2:
+        ya_ids = {a.get("team_id") for a in alineaciones}
+        for l5_blk in (data.get("lastFiveGames") or [])[:2]:
+            tm_obj = l5_blk.get("team") or {}
+            tid = str(tm_obj.get("id") or "")
+            tnom = tm_obj.get("displayName") or ""
+            if not tid or tid in ya_ids:
+                continue
+            evs = l5_blk.get("events") or []
+            if evs:
+                last_ev = evs[0]
+                last_id = str(last_ev.get("id") or "")
+                f_ref = str(last_ev.get("gameDate") or "")[:10]
+                xi_ref = _obtener_ultimo_xi_equipo(slug, tid, tnom, last_id, f_ref)
+                if xi_ref:
+                    alineaciones.append(xi_ref)
+
+    # 3. Figuras / Líderes reales del torneo (goleadores y asistidores)
+    figuras = []
+    for l_blk in (data.get("leaders") or [])[:2]:
+        tnom = (l_blk.get("team") or {}).get("displayName") or ""
+        jugs = []
+        for cat_l in (l_blk.get("leaders") or [])[:2]:
+            cat_nom = cat_l.get("displayName") or cat_l.get("name") or ""
+            top_l = (cat_l.get("leaders") or [None])[0]
+            if top_l:
+                jnom = (top_l.get("athlete") or {}).get("displayName") or ""
+                jval = top_l.get("displayValue") or ""
+                if jnom:
+                    jugs.append({"categoria": cat_nom, "jugador": jnom, "detalle": jval})
+        if tnom and jugs:
+            figuras.append({"equipo": tnom, "lideres": jugs})
 
     h2h_raw = data.get("headToHeadGames") or []
     h2h_list = []
@@ -231,10 +299,40 @@ def obtener_enriquecimiento_espn_partido(slug: str, event_id: str | None) -> dic
         "estadio": estadio,
         "arbitro": arbitros[0] if arbitros else "",
         "alineaciones": alineaciones,
+        "figuras": figuras,
         "h2h": h2h_list,
         "fuente_costo": "$0 permanente (ESPN Public Site API)",
     }
     return guardar_cache_enriquecimiento(clave, "espn_public", payload, estado_dato="CONFIRMADO", ttl_segundos=21600)
+
+
+def redactar_analisis_ia_opcional(clave_partido: str, hechos: dict) -> str | None:
+    """Redacción opcional con Gemini API (solo si GEMINI_API_KEY está en .env); 100% basada en hechos reales."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key or not clave_partido:
+        return None
+    ckey = f"gemini_previa:{clave_partido}"
+    cached = leer_cache_enriquecimiento(ckey)
+    if cached and cached["fresco"]:
+        return (cached.get("datos") or {}).get("texto")
+    prompt = (
+        "Eres analista de fútbol. Redacta en español un párrafo claro y natural de 3-4 frases sobre este partido "
+        "usando EXCLUSIVAMENTE los datos proporcionados (no inventes lesiones, fichajes ni cifras): "
+        + json.dumps(hechos, ensure_ascii=False)
+    )
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}"
+    body = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            out = json.loads(resp.read().decode("utf-8"))
+        txt = out["candidates"][0]["content"]["parts"][0]["text"].strip()
+        if txt:
+            guardar_cache_enriquecimiento(ckey, "gemini_api", {"texto": txt}, estado_dato="IA_VERIFICADA", ttl_segundos=43200)
+            return txt
+    except Exception:
+        return None
+    return None
 
 
 def obtener_standings_football_data(slug: str) -> dict | None:
@@ -288,6 +386,7 @@ def enriquecer_partido(a: dict) -> dict:
     espn_d = (espn_res or {}).get("datos") or {}
     h2h = espn_d.get("h2h") or []
     alineaciones = espn_d.get("alineaciones") or []
+    figuras = espn_d.get("figuras") or []
     estadio = espn_d.get("estadio") or ""
     arbitro = espn_d.get("arbitro") or ""
     fd_eqs = (fd_res or {}).get("datos", {}).get("equipos") or {}
@@ -306,6 +405,7 @@ def enriquecer_partido(a: dict) -> dict:
         "estadio": estadio,
         "arbitro": arbitro,
         "alineaciones": alineaciones,
+        "figuras": figuras,
         "h2h": h2h,
         "standings_fd_home": fd_home,
         "standings_fd_away": fd_away,
