@@ -500,18 +500,36 @@
         </div>`;
     }
 
+    function _buscarSeleccionParaCarrito(partido, mercado, seleccion = null) {
+      for (const a of (JORNADA?.partidos || [])) {
+        if (a.g.partido === partido) {
+          for (const s of (a.sel || [])) {
+            if (s.tipo === mercado && (!seleccion || s.seleccion === seleccion)) return { g: a.g, s };
+          }
+        }
+      }
+      for (const c of (CENTRO?.partidos_cards || [])) {
+        if (c.partido === partido) {
+          for (const m of (c.mercados || [])) {
+            if (m.mercado === mercado && (!seleccion || m.seleccion === seleccion)) {
+              return {
+                g: { id: c.game_id, partido: c.partido, home: c.home, away: c.away },
+                s: { tipo: m.mercado, seleccion: m.seleccion, linea_alt: m.linea, mejor_cuota_ejecutable: m.cuota_ejecutable, probabilidad_final: m.probabilidad },
+              };
+            }
+          }
+        }
+      }
+      return null;
+    }
+
     function cargarCombinadaPrincipal(clave) {
       const comb = CENTRO?.[clave];
       if (!comb || !comb.disponible) return;
       CARRITO_SELS.clear();
       for (const pt of (comb.piernas || [])) {
-        for (const a of (JORNADA?.partidos || [])) {
-          if (a.g.partido === pt.partido) {
-            for (const s of (a.sel || [])) {
-              if (s.tipo === pt.mercado) CARRITO_SELS.set(`${pt.partido}|${pt.mercado}`, { g: a.g, s });
-            }
-          }
-        }
+        const found = _buscarSeleccionParaCarrito(pt.partido, pt.mercado, pt.seleccion);
+        if (found) CARRITO_SELS.set(`${pt.partido}|${pt.mercado}`, found);
       }
       TICKET_EVAL = null;
       renderVistaActual();
@@ -711,8 +729,19 @@
       const ap = card.analisis_previo || {};
       const pd = card.pick_duro || {};
       const alt = pd.alternativa;
+      const am = card.analisis_modal || {};
       const pdKey = pd.disponible ? `${card.partido}|${pd.mercado}` : "";
       const enT = pdKey && CARRITO_SELS.has(pdKey);
+      const mktsRow = (arr) => (arr || []).filter(m => m.cuota_ejecutable != null).map(m =>
+        `<div style="display:flex;justify-content:space-between;font-size:11.5px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.06)">
+          <span>${esc(m.seleccion)}</span>
+          <span><b>@${fmtCuota(m.cuota_ejecutable)}</b> · Prob. ${fmtPct(m.probabilidad)}</span>
+        </div>`
+      ).join("") || `<div class="mut" style="font-size:11px">Sin cuotas disponibles en este apartado.</div>`;
+
+      const loc = ap.local || {}, vis = ap.visitante || {};
+      const h2h = (am.A_como_llegan?.h2h || []);
+      const fuentes = (am.A_como_llegan?.fuentes_api || []);
       $("modal-analisis-body").innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
           <div>
@@ -723,20 +752,32 @@
         </div>
         <div style="display:grid;gap:10px">
           <div class="card">
-            <b>ANÁLISIS DEL PARTIDO</b>
-            <div class="mut" style="margin-top:6px;font-size:12.5px;color:#e2e8f0">${esc(ap.conclusion || "Análisis reciente disponible para ambos equipos.")}</div>
+            <b>A. ANÁLISIS DEL PARTIDO — Cómo llegan</b>
+            <div class="mut" style="margin-top:6px;font-size:12px;color:#e2e8f0">${esc(ap.conclusion || "Análisis reciente disponible para ambos equipos.")}</div>
+            <div class="grid2" style="margin-top:8px;gap:8px;font-size:11.5px">
+              <div><b>${esc(loc.equipo || "Local")}:</b> ${loc.partidos_disponibles || 0}/5 PJ · ${loc.victorias || 0}V-${loc.empates || 0}E-${loc.derrotas || 0}P · ${loc.goles_anotados || 0}:${loc.goles_recibidos || 0} goles ${loc.rendimiento_condicion ? `(Local: ${loc.rendimiento_condicion.victorias}V-${loc.rendimiento_condicion.empates}E-${loc.rendimiento_condicion.derrotas}P)` : ""}</div>
+              <div><b>${esc(vis.equipo || "Visita")}:</b> ${vis.partidos_disponibles || 0}/5 PJ · ${vis.victorias || 0}V-${vis.empates || 0}E-${vis.derrotas || 0}P · ${vis.goles_anotados || 0}:${vis.goles_recibidos || 0} goles ${vis.rendimiento_condicion ? `(Visita: ${vis.rendimiento_condicion.victorias}V-${vis.rendimiento_condicion.empates}E-${vis.rendimiento_condicion.derrotas}P)` : ""}</div>
+            </div>
+            ${h2h.length ? `<div class="mut" style="font-size:11px;margin-top:6px"><b>H2H reciente:</b> ${h2h.slice(0,3).map(h => `${esc(h.fecha)} ${esc(h.local)} ${esc(h.marcador)} ${esc(h.visitante)}`).join(" · ")}</div>` : ""}
+            ${fuentes.length ? `<div class="mut" style="font-size:10.5px;margin-top:4px">Fuentes ($0): ${fuentes.map(f => `${esc(f.proveedor)} (${esc(f.estado)})`).join(", ")}</div>` : ""}
           </div>
           <div class="card" style="border-left-color:var(--info)">
-            <b>¿CÓMO SE ESPERA QUE SEA EL PARTIDO?</b>
-            <div class="mut" style="margin-top:6px;font-size:12.5px;color:#e2e8f0">${esc(p.escenario_tactico || p.ritmo_clasificacion || "Encuentro equilibrado")} (${esc(p.ritmo_clasificacion || "Ritmo medio")}).</div>
+            <b>B. ¿CÓMO SE ESPERA QUE SEA EL PARTIDO?</b>
+            <div class="mut" style="margin-top:6px;font-size:12px;color:#e2e8f0">${esc(p.escenario_tactico || p.ritmo_clasificacion || "Encuentro equilibrado")} (${esc(p.ritmo_clasificacion || "Ritmo medio")}) · ${esc(p.contexto_fatiga || "")}</div>
+          </div>
+          <div class="grid2" style="gap:10px">
+            <div class="card"><b>C. Análisis de goles</b><div style="margin-top:6px">${mktsRow(am.C_goles?.mercados)}</div></div>
+            <div class="card"><b>D. Ambos marcan (BTTS)</b><div style="margin-top:6px">${mktsRow(am.D_ambos_marcan?.mercados)}</div></div>
+            <div class="card"><b>E. Ganador directo (1X2)</b><div style="margin-top:6px">${mktsRow(am.E_ganador_directo?.mercados)}</div></div>
+            <div class="card"><b>F. Doble oportunidad y hándicaps</b><div style="margin-top:6px">${mktsRow(am.F_doble_y_handicaps?.mercados)}</div></div>
           </div>
           <div class="card" style="border-left-color:var(--ok)">
-            <b>MEJOR SELECCIÓN</b>
+            <b>G. MEJOR SELECCIÓN</b>
             ${pd.disponible ? `
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px">
                 <div>
                   <b>${esc(pd.mercado)} — ${esc(pd.seleccion)}</b>
-                  <div class="mut" style="margin-top:3px">Cuota: <b>@${fmtCuota(pd.cuota_ejecutable)}</b> (${esc(pd.bookmaker || "—")}) · Probabilidad estimada: <b>${fmtPct(pd.probabilidad)}</b></div>
+                  <div class="mut" style="margin-top:3px">Cuota: <b>@${fmtCuota(pd.cuota_ejecutable)}</b> (${esc(pd.bookmaker || "—")}) · Probabilidad estimada: <b>${fmtPct(pd.probabilidad)}</b> · Riesgo: ${esc(pd.riesgo_principal || "Moderado")}</div>
                   <div class="mut" style="margin-top:3px">${esc(pd.explicacion)}</div>
                 </div>
                 <button class="${enT ? "on" : "btn-ok"}" onclick="toggleCarritoAutorizado('${esc(pdKey)}');abrirModalPartido('${esc(card.game_id)}')">${enT ? "✓ En Ticket" : "+ Agregar al Ticket"}</button>
@@ -785,7 +826,7 @@
           body: JSON.stringify({
             fecha: JORNADA?.fecha,
             stake,
-            patas: items.map(({ g, s }) => ({ partido: g.partido, mercado: s.tipo })),
+            patas: items.map(({ g, s }) => ({ partido: g.partido, mercado: s.tipo, seleccion: s.seleccion })),
           }),
         });
       } catch (_) {}
@@ -979,11 +1020,9 @@
     function toggleCarritoAutorizado(key) {
       if (CARRITO_SELS.has(key)) CARRITO_SELS.delete(key);
       else {
-        for (const a of (JORNADA?.partidos || [])) {
-          for (const s of (a.sel || [])) {
-            if (`${a.g.partido}|${s.tipo}` === key) CARRITO_SELS.set(key, { g: a.g, s });
-          }
-        }
+        const [p, m] = key.split("|");
+        const found = _buscarSeleccionParaCarrito(p, m);
+        if (found) CARRITO_SELS.set(key, found);
       }
       renderVistaActual();
       evaluarManualEnVivo();

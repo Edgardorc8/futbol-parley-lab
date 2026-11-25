@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import math
 
+import enriquecimiento_api as EA
+import motor as M
+
 
 def construir_perfil_partido(a: dict) -> dict:
     """Construye el perfil futbolístico descriptivo del encuentro desde proy, sh, sa y lg."""
@@ -463,7 +466,7 @@ def _alineacion_previa(m: dict, analisis_previo: dict) -> float:
 
 
 def _score_pick_duro(m: dict, analisis_previo: dict) -> float:
-    """Puntaje compuesto multicriterio para PICK DURO (probabilidad, EV, coherencia, forma y riesgo)."""
+    """Puntaje compuesto multicriterio para PICK DURO: equilibra probabilidad, cuota útil, EV y coherencia."""
     prob = float(m.get("probabilidad") or 0.0)
     ev_raw = float(m.get("ev_real") or 0.0)
     ev_bonus = min(0.25, max(-0.08, ev_raw)) * 1.40
@@ -471,9 +474,19 @@ def _score_pick_duro(m: dict, analisis_previo: dict) -> float:
     coh_est = (m.get("coherencia") or {}).get("estado")
     coh_bonus = 0.20 if coh_est == "COHERENTE" else (0.08 if coh_est == "COHERENCIA PARCIAL" else -0.10)
     cuota = float(m.get("cuota_ejecutable") or 1.0)
-    var_pen = 0.08 if cuota > 3.50 else (0.03 if cuota > 2.80 else 0.0)
+    # Penalizar cuotas triviales (< 1.25) para evitar dominio de Over 1.5 @1.04; premiar rango útil 1.45-3.10
+    if cuota < 1.15:
+        util_cuota = -0.45
+    elif cuota < 1.25:
+        util_cuota = -0.25
+    elif 1.45 <= cuota <= 3.10:
+        util_cuota = 0.18
+    elif cuota > 3.80:
+        util_cuota = -0.08
+    else:
+        util_cuota = 0.05
     alin = _alineacion_previa(m, analisis_previo)
-    return round(prob * 0.50 + ev_bonus + val_bonus + coh_bonus + alin - var_pen, 4)
+    return round(prob * 0.45 + ev_bonus + val_bonus + coh_bonus + alin + util_cuota, 4)
 
 
 def _nivel_confianza(m: dict) -> str | None:
@@ -633,8 +646,96 @@ def _construir_combinada(
     }
 
 
+def _expandir_mercados_catalogo(a: dict, perfil: dict, existentes: list[dict]) -> list[dict]:
+    """Evalúa mercados adicionales del catálogo real (1X2 ganador directo, U1.5, O3.5, O0.5, U4.5, DC 12)."""
+    cat = a.get("catalogo_cuotas") or {}
+    if not cat:
+        return []
+    g = a.get("g") or {}
+    proy = a.get("proy") or {}
+    cal_h = float(proy.get("cal_h") or 1.35)
+    cal_a = float(proy.get("cal_a") or 1.15)
+    mat = M.matriz_dixon_coles(cal_h, cal_a)
+    pm = M.probs_matriz(mat)
+    n = len(mat)
+    p_u15 = sum(mat[i][j] for i in range(n) for j in range(n) if i + j <= 1)
+    p_o05 = 1.0 - mat[0][0]
+    p_o35 = sum(mat[i][j] for i in range(n) for j in range(n) if i + j >= 4)
+    p_u45 = sum(mat[i][j] for i in range(n) for j in range(n) if i + j <= 4)
+
+    ya = {(m.get("mercado"), m.get("seleccion")) for m in existentes}
+    home_nom = (g.get("home") or {}).get("nombre") or "Local"
+    away_nom = (g.get("away") or {}).get("nombre") or "Visitante"
+
+    def _mk_extra(mercado: str, seleccion: str, prob: float, cot: dict, linea=None) -> dict | None:
+        if (mercado, seleccion) in ya or not cot:
+            return None
+        if not cot.get("es_directa") or not cot.get("es_fresca") or cot.get("es_sintetica"):
+            return None
+        val = cot.get("valor")
+        if val is None or float(val) <= 1.0:
+            return None
+        cuota = float(val)
+        ev = round(prob * cuota - 1.0, 4)
+        s_tmp = {
+            "tipo": mercado,
+            "seleccion": seleccion,
+            "linea_alt": linea,
+            "mejor_cuota_ejecutable": cuota,
+            "tipo_cuota": "DIRECTA",
+            "probabilidad_final": round(prob, 4),
+        }
+        coh = evaluar_coherencia_mercado(a, s_tmp)
+        aut_op = ev >= 0.02 and prob >= 0.42 and cuota >= 1.25
+        return {
+            "game_id": g.get("id"),
+            "partido": g.get("partido"),
+            "liga": g.get("liga"),
+            "liga_nombre": g.get("liga_nombre") or g.get("liga"),
+            "fecha": a.get("fecha") or "",
+            "hora": g.get("hora"),
+            "home": g.get("home") or {},
+            "away": g.get("away") or {},
+            "mercado": mercado,
+            "seleccion": seleccion,
+            "linea": linea,
+            "probabilidad": round(prob, 4),
+            "prob_novig": None,
+            "cuota_ejecutable": cuota,
+            "bookmaker": cot.get("bookmaker"),
+            "fuente_cuota": cot.get("fuente"),
+            "tipo_cuota": "DIRECTA",
+            "ev_real": ev,
+            "stake_aprobado": 1.5 if aut_op else 0.0,
+            "autorizado_operativamente": aut_op,
+            "motivos_bloqueo": [] if aut_op else (["EV_NO_POSITIVO"] if ev <= 0 else ["CANDIDATA_EVALUADA"]),
+            "coherencia": coh,
+            "clasificacion": "BUENA" if aut_op else "INTERESANTE",
+            "confianza_pct": round(prob * 100.0, 1),
+            "proyeccion_total": perfil["goles_esperados_totales"],
+        }
+
+    extras = []
+    # Ganador Directo 1X2 (Local, Empate, Visitante)
+    specs = [
+        ("1X2", home_nom, pm["p_home"], cat.get("ml_local"), None),
+        ("1X2", "Empate", pm["p_draw"], cat.get("ml_empate"), None),
+        ("1X2", away_nom, pm["p_away"], cat.get("ml_visita"), None),
+        ("Doble Oportunidad", f"{home_nom} o {away_nom} (12)", pm["p_home"] + pm["p_away"], cat.get("dc_12"), None),
+        ("Total UNDER 1.5", "Under 1.5 Goles", p_u15, cat.get("under15"), 1.5),
+        ("Total OVER 0.5", "Over 0.5 Goles", p_o05, cat.get("over05"), 0.5),
+        ("Total OVER 3.5", "Over 3.5 Goles", p_o35, cat.get("over35"), 3.5),
+        ("Total UNDER 4.5", "Under 4.5 Goles", p_u45, cat.get("under45"), 4.5),
+    ]
+    for mkt, sel_n, pr, cot, ln in specs:
+        it = _mk_extra(mkt, sel_n, pr, cot, ln)
+        if it:
+            extras.append(it)
+    return extras
+
+
 def generar_combinadas_principales(candidatas_pronostico: list[dict], riesgo: dict) -> tuple[dict, dict]:
-    """Genera COMBINADA 1 y COMBINADA 2 con perfiles diferenciados entre partidos con cuota real."""
+    """Genera COMBINADA 1 y COMBINADA 2 con cuotas útiles (>=1.25 cuando existan), diversidad y sin inventar."""
     if not candidatas_pronostico:
         vacio_msg = "No existen al menos 2 partidos con cuota directa vigente para armar una combinada."
         return (
@@ -642,25 +743,41 @@ def generar_combinadas_principales(candidatas_pronostico: list[dict], riesgo: di
             {"nombre": "COMBINADA 2", "disponible": False, "motivo": vacio_msg, "piernas": []},
         )
 
-    # COMBINADA 1: Prioriza coherencia, valor positivo si existe y mayor probabilidad conjunta (2 a 3 partidos distintos)
+    # Filtrar cuotas triviales (<1.25) si existen al menos 2 partidos distintos con cuota >= 1.25
+    utiles = [x for x in candidatas_pronostico if float(x.get("cuota_ejecutable") or 0.0) >= 1.25]
+    pool = utiles if len({str(x.get("partido")) for x in utiles}) >= 2 else candidatas_pronostico
+
+    # COMBINADA 1: Mejor equilibrio entre coherencia, probabilidad útil y diversidad de mercados (2-3 piernas)
     ord_c1 = sorted(
-        candidatas_pronostico,
+        pool,
         key=lambda x: (
             0 if _es_seleccion_valida_apuesta(x) else 1,
             0 if x["coherencia"]["estado"] == "COHERENTE" else (1 if x["coherencia"]["estado"] == "COHERENCIA PARCIAL" else 2),
-            -(float(x.get("probabilidad") or 0.0)),
+            -(float(x.get("probabilidad") or 0.0) * (1.0 if float(x.get("cuota_ejecutable") or 1.0) >= 1.25 else 0.5)),
             -(float(x.get("ev_real") or -9.0)),
         ),
     )
     piernas_c1: list[dict] = []
     vistos_c1: set[str] = set()
+    mkts_c1: dict[str, int] = {}
     for op in ord_c1:
         p = str(op.get("partido") or "")
-        if p and p not in vistos_c1:
+        mk = str(op.get("mercado") or "")
+        # Evitar repetir el mismo mercado más de 2 veces en una combinada si hay otras opciones
+        if p and p not in vistos_c1 and mkts_c1.get(mk, 0) < 2:
             vistos_c1.add(p)
+            mkts_c1[mk] = mkts_c1.get(mk, 0) + 1
             piernas_c1.append(op)
         if len(piernas_c1) >= 3:
             break
+    if len(piernas_c1) < 2:
+        for op in ord_c1:
+            p = str(op.get("partido") or "")
+            if p and p not in vistos_c1:
+                vistos_c1.add(p)
+                piernas_c1.append(op)
+            if len(piernas_c1) >= 3:
+                break
 
     if len(piernas_c1) < 2:
         motivo1 = (
@@ -677,17 +794,25 @@ def generar_combinadas_principales(candidatas_pronostico: list[dict], riesgo: di
         "COMBINADA 1",
         piernas_c1,
         riesgo,
-        "Planteamiento sólido: combina las selecciones con mayor coherencia y probabilidad conjunta entre partidos independientes.",
+        "Combinación equilibrada con cuotas útiles, coherencia táctica y mercados variados entre partidos independientes.",
     )
 
-    # COMBINADA 2: Planteamiento alternativo real (prioriza selecciones/partidos distintos a C1 y mayor rendimiento)
-    claves_c1 = {(str(x.get("partido")), str(x.get("mercado"))) for x in piernas_c1}
+    # COMBINADA 2: Alternativa diferenciada realista (prob >= 0.35 y cuota <= 4.00 cuando existan)
+    claves_c1 = {(str(x.get("partido")), str(x.get("mercado")), str(x.get("seleccion"))) for x in piernas_c1}
+    pool_c2 = [
+        x for x in pool
+        if float(x.get("probabilidad") or 0.0) >= 0.35
+        and float(x.get("cuota_ejecutable") or 99.0) <= 4.00
+        and (x.get("coherencia") or {}).get("estado") != "CONTRADICCIÓN QUE REQUIERE REVISIÓN"
+    ]
+    if len({str(x.get("partido")) for x in pool_c2}) < 2:
+        pool_c2 = pool
     ord_c2 = sorted(
-        candidatas_pronostico,
+        pool_c2,
         key=lambda x: (
-            1 if (str(x.get("partido")), str(x.get("mercado"))) in claves_c1 else 0,
+            1 if (str(x.get("partido")), str(x.get("mercado")), str(x.get("seleccion"))) in claves_c1 else 0,
             0 if x["coherencia"]["estado"] in ("COHERENTE", "COHERENCIA PARCIAL") else 1,
-            -(float(x.get("cuota_ejecutable") or 1.0) * max(0.05, float(x.get("probabilidad") or 0.1))),
+            -(float(x.get("cuota_ejecutable") or 1.0) * float(x.get("probabilidad") or 0.0)),
             -(float(x.get("ev_real") or -9.0)),
         ),
     )
@@ -701,7 +826,7 @@ def generar_combinadas_principales(candidatas_pronostico: list[dict], riesgo: di
         if len(piernas_c2) >= 3:
             break
 
-    claves_c2 = {(str(x.get("partido")), str(x.get("mercado"))) for x in piernas_c2}
+    claves_c2 = {(str(x.get("partido")), str(x.get("mercado")), str(x.get("seleccion"))) for x in piernas_c2}
     if len(piernas_c2) < 2 or claves_c2 == claves_c1:
         comb2 = {
             "nombre": "COMBINADA 2",
@@ -714,10 +839,55 @@ def generar_combinadas_principales(candidatas_pronostico: list[dict], riesgo: di
             "COMBINADA 2",
             piernas_c2,
             riesgo,
-            "Planteamiento alternativo: combina mercados y cuotas complementarias diferenciadas de la Combinada 1.",
+            "Planteamiento alternativo de mayor cuota: prioriza selecciones complementarias distintas a la Combinada 1.",
         )
 
     return comb1, comb2
+
+
+def _construir_analisis_modal(a: dict, perfil: dict, analisis_previo: dict, mercados_eval: list[dict], pick_duro: dict, enriq: dict) -> dict:
+    """Construye las 7 secciones (A-G) del modal de análisis completo del partido."""
+    goles_mkts = [m for m in mercados_eval if "OVER" in str(m.get("mercado") or "").upper() or "UNDER" in str(m.get("mercado") or "").upper()]
+    btts_mkts = [m for m in mercados_eval if "AMBOS MARCAN" in str(m.get("mercado") or "").upper()]
+    mkts_1x2 = [m for m in mercados_eval if str(m.get("mercado") or "") == "1X2"]
+    dob_hand = [m for m in mercados_eval if "DOBLE" in str(m.get("mercado") or "").upper() or "HÁNDICAP" in str(m.get("mercado") or "").upper() or "HANDICAP" in str(m.get("mercado") or "").upper()]
+
+    return {
+        "A_como_llegan": {
+            "local": analisis_previo.get("local"),
+            "visitante": analisis_previo.get("visitante"),
+            "h2h": enriq.get("h2h") or [],
+            "fuentes_api": enriq.get("fuentes") or [],
+            "datos_no_disponibles": enriq.get("datos_no_disponibles") or [],
+        },
+        "B_como_se_espera": {
+            "conclusion": analisis_previo.get("conclusion"),
+            "ritmo": perfil.get("ritmo_clasificacion"),
+            "escenario": perfil.get("escenario_tactico"),
+            "lectura_tactica": perfil.get("lectura_tactica"),
+            "contexto_fatiga": perfil.get("contexto_fatiga"),
+        },
+        "C_goles": {
+            "goles_esperados_local": perfil.get("goles_esperados_local"),
+            "goles_esperados_visitante": perfil.get("goles_esperados_visitante"),
+            "goles_esperados_totales": perfil.get("goles_esperados_totales"),
+            "tendencia": analisis_previo.get("tendencia_goles"),
+            "mercados": goles_mkts,
+        },
+        "D_ambos_marcan": {
+            "mercados": btts_mkts,
+        },
+        "E_ganador_directo": {
+            "mercados": mkts_1x2,
+        },
+        "F_doble_y_handicaps": {
+            "mercados": dob_hand,
+        },
+        "G_mejor_seleccion": {
+            "pick_duro": pick_duro,
+            "alternativa": pick_duro.get("alternativa"),
+        },
+    }
 
 
 def construir_centro_pronosticos(analisis: list[dict], riesgo: dict) -> dict:
@@ -770,13 +940,26 @@ def construir_centro_pronosticos(analisis: list[dict], riesgo: dict) -> dict:
             if _es_candidata_pronostico(item):
                 candidatas_pronostico.append(item)
 
+        for ex_item in _expandir_mercados_catalogo(a, perfil, mercados_eval):
+            mercados_eval.append(ex_item)
+            if ex_item.get("autorizado_operativamente"):
+                oportunidades.append(ex_item)
+            if _es_candidata_pronostico(ex_item):
+                candidatas_pronostico.append(ex_item)
+
         mercados_eval.sort(key=_prioridad_mercado_partido)
         pick_duro = seleccionar_pick_duro_partido(a, mercados_eval, analisis_previo)
         if pick_duro.get("disponible"):
             picks_duros_partidos.append(pick_duro)
 
+        try:
+            enriq = EA.enriquecer_partido(a)
+        except Exception:
+            enriq = {"costo_api": "$0 permanente", "fuentes": [], "h2h": [], "datos_no_disponibles": []}
+
         mejor = mercados_eval[0] if mercados_eval else None
         estado_tarjeta = determinar_estado_tarjeta(mercados_eval, pick_duro)
+        analisis_modal = _construir_analisis_modal(a, perfil, analisis_previo, mercados_eval, pick_duro, enriq)
         tarjetas_partidos.append({
             "game_id": g.get("id"),
             "partido": g.get("partido"),
@@ -787,6 +970,8 @@ def construir_centro_pronosticos(analisis: list[dict], riesgo: dict) -> dict:
             "away": g.get("away") or {},
             "perfil": perfil,
             "analisis_previo": analisis_previo,
+            "enriquecimiento": enriq,
+            "analisis_modal": analisis_modal,
             "pick_duro": pick_duro,
             "estado_tarjeta": estado_tarjeta,
             "mejor_mercado": mejor,
@@ -936,12 +1121,26 @@ def evaluar_ticket_manual(patas_in: list[dict], stake_in: float, analisis: list[
         partidos_vistos.add(partido_p)
 
         encontrada = None
+        sel_p = str(pt.get("seleccion") or "").strip()
         for a in analisis or []:
             if (a.get("g") or {}).get("partido") == partido_p:
                 for s in a.get("sel") or []:
-                    if s.get("tipo") == mercado_p:
+                    if s.get("tipo") == mercado_p and (not sel_p or s.get("seleccion") == sel_p):
                         encontrada = (a, s)
                         break
+                if encontrada is None:
+                    for ex in _expandir_mercados_catalogo(a, construir_perfil_partido(a), []):
+                        if ex.get("mercado") == mercado_p and (not sel_p or ex.get("seleccion") == sel_p):
+                            encontrada = (a, {
+                                "tipo": ex["mercado"],
+                                "seleccion": ex["seleccion"],
+                                "mejor_cuota_ejecutable": ex["cuota_ejecutable"],
+                                "probabilidad_final": ex["probabilidad"],
+                                "tipo_cuota": ex["tipo_cuota"],
+                                "autorizado_operativamente": ex["autorizado_operativamente"],
+                                "linea_alt": ex.get("linea"),
+                            })
+                            break
         if encontrada is None:
             errores.append(f"Selección no encontrada en backend: {partido_p} · {mercado_p}.")
             continue
