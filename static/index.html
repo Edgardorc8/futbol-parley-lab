@@ -666,15 +666,35 @@
       if (filtro === "TODOS") {
         return card.pick_duro?.disponible ? card.pick_duro : null;
       }
+      const buscarConFallback = (pred) => {
+        const d = directos.filter(pred);
+        return d.length ? d : todos.filter(m => pred(m) && m.probabilidad != null);
+      };
       let pool = directos;
-      if (filtro === "1X2") pool = directos.filter(m => String(m.mercado || "") === "1X2");
-      else if (filtro === "DOBLE") pool = todos.filter(m => String(m.mercado || "").toUpperCase().includes("DOBLE") && m.probabilidad != null);
-      else if (filtro === "OVER") pool = directos.filter(m => String(m.mercado || "").toUpperCase().includes("OVER"));
-      else if (filtro === "UNDER") pool = directos.filter(m => String(m.mercado || "").toUpperCase().includes("UNDER"));
-      else if (filtro === "BTTS") pool = directos.filter(m => String(m.mercado || "").toUpperCase().includes("AMBOS MARCAN"));
-      else if (filtro === "HANDICAP") pool = todos.filter(m => (String(m.mercado || "").toUpperCase().includes("HÁNDICAP") || String(m.mercado || "").toUpperCase().includes("HANDICAP")) && m.probabilidad != null);
+      if (filtro === "1X2") pool = buscarConFallback(m => String(m.mercado || "") === "1X2");
+      else if (filtro === "DOBLE") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("DOBLE"));
+      else if (filtro === "OVER_15") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("OVER 1.5") || String(m.seleccion || "").toUpperCase().includes("OVER 1.5"));
+      else if (filtro === "OVER_25") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("OVER 2.5") || String(m.seleccion || "").toUpperCase().includes("OVER 2.5"));
+      else if (filtro === "OVER") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("OVER"));
+      else if (filtro === "UNDER_25") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("UNDER 2.5") || String(m.seleccion || "").toUpperCase().includes("UNDER 2.5"));
+      else if (filtro === "UNDER_35") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("UNDER 3.5") || String(m.seleccion || "").toUpperCase().includes("UNDER 3.5"));
+      else if (filtro === "UNDER") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("UNDER"));
+      else if (filtro === "BTTS") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("AMBOS MARCAN"));
+      else if (filtro === "HANDICAP") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("HÁNDICAP") || String(m.mercado || "").toUpperCase().includes("HANDICAP"));
       if (!pool.length) return null;
       return [...pool].sort((a, b) => (Number(b.probabilidad || 0) - Number(a.probabilidad || 0)) || (Number(b.ev_real || -9) - Number(a.ev_real || -9)))[0];
+    }
+
+    function _renderTermometroOver(card) {
+      const o15 = _seleccionPorFiltro(card, "OVER_15");
+      const o25 = _seleccionPorFiltro(card, "OVER_25");
+      if (!o15 && !o25) return "";
+      const pill = (lbl, m) => {
+        if (!m) return "";
+        const c = m.cuota_ejecutable ?? m.cuota_referencia;
+        return `<span class="tag ${Number(m.probabilidad || 0) >= 0.60 ? "ok" : "info"}" style="font-size:11px">${lbl}: <b>${fmtPct(m.probabilidad)}</b>${c != null && Number(c) > 1 ? ` (@${fmtCuota(c)})` : ""}</span>`;
+      };
+      return `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${pill("Over 1.5", o15)}${pill("Over 2.5", o25)}</div>`;
     }
 
     function renderCentroPronosticos() {
@@ -686,7 +706,8 @@
         { id: "MAYOR_PROB", lbl: "🎯 Mayor Probabilidad" },
         { id: "1X2", lbl: "⚽ Ganador (1X2)" },
         { id: "DOBLE", lbl: "🛡️ Doble Oportunidad" },
-        { id: "OVER", lbl: "🔥 Mejores Over" },
+        { id: "OVER_15", lbl: "🔥 Over 1.5" },
+        { id: "OVER_25", lbl: "🔥 Over 2.5" },
         { id: "UNDER", lbl: "🧊 Mejores Under" },
         { id: "BTTS", lbl: "🤝 Ambos Marcan" },
         { id: "HANDICAP", lbl: "⚖️ Hándicaps" },
@@ -732,6 +753,7 @@
             </div>
             ${sel ? `<div style="display:flex;align-items:center;gap:6px"><span class="tag ok">${fmtPct(sel.probabilidad)}</span>${sel.cuota_ejecutable != null ? `<span class="odds-pill ${enTicket ? "active" : ""}">@${fmtCuota(sel.cuota_ejecutable)}</span>` : (sel.cuota_referencia != null ? `<span class="tag purp">Ref. @${fmtCuota(sel.cuota_referencia)}</span>` : `<span class="tag mut-tag">Solo prob.</span>`)}</div>` : `<span class="tag mut-tag">Sin cuota</span>`}
           </div>
+          ${_renderTermometroOver(c)}
           <div style="margin-top:8px;padding-top:8px;border-top:1px solid #1e293b;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
             ${sel ? `
               <div style="min-width:0;flex:1">
@@ -797,8 +819,10 @@
 
       const mejoresPorTipo = [
         { lbl: "Ganador (1X2)", m: _seleccionPorFiltro(card, "1X2") },
-        { lbl: "Over", m: _seleccionPorFiltro(card, "OVER") },
-        { lbl: "Under", m: _seleccionPorFiltro(card, "UNDER") },
+        { lbl: "Over 1.5", m: _seleccionPorFiltro(card, "OVER_15") },
+        { lbl: "Over 2.5", m: _seleccionPorFiltro(card, "OVER_25") },
+        { lbl: "Under 3.5", m: _seleccionPorFiltro(card, "UNDER_35") || _seleccionPorFiltro(card, "UNDER") },
+        { lbl: "Under 2.5", m: _seleccionPorFiltro(card, "UNDER_25") },
         { lbl: "Ambos Marcan", m: _seleccionPorFiltro(card, "BTTS") },
         { lbl: "Doble Oportunidad", m: _seleccionPorFiltro(card, "DOBLE") },
         { lbl: "Hándicap", m: _seleccionPorFiltro(card, "HANDICAP") },
@@ -984,6 +1008,7 @@
                 <span class="tag info">${esc(p.ritmo_clasificacion || p.ritmo_esperado)}</span>
               </div>
               <div class="mut" style="margin:4px 0">${esc(c.liga_nombre)} · ${esc(c.hora)}</div>
+              ${_renderTermometroOver(c)}
               <div style="font-size:12px;margin:6px 0">${esc(ap.conclusion || p.escenario_tactico || "")}</div>
               ${pd.disponible ? `<div class="mut" style="font-size:11.5px;margin:6px 0"><b>Mejor selección:</b> ${esc(pd.mercado)} — ${esc(pd.seleccion)} (@${fmtCuota(pd.cuota_ejecutable)}, Prob. ${fmtPct(pd.probabilidad)})</div>` : ""}
               <button onclick="abrirModalPartido('${esc(c.game_id)}')" style="margin-top:6px">🔍 Ver análisis</button>

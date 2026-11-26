@@ -820,7 +820,15 @@ def _expandir_mercados_catalogo(a: dict, perfil: dict, existentes: list[dict]) -
 
     p_h_p15 = sum(mat[i][j] for i in range(n) for j in range(n) if (i + 1.5) > j)
     p_a_p15 = sum(mat[i][j] for i in range(n) for j in range(n) if (j + 1.5) > i)
+    p_o15 = max(0.0, min(1.0, 1.0 - p_u15))
+    p_o25 = float(pm.get("p_o25") if pm.get("p_o25") is not None else sum(mat[i][j] for i in range(n) for j in range(n) if i + j >= 3))
+    p_u25 = max(0.0, min(1.0, 1.0 - p_o25))
+    p_u35 = max(0.0, min(1.0, 1.0 - p_o35))
     for mkt_r, sel_r, pr_r, cot_r, ln_r in (
+        ("Total OVER 1.5", "Over 1.5 Goles", p_o15, cat.get("over15"), 1.5),
+        ("Total OVER 2.5", "Over 2.5 Goles", p_o25, cat.get("over25"), 2.5),
+        ("Total UNDER 2.5", "Under 2.5 Goles", p_u25, cat.get("under25"), 2.5),
+        ("Total UNDER 3.5", "Under 3.5 Goles", p_u35, cat.get("under35"), 3.5),
         ("Doble Oportunidad", f"{home_nom} o Empate (1X)", pm["p_1x"], cat.get("dc_1x"), None),
         ("Doble Oportunidad", f"{away_nom} o Empate (X2)", pm["p_x2"], cat.get("dc_x2"), None),
         ("Hándicap +1.5", f"{home_nom} +1.5", p_h_p15, cat.get("ah_home_p15"), 1.5),
@@ -1038,6 +1046,7 @@ def construir_centro_pronosticos(analisis: list[dict], riesgo: dict) -> dict:
                 "probabilidad": s.get("probabilidad_final") if s.get("probabilidad_final") is not None else s.get("prob"),
                 "prob_novig": s.get("prob_mercado_novig") if s.get("prob_mercado_novig") is not None else s.get("prob_novig"),
                 "cuota_ejecutable": s.get("mejor_cuota_ejecutable"),
+                "cuota_referencia": s.get("cuota_referencia") or s.get("cuota"),
                 "bookmaker": s.get("bookmaker_ejecutable") or s.get("bookmaker_referencia"),
                 "fuente_cuota": s.get("fuente_cuota"),
                 "tipo_cuota": s.get("tipo_cuota") or "ESTIMADA",
