@@ -656,19 +656,21 @@
         </div>`;
     }
 
-    function _seleccionPorFiltro(card, filtro) {
+    function _seleccionPorFiltro(card, filtro, exigir65 = false) {
       const todos = card.mercados || [];
+      const minP = exigir65 ? 0.65 : 0.0;
       const directos = todos.filter(m =>
         m.cuota_ejecutable != null &&
         Number(m.cuota_ejecutable) > 1.0 &&
+        Number(m.probabilidad || 0) >= minP &&
         !["SINTETICA", "ESTIMADA", "OBSOLETA"].includes(String(m.tipo_cuota || "").toUpperCase())
       );
       if (filtro === "TODOS") {
-        return card.pick_duro?.disponible ? card.pick_duro : null;
+        return (card.pick_duro?.disponible && Number(card.pick_duro?.probabilidad || 0) >= 0.65) ? card.pick_duro : null;
       }
       const buscarConFallback = (pred) => {
         const d = directos.filter(pred);
-        return d.length ? d : todos.filter(m => pred(m) && m.probabilidad != null);
+        return d.length ? d : todos.filter(m => pred(m) && m.probabilidad != null && Number(m.probabilidad || 0) >= minP);
       };
       let pool = directos;
       if (filtro === "1X2") pool = buscarConFallback(m => String(m.mercado || "") === "1X2");
@@ -715,8 +717,8 @@
 
       const filCards = cards
         .filter(c => LIGA_FILTRO === "TODAS" || c.liga_nombre === LIGA_FILTRO)
-        .map(c => ({ card: c, sel: _seleccionPorFiltro(c, TIPO_FILTRO) }))
-        .filter(x => TIPO_FILTRO === "TODOS" || x.sel !== null)
+        .map(c => ({ card: c, sel: _seleccionPorFiltro(c, TIPO_FILTRO, true) }))
+        .filter(x => x.sel !== null)
         .sort((a, b) => {
           const pa = a.sel ? Number(a.sel.probabilidad || 0) : -1;
           const pb = b.sel ? Number(b.sel.probabilidad || 0) : -1;
