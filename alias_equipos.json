@@ -1,0 +1,189 @@
+{
+  "Real Madrid": {
+    "sugerencias": [
+      {
+        "equipo": "Atlético Madrid",
+        "score": 0.6154
+      },
+      {
+        "equipo": "Inter Milan",
+        "score": 0.3636
+      },
+      {
+        "equipo": "Paris Saint Germain",
+        "score": 0.3333
+      }
+    ],
+    "mapear_a": ""
+  },
+  "RB Leipzig": {
+    "sugerencias": [
+      {
+        "equipo": "Atlético Madrid",
+        "score": 0.3636
+      },
+      {
+        "equipo": "Lille",
+        "score": 0.3333
+      },
+      {
+        "equipo": "Slavia Praha",
+        "score": 0.3158
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Slovan Bratislava": {
+    "sugerencias": [
+      {
+        "equipo": "Slavia Praha",
+        "score": 0.4167
+      },
+      {
+        "equipo": "Sporting Lisbon",
+        "score": 0.375
+      },
+      {
+        "equipo": "Sabah FK",
+        "score": 0.3636
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Bodo/Glimt": {
+    "sugerencias": [
+      {
+        "equipo": "Club Brugge",
+        "score": 0.2857
+      },
+      {
+        "equipo": "Lille",
+        "score": 0.2667
+      },
+      {
+        "equipo": "Atlético Madrid",
+        "score": 0.24
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Galatasaray": {
+    "sugerencias": [
+      {
+        "equipo": "Slavia Praha",
+        "score": 0.4348
+      },
+      {
+        "equipo": "Sabah FK",
+        "score": 0.375
+      },
+      {
+        "equipo": "Paris Saint Germain",
+        "score": 0.3333
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Arsenal": {
+    "sugerencias": [
+      {
+        "equipo": "Paris Saint Germain",
+        "score": 0.3846
+      },
+      {
+        "equipo": "Sabah FK",
+        "score": 0.3333
+      },
+      {
+        "equipo": "Slavia Praha",
+        "score": 0.3158
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Como": {
+    "sugerencias": [
+      {
+        "equipo": "Atlético Madrid",
+        "score": 0.3158
+      },
+      {
+        "equipo": "Sporting Lisbon",
+        "score": 0.2105
+      },
+      {
+        "equipo": "Inter Milan",
+        "score": 0.1333
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Feyenoord Rotterdam": {
+    "sugerencias": [
+      {
+        "equipo": "Inter Milan",
+        "score": 0.3333
+      },
+      {
+        "equipo": "Atlético Madrid",
+        "score": 0.3333
+      },
+      {
+        "equipo": "Paris Saint Germain",
+        "score": 0.2632
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Manchester City": {
+    "sugerencias": [
+      {
+        "equipo": "Inter Milan",
+        "score": 0.4615
+      },
+      {
+        "equipo": "Shakhtar Donetsk",
+        "score": 0.3871
+      },
+      {
+        "equipo": "Atlético Madrid",
+        "score": 0.2667
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Internazionale": {
+    "sugerencias": [
+      {
+        "equipo": "Inter",
+        "score": 0.625
+      },
+      {
+        "equipo": "Paris Saint-Germain",
+        "score": 0.5333
+      },
+      {
+        "equipo": "Manchester City",
+        "score": 0.4615
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Sporting CP": {
+    "sugerencias": [
+      {
+        "equipo": "Sporting Lisbon",
+        "score": 0.6957
+      },
+      {
+        "equipo": "Slavia Praha",
+        "score": 0.3
+      },
+      {
+        "equipo": "Paris Saint Germain",
+        "score": 0.2963
+      }
+    ],
+    "mapear_a": ""
+  }
+}

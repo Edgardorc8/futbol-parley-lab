@@ -12,7 +12,11 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from api.app_meta import construir_estado_salud
+from infrastructure.db_guard import verificar_aislamiento_entorno
+
+verificar_aislamiento_entorno()
 
 import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -712,6 +716,12 @@ def api_observacion_monitor():
         return OO.obtener_monitorizacion_operativa()
     except (sqlite3.Error, FileNotFoundError) as e:
         raise HTTPException(500, f"Error al consultar monitorización operativa: {F._sanitizar_texto(e)}")
+
+
+@app.get("/api/health")
+def api_health():
+    """Diagnóstico de identidad y aislamiento del sistema Fútbol Parley Lab V3 (Puerto 8001)."""
+    return construir_estado_salud(H.DB)
 
 
 @app.get("/api/excel")

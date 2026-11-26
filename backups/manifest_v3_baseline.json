@@ -1,0 +1,26 @@
+{
+  "snapshot": {
+    "archivo": "C:\\Users\\Usuario\\Documents\\futbol-parley-lab\\backups\\historial_v3_baseline_20261123_225703.db",
+    "bytes": 229376,
+    "integrity_check": "ok",
+    "conteos": {
+      "picks": 524,
+      "odds_snapshots": 229,
+      "tickets": 0
+    },
+    "sha256": "c2c69b765df460d6639e444b0054243503167b858f0cd5efca1fe7283a500e44",
+    "timestamp": "20261123_225703"
+  },
+  "canonical": {
+    "archivo": "C:\\Users\\Usuario\\Documents\\futbol-parley-lab\\backups\\historial_v3_baseline.db",
+    "bytes": 229376,
+    "integrity_check": "ok",
+    "conteos": {
+      "picks": 524,
+      "odds_snapshots": 229,
+      "tickets": 0
+    },
+    "sha256": "c2c69b765df460d6639e444b0054243503167b858f0cd5efca1fe7283a500e44",
+    "timestamp": "20261123_225703"
+  }
+}

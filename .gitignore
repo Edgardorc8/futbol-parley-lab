@@ -1,12 +1,5 @@
 __pycache__/
-*.pyc
-cache/
-reportes/
-entrada/
-*.db
-*.db-wal
+*.py[cod]
 *.db-shm
-.venv/
-backups/
+*.db-wal
 .env
-alias_equipos.json
