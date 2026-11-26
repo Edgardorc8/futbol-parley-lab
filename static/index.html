@@ -1249,29 +1249,35 @@
       for (let d = 1; d <= days; d++) {
         const iso = `${CAL_Y}-${String(CAL_M + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
         const info = pf[iso];
-        const bg = !info ? "#0f172a" : (info.beneficio_u > 0 ? "#064e3b" : info.beneficio_u < 0 ? "#7f1d1d" : "#1e3a5f");
+        const tieneLiq = info && (info.ganadas + info.perdidas) > 0;
+        const soloPend = info && !tieneLiq && info.pendientes > 0;
+        const bg = !info ? "#0f172a" : (soloPend ? "#172554" : (info.beneficio_u > 0 ? "#064e3b" : info.beneficio_u < 0 ? "#7f1d1d" : "#1e3a5f"));
         const bd = CAL_SEL === iso ? "2px solid #38bdf8" : "1px solid #1e293b";
+        const topRight = !info ? "" : (tieneLiq ? `<span class="mut">${info.ganadas}G/${info.perdidas}P${info.pendientes > 0 ? ` · ${info.pendientes}⏳` : ""}</span>` : `<span class="mut">⏳ ${info.pendientes}</span>`);
+        const bottomTxt = !info ? "" : (tieneLiq ? `<div style="font-weight:700;color:${info.beneficio_u>=0?"#6ee7b7":"#fca5a5"}">${info.beneficio_u>=0?"+":""}${Number(info.beneficio_u).toFixed(1)}u</div>` : `<div style="font-size:10px;color:#93c5fd">Por jugar</div>`);
         cells += `<div onclick="CAL_SEL=(CAL_SEL==='${iso}'?'':'${iso}');renderVistaActual()" style="cursor:pointer;background:${bg};border:${bd};border-radius:7px;padding:5px;min-height:42px;font-size:11px">
-          <div style="display:flex;justify-content:space-between"><b>${d}</b>${info ? `<span class="mut">${info.ganadas}G/${info.perdidas}P</span>` : ""}</div>
-          ${info ? `<div style="font-weight:700;color:${info.beneficio_u>=0?"#6ee7b7":"#fca5a5"}">${info.beneficio_u>=0?"+":""}${Number(info.beneficio_u).toFixed(1)}u</div>` : ""}
+          <div style="display:flex;justify-content:space-between"><b>${d}</b>${topRight}</div>
+          ${bottomTxt}
         </div>`;
       }
 
       const grpH = new Map();
-      const basePicks = (CAL_SEL ? picksDia : (h.picks || []).filter(p => p.resultado && p.resultado !== "PENDIENTE").slice(0, 80))
-        .filter(p => p.resultado && p.resultado !== "PENDIENTE" && p.resultado !== "REVISION_MANUAL");
+      const basePicks = (CAL_SEL
+        ? picksDia.filter(p => p.resultado !== "REVISION_MANUAL")
+        : (h.picks || []).filter(p => p.resultado && p.resultado !== "PENDIENTE" && p.resultado !== "REVISION_MANUAL").slice(0, 80));
       basePicks.forEach(x => {
         const k = `${x.fecha}|${x.liga}|${x.partido}`;
-        if (!grpH.has(k)) grpH.set(k, { fecha: x.fecha, liga: x.liga, partido: x.partido, marcador: x.marcador || "—", items: [] });
+        if (!grpH.has(k)) grpH.set(k, { fecha: x.fecha, liga: x.liga, partido: x.partido, marcador: x.marcador || "Por jugar / En curso", items: [] });
         grpH.get(k).items.push(x);
       });
       const bloquesPartido = [...grpH.values()].map(gr => {
         const gC = gr.items.filter(i => i.resultado === "GANADA").length;
         const pC = gr.items.filter(i => i.resultado === "PERDIDA").length;
+        const penC = gr.items.filter(i => !i.resultado || i.resultado === "PENDIENTE").length;
         return `<details class="diag-card" style="margin-bottom:6px">
-          <summary><span>${ligaIco(gr.liga)} <b>${esc(gr.partido)}</b> <span class="mut">${esc(gr.fecha)} · Marcador: <b>${esc(gr.marcador)}</b></span></span><span><span class="tag ok">${gC}G</span> <span class="tag bad">${pC}P</span></span></summary>
+          <summary><span>${ligaIco(gr.liga)} <b>${esc(gr.partido)}</b> <span class="mut">${esc(gr.fecha)} · Marcador: <b>${esc(gr.marcador)}</b></span></span><span>${(gC || pC) ? `<span class="tag ok">${gC}G</span> <span class="tag bad">${pC}P</span>` : ""} ${penC ? `<span class="tag info">${penC} PEND.</span>` : ""}</span></summary>
           <div class="table-wrap" style="margin-top:6px"><table><thead><tr><th>Mercado</th><th>Selección</th><th>Prob. Modelo</th><th>Cuota</th><th>Estado</th></tr></thead>
-          <tbody>${gr.items.map(x => `<tr><td>${esc(x.mercado_canonico || x.mercado)}</td><td><b>${esc(x.seleccion)}</b></td><td><b>${fmtPct(x.prob_real ?? x.prob_modelo ?? x.prob)}</b></td><td>${fmtCuota(x.cuota_tomada ?? x.cuota)}</td><td>${badgeLiquidacion(x.resultado)}</td></tr>`).join("")}</tbody></table></div>
+          <tbody>${gr.items.map(x => `<tr><td>${esc(x.mercado_canonico || x.mercado)}</td><td><b>${esc(x.seleccion)}</b></td><td><b>${fmtPct(x.prob_real ?? x.prob_modelo ?? x.prob)}</b></td><td>${fmtCuota(x.cuota_tomada ?? x.cuota)}</td><td>${badgeLiquidacion(x.resultado || "PENDIENTE")}</td></tr>`).join("")}</tbody></table></div>
         </details>`;
       }).join("");
 

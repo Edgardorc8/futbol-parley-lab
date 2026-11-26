@@ -1696,7 +1696,9 @@ def verificar_resultados() -> int:
                 """SELECT id, fecha, liga, game_id, mercado, mercado_canonico,
                           seleccion, linea_alt, linea_canonica, home_nombre, away_nombre,
                           cuota, cuota_ejecutable, stake_aprobado, stake_asignado
-                   FROM picks WHERE resultado='PENDIENTE'"""
+                   FROM picks
+                   WHERE resultado='PENDIENTE'
+                      OR (resultado='REVISION_MANUAL' AND COALESCE(cuota_ejecutable, cuota, 0) <= 1.0)"""
             ).fetchall()
         ]
 
@@ -1737,13 +1739,15 @@ def verificar_resultados() -> int:
         ln = r["linea_canonica"] if r.get("linea_canonica") is not None else r.get("linea_alt")
         stk = float(r.get("stake_aprobado") or r.get("stake_asignado") or 1.0)
         cuo = float(r.get("cuota_ejecutable") or r.get("cuota") or 0.0)
+        tiene_cuota_real = cuo > 1.0
+        cuo_eval = cuo if tiene_cuota_real else 1.0001
 
         liq = GR.liquidar_mercado_asiatico(
             mercado=mkt,
             seleccion=r["seleccion"],
             linea=ln,
             marcador_final=ev_info["marcador"],
-            cuota=cuo,
+            cuota=cuo_eval,
             stake=stk,
             home_nombre=r.get("home_nombre") or "",
             away_nombre=r.get("away_nombre") or "",
@@ -1753,10 +1757,12 @@ def verificar_resultados() -> int:
         if est_liq == "PENDIENTE":
             continue
 
+        imp_dev = liq["importe_devuelto"] if tiene_cuota_real else 0.0
+        ben_neto = liq["beneficio_neto"] if tiene_cuota_real else 0.0
         marc_str = f"{ev_info['marcador'][0]}-{ev_info['marcador'][1]} ({sum(ev_info['marcador'])})" if ev_info["marcador"] else ""
         actualizaciones.append((
             est_liq, marc_str,
-            liq["importe_devuelto"], liq["beneficio_neto"],
+            imp_dev, ben_neto,
             liq["fraccion_ganada"], liq["fraccion_perdida"], liq["fraccion_devuelta"],
             "espn_scoreboard", ahora_utc, GR.REGLA_LIQUIDACION_VERSION, r["id"],
         ))
@@ -1771,7 +1777,7 @@ def verificar_resultados() -> int:
                          resultado=?, marcador=?, importe_devuelto=?, beneficio_neto=?,
                          fraccion_ganada=?, fraccion_perdida=?, fraccion_devuelta=?,
                          fuente_resultado=?, liquidado_at=?, regla_liquidacion_version=?
-                       WHERE id=? AND resultado='PENDIENTE'""",
+                       WHERE id=? AND resultado IN ('PENDIENTE', 'REVISION_MANUAL')""",
                     (est_liq, marc, imp, ben, fg, fp, fd, fnt, liq_at, reg_v, rid),
                 )
                 if cur.rowcount > 0:
@@ -1866,7 +1872,10 @@ def resumen(
     per = sum(1 for r in rows if r["resultado"] == "PERDIDA")
     pen = sum(1 for r in rows if r["resultado"] == "PENDIENTE")
     decididas = gan + per
-    beneficio = sum((r["cuota"] - 1) for r in rows if r["resultado"] == "GANADA") - per
+    beneficio = (
+        sum((float(r["cuota"]) - 1.0) for r in rows if r["resultado"] == "GANADA" and float(r.get("cuota") or 0.0) > 1.0)
+        - sum(1.0 for r in rows if r["resultado"] == "PERDIDA" and float(r.get("cuota") or 0.0) > 1.0)
+    )
     clvs = [
         (r["cuota_apertura"] / r["cuota_cierre"]) - 1.0
         for r in rows
@@ -1886,21 +1895,24 @@ def resumen(
         )
         p_cl = max(0.01, min(0.99, float(r["prob_real"] or 0.5)))
         pm_nv = r.get("prob_mercado_novig")
+        cuo_r = float(r.get("cuota") or 0.0)
         tk = "<60%" if p_cl < 0.60 else ("60-70%" if p_cl < 0.70 else ("70-80%" if p_cl < 0.80 else "80%+"))
         if r["resultado"] == "GANADA":
             d["ganadas"] += 1
-            d["beneficio_u"] = round(d["beneficio_u"] + (r["cuota"] - 1), 2)
+            if cuo_r > 1.0:
+                d["beneficio_u"] = round(d["beneficio_u"] + (cuo_r - 1.0), 2)
+                m["beneficio_u"] = round(m["beneficio_u"] + (cuo_r - 1.0), 2)
             m["ganadas"] += 1; m["dec"] += 1; m["prob_sum"] += p_cl
-            m["beneficio_u"] = round(m["beneficio_u"] + (r["cuota"] - 1), 2)
             brier_sum += (p_cl - 1.0) ** 2; logloss_sum += -math.log(p_cl); brier_n += 1
             if pm_nv is not None and int(r.get("is_legacy") or 0) == 0:
                 brier_mkt_sum += (float(pm_nv) - 1.0) ** 2; brier_mkt_n += 1
             tramos[tk][0] += 1; tramos[tk][1] += 1; tramos[tk][2] += p_cl
         elif r["resultado"] == "PERDIDA":
             d["perdidas"] += 1
-            d["beneficio_u"] = round(d["beneficio_u"] - 1, 2)
+            if cuo_r > 1.0:
+                d["beneficio_u"] = round(d["beneficio_u"] - 1.0, 2)
+                m["beneficio_u"] = round(m["beneficio_u"] - 1.0, 2)
             m["perdidas"] += 1; m["dec"] += 1; m["prob_sum"] += p_cl
-            m["beneficio_u"] = round(m["beneficio_u"] - 1, 2)
             brier_sum += (p_cl - 0.0) ** 2; logloss_sum += -math.log(1.0 - p_cl); brier_n += 1
             if pm_nv is not None and int(r.get("is_legacy") or 0) == 0:
                 brier_mkt_sum += (float(pm_nv) - 0.0) ** 2; brier_mkt_n += 1
@@ -1965,5 +1977,5 @@ def resumen(
         por_fecha=por_fecha,
         por_mercado=diag_mercados,
         calibracion=calibracion,
-        picks=rows[:500],
+        picks=rows[:3000],
     )

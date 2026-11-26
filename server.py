@@ -460,10 +460,19 @@ def api_exportar_csv(fecha: str = None):
                              headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
 
 
+_LAST_VERIFY_TS = 0.0
+
+
 @app.get("/api/historial")
 def api_historial(verificar: bool = True, solo_limpios: bool = False, solo_recomendados: bool = False, incluir_bloqueados: bool = True):
-    if verificar:
-        H.verificar_resultados()
+    global _LAST_VERIFY_TS
+    ahora = time.time()
+    if verificar or (ahora - _LAST_VERIFY_TS > 900):
+        try:
+            H.verificar_resultados()
+            _LAST_VERIFY_TS = ahora
+        except Exception as e:
+            print("Aviso verificando ESPN:", e)
     res = H.resumen(solo_limpios=solo_limpios, solo_recomendados=solo_recomendados, incluir_bloqueados=incluir_bloqueados)
     tks = H.listar_tickets()
     with H._conn() as c:
