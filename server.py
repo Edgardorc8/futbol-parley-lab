@@ -461,18 +461,36 @@ def api_exportar_csv(fecha: str = None):
 
 
 _LAST_VERIFY_TS = 0.0
+_VERIFY_RUNNING = False
+
+
+def _bg_verificar_espn():
+    global _LAST_VERIFY_TS, _VERIFY_RUNNING
+    if _VERIFY_RUNNING:
+        return
+    _VERIFY_RUNNING = True
+    try:
+        H.verificar_resultados()
+        _LAST_VERIFY_TS = time.time()
+    except Exception as e:
+        print("Aviso verificando ESPN en background:", e)
+    finally:
+        _VERIFY_RUNNING = False
 
 
 @app.get("/api/historial")
-def api_historial(verificar: bool = True, solo_limpios: bool = False, solo_recomendados: bool = False, incluir_bloqueados: bool = True):
+def api_historial(verificar: bool = False, solo_limpios: bool = False, solo_recomendados: bool = False, incluir_bloqueados: bool = True):
     global _LAST_VERIFY_TS
     ahora = time.time()
-    if verificar or (ahora - _LAST_VERIFY_TS > 900):
+    if verificar:
         try:
             H.verificar_resultados()
             _LAST_VERIFY_TS = ahora
         except Exception as e:
             print("Aviso verificando ESPN:", e)
+    elif ahora - _LAST_VERIFY_TS > 900 and not _VERIFY_RUNNING:
+        _LAST_VERIFY_TS = ahora
+        threading.Thread(target=_bg_verificar_espn, daemon=True).start()
     res = H.resumen(solo_limpios=solo_limpios, solo_recomendados=solo_recomendados, incluir_bloqueados=incluir_bloqueados)
     tks = H.listar_tickets()
     with H._conn() as c:

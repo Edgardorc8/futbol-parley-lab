@@ -1,5 +1,10 @@
 __pycache__/
 *.py[cod]
+cache/
+backups/
+reportes/
+entrada/
+*.db
 *.db-shm
 *.db-wal
 .env
