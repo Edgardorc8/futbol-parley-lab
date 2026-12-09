@@ -6,6 +6,7 @@ import math
 import re
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 
 _ROOT_STR = str(Path(__file__).resolve().parent)
@@ -35,6 +36,7 @@ _RE_UNDER_LINE = re.compile(r"^Total\s+UNDER\s+(\d+(?:\.\d+)?)$", re.IGNORECASE)
 _RE_AH_LINE = re.compile(r"^H[áa]ndicap\s+([+-]?\d+(?:\.\d+)?)$", re.IGNORECASE)
 
 _MIGRATED_PATHS: set[str] = set()
+_MIGRATION_LOCK = threading.Lock()
 _ACTIVE_CONNECTIONS: int = 0
 
 
@@ -643,7 +645,9 @@ def _conn() -> _ManagedConnection:
     """Devuelve una conexión SQLite gestionada que hace commit/rollback y close() al salir del bloque `with`."""
     resolved = str(Path(DB).resolve())
     if resolved not in _MIGRATED_PATHS or not Path(DB).exists():
-        migrar_esquema(DB)
+        with _MIGRATION_LOCK:
+            if resolved not in _MIGRATED_PATHS or not Path(DB).exists():
+                migrar_esquema(DB)
     return _raw_conn(DB)
 
 

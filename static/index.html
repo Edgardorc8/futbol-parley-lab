@@ -425,10 +425,115 @@
     // =========================================================================
     // 1. CENTRO DE PRONÓSTICOS (PANTALLA PRINCIPAL)
     // =========================================================================
-    function renderPropuestasPrincipales() {
-      const pd = CENTRO?.pick_duro_jornada;
-      const c1 = CENTRO?.combinada_1;
-      const c2 = CENTRO?.combinada_2;
+    function _armarPropuestasDesdeLista(filCards, etiquetaTipo) {
+      const lista = (filCards || []).filter(x => x && x.sel && Number(x.sel.probabilidad || 0) > 0);
+      if (!lista.length) {
+        return {
+          pd: CENTRO?.pick_duro_jornada || null,
+          c1: CENTRO?.combinada_1 || null,
+          c2: CENTRO?.combinada_2 || null,
+        };
+      }
+
+      const toLeg = ({ card, sel }) => {
+        const pr = Number(sel.probabilidad || 0);
+        const cj = pr > 0 ? Number((1 / pr).toFixed(2)) : null;
+        return {
+          game_id: card.game_id,
+          partido: card.partido,
+          liga: card.liga,
+          liga_nombre: card.liga_nombre,
+          hora: card.hora,
+          mercado: sel.mercado,
+          seleccion: sel.seleccion,
+          probabilidad: pr,
+          cuota_ejecutable: sel.cuota_ejecutable ?? null,
+          cuota_referencia: sel.cuota_referencia ?? null,
+          cuota_justa: cj,
+          bookmaker: sel.bookmaker || "Modelo Dixon-Coles",
+          solo_probabilidad: !(sel.cuota_ejecutable != null && Number(sel.cuota_ejecutable) > 1.0),
+          es_valor_positivo: Boolean(sel.es_valor_positivo),
+          confianza_nivel: pr >= 0.75 ? "ALTA" : (pr >= 0.65 ? "MEDIA" : "MODERADA"),
+          disponible: true,
+          explicacion: `Pick fuerte en ${etiquetaTipo}: mayor probabilidad estimada (${(pr * 100).toFixed(1)}%).`,
+        };
+      };
+
+      const legs = lista.map(toLeg);
+      const pd = legs[0];
+
+      const buildComb = (nombre, piernas, desc) => {
+        if (piernas.length < 2) {
+          return { nombre, disponible: false, motivo: `Se necesitan al menos 2 partidos en ${etiquetaTipo} para armar esta combinada.`, piernas: [] };
+        }
+        const todasCuota = piernas.every(pt => pt.cuota_ejecutable != null && Number(pt.cuota_ejecutable) > 1.0);
+        let probConj = 1.0, cuotaTot = 1.0;
+        piernas.forEach(pt => {
+          probConj *= Number(pt.probabilidad || 0.5);
+          if (todasCuota) cuotaTot *= Number(pt.cuota_ejecutable);
+        });
+        return {
+          nombre,
+          disponible: true,
+          solo_probabilidad: !todasCuota,
+          num_selecciones: piernas.length,
+          cuota_total: todasCuota ? Number(cuotaTot.toFixed(2)) : null,
+          cuota_justa_total: Number((1 / Math.max(0.01, probConj)).toFixed(2)),
+          probabilidad_conjunta: Number(probConj.toFixed(4)),
+          control_correlacion: "Partidos independientes",
+          justificacion: desc(piernas.length, probConj),
+          piernas,
+        };
+      };
+
+      // Combinada 1: Top 2-3 partidos de mayor probabilidad del tipo seleccionado
+      const p1 = [];
+      let acc1 = 1.0;
+      for (const lg of legs) {
+        if (p1.length < 2 || acc1 * lg.probabilidad >= 0.50) {
+          p1.push(lg);
+          acc1 *= lg.probabilidad;
+        }
+        if (p1.length >= 3) break;
+      }
+      const c1 = buildComb(
+        "COMBINADA 1",
+        p1,
+        (n, pr) => `Top ${n} de mayor probabilidad en ${etiquetaTipo} (${(pr * 100).toFixed(1)}% conjunta).`,
+      );
+
+      // Combinada 2: Alternativa con partidos distintos (o desplazamiento si solo hay 3)
+      const usados1 = new Set(p1.map(x => x.partido));
+      const resto = legs.filter(x => !usados1.has(x.partido));
+      const pool2 = resto.length >= 2 ? resto : legs.slice(1);
+      const p2 = [];
+      let acc2 = 1.0;
+      for (const lg of pool2) {
+        if (p2.length < 2 || acc2 * lg.probabilidad >= 0.45) {
+          p2.push(lg);
+          acc2 *= lg.probabilidad;
+        }
+        if (p2.length >= 3) break;
+      }
+      const mismaQueC1 = p2.length === p1.length && p2.every((x, i) => x.partido === p1[i].partido && x.mercado === p1[i].mercado);
+      const c2 = mismaQueC1
+        ? { nombre: "COMBINADA 2", disponible: false, motivo: `No hay suficientes partidos adicionales en ${etiquetaTipo} para una segunda combinada.`, piernas: [] }
+        : buildComb(
+            "COMBINADA 2",
+            p2,
+            (n, pr) => `Alternativa (${n} sel.) por probabilidad en ${etiquetaTipo} (${(pr * 100).toFixed(1)}% conjunta).`,
+          );
+
+      return { pd, c1, c2 };
+    }
+
+    function renderPropuestasPrincipales(filCards = null, etiquetaTipo = "Mejor del Modelo") {
+      const usarDinamico = Array.isArray(filCards) && (TIPO_FILTRO !== "TODOS" || LIGA_FILTRO !== "TODAS" || !CENTRO?.pick_duro_jornada?.disponible);
+      const dyn = usarDinamico ? _armarPropuestasDesdeLista(filCards, etiquetaTipo) : null;
+      const pd = dyn ? dyn.pd : CENTRO?.pick_duro_jornada;
+      const c1 = dyn ? dyn.c1 : CENTRO?.combinada_1;
+      const c2 = dyn ? dyn.c2 : CENTRO?.combinada_2;
+      window._ULTIMAS_COMBS = { combinada_1: c1, combinada_2: c2 };
 
       const renderCombCard = (comb, clave, titulo, subtitulo, acento) => {
         if (!comb || !comb.disponible) {
@@ -440,70 +545,76 @@
             <div class="alert-box alert-warn" style="margin:6px 0 0">${esc(comb?.motivo || "No disponible con las selecciones actuales.")}</div>
           </div>`;
         }
+        const tieneCuotaReal = comb.cuota_total != null && Number(comb.cuota_total) > 1.0;
+        const badgeCuota = tieneCuotaReal
+          ? `<span class="odds-pill">@${fmtCuota(comb.cuota_total)}</span>`
+          : `<span class="tag ok">${(Number(comb.probabilidad_conjunta || 0) * 100).toFixed(1)}% · Justa ~@${fmtCuota(comb.cuota_justa_total)}</span>`;
         return `<div class="opp-card" style="border-color:${acento}">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
             <span class="tag purp">${esc(titulo)} (${comb.num_selecciones} sel.)</span>
-            <span class="odds-pill">@${fmtCuota(comb.cuota_total)}</span>
+            ${badgeCuota}
           </div>
           <div class="mut" style="font-size:11px">${esc(comb.justificacion)}</div>
           <div style="display:grid;gap:4px;font-size:11.5px">
             ${(comb.piernas || []).map(pt => `
               <div style="display:flex;justify-content:space-between;gap:6px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.06)">
                 <span><b>${esc(pt.partido)}</b> · ${esc(pt.seleccion)}</span>
-                <span class="pos">@${fmtCuota(pt.cuota_ejecutable)}</span>
+                <span class="pos">${pt.cuota_ejecutable != null && Number(pt.cuota_ejecutable) > 1 ? `@${fmtCuota(pt.cuota_ejecutable)}` : fmtPct(pt.probabilidad)}</span>
               </div>`).join("")}
           </div>
           <div style="display:flex;justify-content:space-between;font-size:11px">
             <span>Prob. conjunta: <b>${(Number(comb.probabilidad_conjunta || 0) * 100).toFixed(1)}%</b></span>
-            <span class="mut">${esc(comb.control_correlacion ? "Partidos independientes" : "")}</span>
+            <span class="mut">${esc(tieneCuotaReal ? "Cuota directa" : "Por probabilidad del modelo")}</span>
           </div>
-          <button class="btn-purp" style="width:100%;margin-top:auto;padding:7px" onclick="cargarCombinadaPrincipal('${esc(clave)}')">
+          ${tieneCuotaReal ? `<button class="btn-purp" style="width:100%;margin-top:auto;padding:7px" onclick="cargarCombinadaPrincipal('${esc(clave)}')">
             ⚡ Agregar ${esc(titulo)} al Constructor
-          </button>
+          </button>` : `<div class="mut" style="font-size:10.5px;margin-top:auto;padding-top:4px">Verifica la cuota en tu casa de apuestas (justa ~@${fmtCuota(comb.cuota_justa_total)}).</div>`}
         </div>`;
       };
 
       const pdKey = pd?.disponible ? `${pd.partido}|${pd.mercado}` : "";
       const pdEnTicket = pdKey && CARRITO_SELS.has(pdKey);
+      const pdTieneCuota = pd?.cuota_ejecutable != null && Number(pd.cuota_ejecutable) > 1.0;
+      const pdCuotaJusta = pd?.cuota_justa || (pd?.probabilidad ? Number((1 / Number(pd.probabilidad)).toFixed(2)) : null);
       const pdCard = pd && pd.disponible ? `
         <div class="opp-card tier-EXCELENTE">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <span class="tag ${pd.es_valor_positivo ? "ok" : "info"}">PICK DURO · ${esc(pd.es_valor_positivo ? "VALOR POSITIVO" : "MEJOR CANDIDATA")}</span>
-            <span class="odds-pill">@${fmtCuota(pd.cuota_ejecutable)}</span>
+            <span class="tag ${pd.es_valor_positivo ? "ok" : "info"}">PICK FUERTE · ${esc(pd.es_valor_positivo ? "VALOR POSITIVO" : (pdTieneCuota ? "MEJOR CANDIDATA" : "MAYOR PROBABILIDAD"))}</span>
+            ${pdTieneCuota ? `<span class="odds-pill">@${fmtCuota(pd.cuota_ejecutable)}</span>` : `<span class="tag ok" style="font-size:12px">${fmtPct(pd.probabilidad)}</span>`}
           </div>
           <div>
-            <div class="mut">${esc(pd.liga_nombre || "")} · ${esc(pd.hora || "")} · ${esc(pd.bookmaker || "—")}</div>
+            <div class="mut">${esc(pd.liga_nombre || "")} · ${esc(pd.hora || "")} · ${esc(pd.bookmaker || "Modelo")}</div>
             <b style="font-size:14px">${esc(pd.partido)} — ${esc(pd.seleccion)}</b>
-            <div class="mut" style="margin-top:2px">${esc(pd.mercado)}</div>
+            <div class="mut" style="margin-top:2px">${esc(pd.mercado)}${!pdTieneCuota && pdCuotaJusta ? ` · Cuota justa ~@${fmtCuota(pdCuotaJusta)}` : ""}</div>
           </div>
           <div style="display:flex;justify-content:space-between;font-size:11.5px">
             <span>Prob. estimada: <b>${fmtPct(pd.probabilidad)}</b></span>
-            <span class="mut">Confianza: <b>${esc(pd.confianza_nivel || "MEDIA")}</b></span>
+            <span class="mut">Confianza: <b>${esc(pd.confianza_nivel || "ALTA")}</b></span>
           </div>
           <div class="mut" style="font-size:11px">${esc(pd.explicacion)}</div>
           <div style="display:flex;justify-content:space-between;gap:6px;margin-top:auto;padding-top:4px">
             <button onclick="abrirModalPartido('${esc(pd.game_id)}')" style="padding:5px 9px;font-size:11.5px">Ver análisis</button>
-            <button class="${pdEnTicket ? "on" : "btn-ok"}" onclick="toggleCarritoAutorizado('${esc(pdKey)}')" style="padding:6px 11px;font-size:12px">
-              ${pdEnTicket ? "✓ En Ticket" : "+ Agregar PICK DURO"}
-            </button>
+            ${pdTieneCuota ? `<button class="${pdEnTicket ? "on" : "btn-ok"}" onclick="toggleCarritoAutorizado('${esc(pdKey)}')" style="padding:6px 11px;font-size:12px">
+              ${pdEnTicket ? "✓ En Ticket" : "+ Agregar PICK FUERTE"}
+            </button>` : `<span class="tag ok" style="align-self:center">Top #1 ${esc(etiquetaTipo)}</span>`}
           </div>
         </div>` : `
         <div class="opp-card">
-          <span class="tag warn">PICK DURO</span>
-          <div class="alert-box alert-warn" style="margin:6px 0 0">${esc(pd?.motivo || CENTRO?.mensaje_sin_oportunidades || "Sin selección individual válida.")}</div>
+          <span class="tag warn">PICK FUERTE</span>
+          <div class="alert-box alert-warn" style="margin:6px 0 0">${esc(pd?.motivo || CENTRO?.mensaje_sin_oportunidades || "Sin partidos evaluados en esta jornada.")}</div>
         </div>`;
 
       return `
         <div style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
           <div>
-            <h2 style="margin:0;font-size:15.5px">🎯 Propuestas Principales del Día — Analizar · Seleccionar · Construir</h2>
-            <div class="mut" style="font-size:11.5px">1 Pick Duro individual y 2 Combinadas diferenciadas (sin cuotas sintéticas ni selecciones inventadas)</div>
+            <h2 style="margin:0;font-size:15.5px">🎯 Pick Fuerte y Combinadas — ${esc(etiquetaTipo)}</h2>
+            <div class="mut" style="font-size:11.5px">Ordenado por mayor probabilidad del modelo según el tipo de apuesta seleccionado</div>
           </div>
           <button onclick="setVista('univ')" class="mut" style="padding:4px 9px">Ver módulo estadístico →</button>
         </div>
         <div class="hero-grid">
           ${pdCard}
-          ${renderCombCard(c1, "combinada_1", "COMBINADA 1", "Planteamiento sólido", "rgba(139,92,246,.45)")}
+          ${renderCombCard(c1, "combinada_1", "COMBINADA 1", "Mayor probabilidad", "rgba(139,92,246,.45)")}
           ${renderCombCard(c2, "combinada_2", "COMBINADA 2", "Perfil alternativo", "rgba(56,189,248,.45)")}
         </div>`;
     }
@@ -532,7 +643,7 @@
     }
 
     function cargarCombinadaPrincipal(clave) {
-      const comb = CENTRO?.[clave];
+      const comb = window._ULTIMAS_COMBS?.[clave] || CENTRO?.[clave];
       if (!comb || !comb.disponible) return;
       CARRITO_SELS.clear();
       for (const pt of (comb.piernas || [])) {
@@ -544,8 +655,8 @@
       evaluarManualEnVivo();
     }
 
-    function renderHeroOportunidades(opps) {
-      return renderPropuestasPrincipales();
+    function renderHeroOportunidades(opps, filCards = null, etiquetaTipo = "Mejor del Modelo") {
+      return renderPropuestasPrincipales(filCards, etiquetaTipo);
     }
 
     function renderBetSlipHtml() {
@@ -665,24 +776,39 @@
         Number(m.probabilidad || 0) >= minP &&
         !["SINTETICA", "ESTIMADA", "OBSOLETA"].includes(String(m.tipo_cuota || "").toUpperCase())
       );
-      if (filtro === "TODOS") {
-        return (card.pick_duro?.disponible && Number(card.pick_duro?.probabilidad || 0) >= 0.65) ? card.pick_duro : null;
-      }
       const buscarConFallback = (pred) => {
         const d = directos.filter(pred);
         return d.length ? d : todos.filter(m => pred(m) && m.probabilidad != null && Number(m.probabilidad || 0) >= minP);
       };
-      let pool = directos;
-      if (filtro === "1X2") pool = buscarConFallback(m => String(m.mercado || "") === "1X2");
-      else if (filtro === "DOBLE") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("DOBLE"));
-      else if (filtro === "OVER_15") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("OVER 1.5") || String(m.seleccion || "").toUpperCase().includes("OVER 1.5"));
-      else if (filtro === "OVER_25") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("OVER 2.5") || String(m.seleccion || "").toUpperCase().includes("OVER 2.5"));
-      else if (filtro === "OVER") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("OVER"));
-      else if (filtro === "UNDER_25") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("UNDER 2.5") || String(m.seleccion || "").toUpperCase().includes("UNDER 2.5"));
-      else if (filtro === "UNDER_35") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("UNDER 3.5") || String(m.seleccion || "").toUpperCase().includes("UNDER 3.5"));
-      else if (filtro === "UNDER") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("UNDER"));
-      else if (filtro === "BTTS") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("AMBOS MARCAN"));
-      else if (filtro === "HANDICAP") pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("HÁNDICAP") || String(m.mercado || "").toUpperCase().includes("HANDICAP"));
+      if (filtro === "TODOS") {
+        if (card.pick_duro?.disponible && Number(card.pick_duro?.probabilidad || 0) >= minP) return card.pick_duro;
+      }
+      let pool = [];
+      if (filtro === "TODOS" || filtro === "MAYOR_PROB") {
+        pool = buscarConFallback(() => true);
+      } else if (filtro === "1X2") {
+        pool = buscarConFallback(m => String(m.mercado || "") === "1X2" || String(m.mercado || "").toUpperCase().includes("GANADOR"));
+      } else if (filtro === "DOBLE") {
+        pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("DOBLE"));
+      } else if (filtro === "OVER_15") {
+        pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("OVER 1.5") || String(m.seleccion || "").toUpperCase().includes("OVER 1.5"));
+      } else if (filtro === "OVER_25") {
+        pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("OVER 2.5") || String(m.seleccion || "").toUpperCase().includes("OVER 2.5"));
+      } else if (filtro === "OVER") {
+        pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("OVER"));
+      } else if (filtro === "UNDER_25") {
+        pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("UNDER 2.5") || String(m.seleccion || "").toUpperCase().includes("UNDER 2.5"));
+      } else if (filtro === "UNDER_35") {
+        pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("UNDER 3.5") || String(m.seleccion || "").toUpperCase().includes("UNDER 3.5"));
+      } else if (filtro === "UNDER") {
+        pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("UNDER"));
+      } else if (filtro === "BTTS") {
+        pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("AMBOS MARCAN"));
+      } else if (filtro === "HANDICAP") {
+        pool = buscarConFallback(m => String(m.mercado || "").toUpperCase().includes("HÁNDICAP") || String(m.mercado || "").toUpperCase().includes("HANDICAP"));
+      } else {
+        pool = buscarConFallback(() => true);
+      }
       if (!pool.length) return null;
       return [...pool].sort((a, b) => (Number(b.probabilidad || 0) - Number(a.probabilidad || 0)) || (Number(b.ev_real || -9) - Number(a.ev_real || -9)))[0];
     }
@@ -717,7 +843,7 @@
 
       const filCards = cards
         .filter(c => LIGA_FILTRO === "TODAS" || c.liga_nombre === LIGA_FILTRO)
-        .map(c => ({ card: c, sel: _seleccionPorFiltro(c, TIPO_FILTRO, true) }))
+        .map(c => ({ card: c, sel: _seleccionPorFiltro(c, TIPO_FILTRO, false) }))
         .filter(x => x.sel !== null)
         .sort((a, b) => {
           const pa = a.sel ? Number(a.sel.probabilidad || 0) : -1;
@@ -771,7 +897,7 @@
       };
 
       $("v-centro").innerHTML = `
-        ${renderHeroOportunidades(opps)}
+        ${renderHeroOportunidades(opps, filCards, tituloLista)}
         <div class="league-pills" style="margin-bottom:6px">
           ${tipos.map(t => `<button class="pill-btn ${TIPO_FILTRO === t.id ? "on" : ""}" onclick="TIPO_FILTRO='${t.id}';renderCentroPronosticos()">${t.lbl}</button>`).join("")}
         </div>

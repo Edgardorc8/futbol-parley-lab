@@ -9,10 +9,13 @@ import math
 import random
 import sqlite3
 from pathlib import Path
-from zoneinfo import ZoneInfo
+try:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    ZONA_VET = ZoneInfo("America/Caracas")
+except (ImportError, ZoneInfoNotFoundError):
+    ZONA_VET = dt.timezone(dt.timedelta(hours=-4), name="VET")
 
 EPS_LOGLOSS = 1e-15
-ZONA_VET = ZoneInfo("America/Caracas")
 
 ESTADOS_TEMPORALES = (
     "PREPARTIDO_VERIFICADO",
