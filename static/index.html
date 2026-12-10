@@ -590,6 +590,7 @@
     let JORNADA = null, HIST = null, DIAG = null, CENTRO = null, OBS_DATA = null, CUOTAS_DATA = null;
     let CLASIF_CACHE = new Map(), RESULTADOS_DATA = null, DETALLE_PARTIDO = null, DETALLE_ID = null;
     let AGENTE_DATA = null, AGENTE_LOADING = false, AGENTE_PERFIL = "seguro", AGENTE_MODO = "consenso", AGENTE_PROMPT = "", AGENTE_KEY_LAST = "", AGENTE_ESTADO = null;
+    let AGENTE_PROG = null, AGENTE_START_MS = 0, AGENTE_TIMER_ID = null, AGENTE_POLL_ID = null;
     let VISTA = "centro", MKT_TAB = "1x2", MATCH_MKT_TAB = "todos", BEST_MKT_FILTRO = "TODOS", LIGA_FILTRO = "TODAS", BUSQ_TXT = "";
     let HIST_TAB = "mis_apuestas", BUSY = false, UNIV_PAGE = 1, SOLO_LIMPIOS = false;
     let CAL_Y = new Date().getFullYear(), CAL_M = new Date().getMonth();
@@ -895,12 +896,84 @@
       } catch (e) {}
     }
 
+    function _fmtRelojSeg(seg) {
+      const s = Math.max(0, Math.floor(seg));
+      const mm = String(Math.floor(s / 60)).padStart(2, "0");
+      const ss = String(s % 60).padStart(2, "0");
+      return `${mm}:${ss}`;
+    }
+
+    function _detenerMonitorAgente() {
+      if (AGENTE_TIMER_ID) { clearInterval(AGENTE_TIMER_ID); AGENTE_TIMER_ID = null; }
+      if (AGENTE_POLL_ID) { clearInterval(AGENTE_POLL_ID); AGENTE_POLL_ID = null; }
+    }
+
+    function _actualizarDomProgresoAgente() {
+      if (!AGENTE_LOADING || VISTA !== "agente") return;
+      const trans = (Date.now() - AGENTE_START_MS) / 1000;
+      const etaDef = AGENTE_ESTADO?.eta_por_modo?.[AGENTE_MODO] || (AGENTE_MODO === "auto" ? 11 : (AGENTE_MODO === "local" ? 48 : 22));
+      const etaTot = Number(AGENTE_PROG?.eta_total_seg || etaDef);
+      const rest = Math.max(1, Math.round(etaTot - trans));
+      const paso = Number(AGENTE_PROG?.paso || 1);
+      const pctSrv = Number(AGENTE_PROG?.pct || 12);
+      // Avance suave estimado entre hitos del servidor (nunca pasa de 96% hasta terminar)
+      const pctEst = Math.min(96, Math.max(pctSrv, Math.round((trans / Math.max(8, etaTot)) * 92)));
+
+      const elTimer = $("ag-timer");
+      const elEta = $("ag-eta");
+      const elBar = $("ag-bar");
+      const elPct = $("ag-pct");
+      const elStage = $("ag-stage");
+      const elDet = $("ag-det");
+      if (elTimer) elTimer.textContent = _fmtRelojSeg(trans);
+      if (elEta) elEta.textContent = trans < etaTot ? `~${rest}s restantes (aprox. ${Math.round(etaTot)}s)` : `Últimos segundos (servidor IA ocupado)...`;
+      if (elBar) elBar.style.width = `${pctEst}%`;
+      if (elPct) elPct.textContent = `${pctEst}%`;
+      if (elStage && AGENTE_PROG?.etapa) elStage.textContent = AGENTE_PROG.etapa;
+      if (elDet && AGENTE_PROG?.detalle) elDet.textContent = AGENTE_PROG.detalle;
+
+      for (let i = 1; i <= 4; i++) {
+        const elSt = $(`ag-step-${i}`);
+        if (!elSt) continue;
+        if (i < paso) { elSt.style.color = "#6ee7b7"; elSt.dataset.ico = "✓"; }
+        else if (i === paso) { elSt.style.color = "#38bdf8"; elSt.dataset.ico = "⏳"; }
+        else { elSt.style.color = "var(--mut)"; elSt.dataset.ico = "○"; }
+        const ic = elSt.querySelector(".st-ico");
+        if (ic) ic.textContent = elSt.dataset.ico;
+      }
+    }
+
+    function _iniciarMonitorAgente() {
+      _detenerMonitorAgente();
+      AGENTE_START_MS = Date.now();
+      AGENTE_PROG = {
+        paso: 1,
+        etapa: "Cargando partidos, cuotas directas y radar de bajas...",
+        detalle: "Preparando análisis en vivo",
+        pct: 12,
+        eta_total_seg: AGENTE_ESTADO?.eta_por_modo?.[AGENTE_MODO] || (AGENTE_MODO === "auto" ? 11 : (AGENTE_MODO === "local" ? 48 : 22)),
+      };
+      AGENTE_TIMER_ID = setInterval(_actualizarDomProgresoAgente, 350);
+      AGENTE_POLL_ID = setInterval(async () => {
+        if (!AGENTE_LOADING) { _detenerMonitorAgente(); return; }
+        try {
+          const p = await apiJson("/api/agente/progreso");
+          if (p && p.activo) {
+            AGENTE_PROG = p;
+            _actualizarDomProgresoAgente();
+          }
+        } catch (e) {}
+      }, 750);
+    }
+
     async function consultarAgenteIA(refrescar = false) {
       if (AGENTE_LOADING) return;
       const f = $("fecha-sel").value || JORNADA?.fecha || "";
       AGENTE_LOADING = true;
       AGENTE_KEY_LAST = `${f}|${LIGA_FILTRO}|${AGENTE_PERFIL}|${AGENTE_MODO}|${AGENTE_PROMPT}`;
+      _iniciarMonitorAgente();
       renderVistaActual();
+      _actualizarDomProgresoAgente();
       try {
         if (!AGENTE_ESTADO) cargarEstadoAgente();
         AGENTE_DATA = await apiJson("/api/agente/picks", {
@@ -921,6 +994,7 @@
       } catch (err) {
         AGENTE_DATA = { ok: false, motivo: err.message };
       } finally {
+        _detenerMonitorAgente();
         AGENTE_LOADING = false;
         if (VISTA === "agente") renderVistaActual();
       }
@@ -1984,9 +2058,9 @@
         ["corners", "🚩 Córners"],
       ];
       const modos = [
-        ["consenso", "🧠 Consenso Doble IA"],
-        ["auto", "⚡ Nube Gratis (Auto)"],
-        ["local", "💻 Solo Local (Ollama / LM Studio)"],
+        ["consenso", `🧠 Consenso Doble IA (~${Math.round(AGENTE_ESTADO?.eta_por_modo?.consenso || 22)}s)`],
+        ["auto", `⚡ Nube Rápida (~${Math.round(AGENTE_ESTADO?.eta_por_modo?.auto || 11)}s)`],
+        ["local", `💻 Solo Local (~${Math.round(AGENTE_ESTADO?.eta_por_modo?.local || 48)}s)`],
       ];
       const d = AGENTE_DATA;
       const pe = d?.pick_estrella;
@@ -2002,7 +2076,7 @@
         <div class="card">
           <div class="card-hdr">
             <h3>🤖 Agente Analista IA</h3>
-            <span class="tag ${AGENTE_LOADING ? "warn" : (d?.ok ? "ok" : "info")}">${AGENTE_LOADING ? "⏳ Analizando jornada..." : (aud?.activa ? "✓ Consejo Doble IA" : (d?.ok ? "✓ Cuotas verificadas" : "Listo"))}</span>
+            <span class="tag ${AGENTE_LOADING ? "warn" : (d?.ok ? "ok" : "info")}">${AGENTE_LOADING ? "⏳ Calculando..." : (d?.ok ? (d.from_cache ? "✓ Caché instantáneo" : `${aud?.activa ? "✓ Consejo Doble IA" : "✓ Verificado"}${d.duracion_seg != null ? ` · ${d.duracion_seg}s` : ""}`) : "Listo")}</span>
           </div>
           <div class="card-pad" style="display:flex;flex-direction:column;gap:10px">
             ${Object.keys(provs).length ? `
@@ -2042,10 +2116,35 @@
         </div>
 
         ${AGENTE_LOADING ? `
-          <div class="card card-pad" style="text-align:center;padding:34px 16px">
-            <div style="font-size:26px;margin-bottom:8px">🧠</div>
-            <b>${AGENTE_MODO === "consenso" ? "Ejecutando Consejo de 2 Agentes (Analista + Auditor Escéptico)..." : "Analizando partidos, cuotas reales, bajas, árbitros y tu historial..."}</b>
-            <div class="mut" style="font-size:12px;margin-top:4px">Verificando cuotas directas reales, bajas médicas y cero correlación en combinadas.</div>
+          <div class="card card-pad" style="padding:24px 20px;display:flex;flex-direction:column;gap:14px">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+              <div style="display:flex;align-items:center;gap:10px">
+                <span style="font-size:24px">🧠</span>
+                <div>
+                  <b id="ag-stage" style="font-size:14px;color:#fff">${esc(AGENTE_PROG?.etapa || "Preparando análisis...")}</b>
+                  <div id="ag-det" class="mut" style="font-size:12px;margin-top:2px">${esc(AGENTE_PROG?.detalle || "Verificando cuotas directas reales y radar de bajas")}</div>
+                </div>
+              </div>
+              <div style="text-align:right">
+                <div style="font-family:monospace;font-size:18px;font-weight:800;color:var(--acc)">⏱️ <span id="ag-timer">00:00</span></div>
+                <div id="ag-eta" class="mut" style="font-size:11.5px">Calculando estimado...</div>
+              </div>
+            </div>
+
+            <div style="background:rgba(15,23,42,.9);border:1px solid var(--brd);border-radius:999px;height:10px;overflow:hidden;position:relative">
+              <div id="ag-bar" style="height:100%;width:12%;background:linear-gradient(90deg,#10b981,#38bdf8);transition:width .35s ease;border-radius:999px"></div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px">
+              <span class="mut">Progreso en vivo</span>
+              <b id="ag-pct" style="color:#6ee7b7">12%</b>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;padding-top:4px;border-top:1px solid rgba(31,43,64,.55)">
+              <div id="ag-step-1" style="font-size:12px;color:#38bdf8"><span class="st-ico">⏳</span> 1. Partidos, cuotas y bajas</div>
+              <div id="ag-step-2" style="font-size:12px;color:var(--mut)"><span class="st-ico">○</span> 2. Agente 1 (Analista IA)</div>
+              ${AGENTE_MODO !== "auto" ? `<div id="ag-step-3" style="font-size:12px;color:var(--mut)"><span class="st-ico">○</span> 3. Agente 2 (Auditor Escéptico)</div>` : ""}
+              <div id="ag-step-4" style="font-size:12px;color:var(--mut)"><span class="st-ico">○</span> ${AGENTE_MODO !== "auto" ? "4" : "3"}. Guardrail y validación final</div>
+            </div>
           </div>
         ` : (!d ? "" : (!d.ok ? `
           <div class="alert alert-warn">${esc(d.motivo || "No se pudo generar el análisis.")}</div>

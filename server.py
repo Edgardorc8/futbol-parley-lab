@@ -837,6 +837,69 @@ def api_del_ticket(tid: int):
     return dict(ok=True)
 
 
+_AGENTE_PROGRESO_LOCK = threading.Lock()
+_AGENTE_DURACIONES: dict[str, list[float]] = {
+    "consenso": [35.0],
+    "auto": [14.0],
+    "local": [48.0],
+}
+_AGENTE_PROGRESO: dict = {
+    "activo": False,
+    "paso": 0,
+    "total_pasos": 4,
+    "etapa": "Listo",
+    "detalle": "",
+    "pct": 0,
+    "modo": "consenso",
+    "eta_total_seg": 35.0,
+    "inicio_mono": 0.0,
+}
+
+
+def _eta_estimado_modo(modo: str) -> float:
+    m = "local" if modo in ("local", "ollama", "lmstudio") else ("auto" if modo == "auto" else "consenso")
+    hist = _AGENTE_DURACIONES.get(m) or [20.0]
+    return round(sum(hist[-5:]) / len(hist[-5:]), 1)
+
+
+def _actualizar_progreso_agente(
+    *,
+    activo: bool,
+    paso: int,
+    etapa: str,
+    detalle: str,
+    pct: int,
+    modo: str | None = None,
+    reiniciar_reloj: bool = False,
+) -> None:
+    with _AGENTE_PROGRESO_LOCK:
+        m_act = modo or _AGENTE_PROGRESO.get("modo") or "consenso"
+        _AGENTE_PROGRESO["activo"] = activo
+        _AGENTE_PROGRESO["paso"] = paso
+        _AGENTE_PROGRESO["total_pasos"] = 4 if m_act in ("consenso", "local") else 3
+        _AGENTE_PROGRESO["etapa"] = etapa
+        _AGENTE_PROGRESO["detalle"] = detalle
+        _AGENTE_PROGRESO["pct"] = max(0, min(100, int(pct)))
+        _AGENTE_PROGRESO["modo"] = m_act
+        _AGENTE_PROGRESO["eta_total_seg"] = _eta_estimado_modo(m_act)
+        if reiniciar_reloj:
+            _AGENTE_PROGRESO["inicio_mono"] = time.monotonic()
+
+
+@app.get("/api/agente/progreso")
+def api_agente_progreso():
+    """Devuelve en <1ms la etapa actual, porcentaje y tiempo aproximado restante del Agente IA."""
+    with _AGENTE_PROGRESO_LOCK:
+        st = dict(_AGENTE_PROGRESO)
+    trans = round(max(0.0, time.monotonic() - float(st.get("inicio_mono") or 0.0)), 1) if st["activo"] else 0.0
+    eta_tot = float(st.get("eta_total_seg") or 22.0)
+    restante = round(max(1.0, eta_tot - trans), 1) if st["activo"] else 0.0
+    st.pop("inicio_mono", None)
+    st["transcurrido_seg"] = trans
+    st["restante_seg"] = restante
+    return st
+
+
 @app.get("/api/agente/estado")
 def api_agente_estado():
     """Detecta proveedores IA disponibles (Nube Gratis y Ollama/LM Studio local) y rendimiento real del agente."""
@@ -845,45 +908,78 @@ def api_agente_estado():
         res_ag = H.resumen_agente_ia()
     except Exception:
         res_ag = None
-    return {**estado, "rendimiento": res_ag}
+    return {
+        **estado,
+        "rendimiento": res_ag,
+        "eta_por_modo": {
+            "consenso": _eta_estimado_modo("consenso"),
+            "auto": _eta_estimado_modo("auto"),
+            "local": _eta_estimado_modo("local"),
+        },
+    }
 
 
 @app.post("/api/agente/picks")
 def api_agente_picks(datos: dict = Body(default={})):
     """Agente Analista IA V2: LLMRouter + Consejo de 2 Agentes + bajas/lesiones + post-mortem histórico."""
+    t_total_ini = time.perf_counter()
     f = _fecha(datos.get("fecha"))
-    banca = _obtener_banca_canonica()
-    d = _obtener_cache_vigente(str(f), banca, allow_bg_refresh=False)
-    d = d or _correr(f, bankroll=banca)
-    partidos = d["res"].get("partidos") or []
-    riesgo = _construir_resumen_riesgo(f, banca, partidos)
-    centro = CP.construir_centro_pronosticos(partidos, riesgo)
-    centro["fecha"] = str(f)
+    modo_req = str(datos.get("modo") or "consenso").lower().strip()
+    _actualizar_progreso_agente(
+        activo=True,
+        paso=1,
+        etapa="Cargando partidos, cuotas directas y radar de bajas...",
+        detalle="Preparando contexto real de la jornada",
+        pct=14,
+        modo=modo_req,
+        reiniciar_reloj=True,
+    )
     try:
-        hist_res = H.resumen(incluir_bloqueados=False)
-    except Exception:
-        hist_res = None
-    try:
-        agente_hist = H.resumen_agente_ia()
-    except Exception:
-        agente_hist = None
-    try:
-        bajas_map = F.obtener_bajas_jornada(centro.get("partidos_cards") or [])
-    except Exception:
-        bajas_map = {}
-    try:
+        banca = _obtener_banca_canonica()
+        d = _obtener_cache_vigente(str(f), banca, allow_bg_refresh=False)
+        d = d or _correr(f, bankroll=banca)
+        partidos = d["res"].get("partidos") or []
+        riesgo = _construir_resumen_riesgo(f, banca, partidos)
+        centro = CP.construir_centro_pronosticos(partidos, riesgo)
+        centro["fecha"] = str(f)
+        try:
+            hist_res = H.resumen(incluir_bloqueados=False)
+        except Exception:
+            hist_res = None
+        try:
+            agente_hist = H.resumen_agente_ia()
+        except Exception:
+            agente_hist = None
+        try:
+            bajas_map = F.obtener_bajas_jornada(centro.get("partidos_cards") or [])
+        except Exception:
+            bajas_map = {}
+
+        def _cb_prog(paso: int, etapa: str, detalle: str, pct: int):
+            _actualizar_progreso_agente(activo=True, paso=paso, etapa=etapa, detalle=detalle, pct=pct, modo=modo_req)
+
         res_ia = AI.generar_picks_agente(
             centro,
             hist_res,
             perfil=str(datos.get("perfil") or "seguro"),
             instruccion=str(datos.get("instruccion") or ""),
             liga=str(datos.get("liga") or "TODAS"),
-            modo=str(datos.get("modo") or "consenso"),
+            modo=modo_req,
             refrescar=bool(datos.get("refrescar")),
             bajas_por_partido=bajas_map,
             agente_hist=agente_hist,
+            on_progress=_cb_prog,
         )
+        dur_tot = round(time.perf_counter() - t_total_ini, 1)
+        res_ia["duracion_seg"] = dur_tot
         if res_ia.get("ok"):
+            if not res_ia.get("from_cache") and dur_tot >= 2.0:
+                k_m = "local" if modo_req in ("local", "ollama", "lmstudio") else ("auto" if modo_req == "auto" else "consenso")
+                with _AGENTE_PROGRESO_LOCK:
+                    arr = _AGENTE_DURACIONES.setdefault(k_m, [])
+                    arr.append(min(120.0, dur_tot))
+                    if len(arr) > 8:
+                        del arr[:-8]
             try:
                 H.registrar_picks_agente(str(f), res_ia)
                 res_ia["rendimiento_agente"] = H.resumen_agente_ia()
@@ -894,6 +990,8 @@ def api_agente_picks(datos: dict = Body(default={})):
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"Error del Agente IA: {AI._sanitizar(e)}")
+    finally:
+        _actualizar_progreso_agente(activo=False, paso=4, etapa="Completado", detalle="", pct=100, modo=modo_req)
 
 
 @app.get("/api/centro_pronosticos")

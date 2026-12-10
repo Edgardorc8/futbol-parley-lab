@@ -29,9 +29,10 @@ CACHE_DIR = Path(__file__).parent / "cache"
 CACHE_DIR.mkdir(exist_ok=True)
 
 GEMINI_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
     "gemini-3-flash-preview",
     "gemini-3.1-flash-lite",
-    "gemini-flash-latest",
 )
 
 GROQ_MODELS = (
@@ -41,8 +42,9 @@ GROQ_MODELS = (
 )
 
 OPENROUTER_MODELS = (
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
     "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
     "nvidia/nemotron-3.5-lightning:free",
     "openrouter/free",
 )
@@ -236,12 +238,14 @@ def _llamar_gemini_json(
     api_key: str,
     temperatura: float = 0.22,
     modelos: tuple[str, ...] = GEMINI_MODELS,
+    max_tokens: int = 8192,
 ) -> tuple[dict, str]:
     """Invoca Gemini con salida JSON estructurada y fallback automático entre modelos."""
     body = json.dumps({
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": temperatura,
+            "maxOutputTokens": max_tokens,
             "responseMimeType": "application/json",
         },
     }).encode("utf-8")
@@ -251,7 +255,7 @@ def _llamar_gemini_json(
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={api_key}"
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=22) as resp:
+            with urllib.request.urlopen(req, timeout=16) as resp:
                 raw = json.loads(resp.read().decode("utf-8", "ignore"))
             cands = raw.get("candidates") or []
             parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
@@ -278,9 +282,11 @@ def _llamar_openai_compatible_json(
     modelos: tuple[str, ...] | list[str],
     etiqueta: str,
     temperatura: float = 0.22,
-    timeout: int = 45,
+    timeout: int = 24,
     extra_headers: dict | None = None,
     usar_response_format: bool = True,
+    max_tokens: int | None = None,
+    extra_body: dict | None = None,
 ) -> tuple[dict, str]:
     """Cliente estándar OpenAI-compatible para Groq, OpenRouter y LM Studio."""
     hdrs = {
@@ -302,6 +308,10 @@ def _llamar_openai_compatible_json(
                 {"role": "user", "content": prompt},
             ],
         }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if extra_body:
+            payload.update(extra_body)
         if usar_response_format:
             payload["response_format"] = {"type": "json_object"}
         body = json.dumps(payload).encode("utf-8")
@@ -429,6 +439,7 @@ def _llamar_proveedor_json(
             etiqueta="openrouter",
             temperatura=temperatura,
             timeout=28,
+            extra_body={"reasoning": {"effort": "low"}},
             extra_headers={"HTTP-Referer": "http://127.0.0.1:8001", "X-Title": "Futbol Parley Lab"},
         )
     if p == "ollama":
@@ -484,9 +495,30 @@ def _llamar_router_json(
     rol: str = "analista",
     temperatura: float = 0.22,
     gemini_modelos: tuple[str, ...] | None = None,
+    on_progress=None,
 ) -> tuple[dict, str, str]:
+    etq_prov = {
+        "gemini": "Gemini 3",
+        "groq": "Groq",
+        "openrouter": "OpenRouter Gratis",
+        "ollama": "Ollama Local",
+        "lmstudio": "LM Studio Local",
+    }
     errores: list[str] = []
     for prov in cadena:
+        if callable(on_progress):
+            try:
+                paso_n = 3 if rol == "auditor" else 2
+                pct_n = 72 if rol == "auditor" else 42
+                lbl_rol = "Auditor Escéptico" if rol == "auditor" else "Agente Analista"
+                on_progress(
+                    paso_n,
+                    f"{lbl_rol} consultando {etq_prov.get(prov, prov)}...",
+                    f"Procesando mercados reales en {etq_prov.get(prov, prov)}",
+                    pct_n,
+                )
+            except Exception:
+                pass
         try:
             data, mdl_tag = _llamar_proveedor_json(
                 prov,
@@ -618,15 +650,18 @@ def _construir_dossier_jornada(
                 "coherencia": (m.get("coherencia") or {}).get("estado"),
                 "tiene_valor_real": bool(m.get("tiene_valor_real") or m.get("autorizado_operativamente")),
             }
-            opciones_doc.append({
+            opt_doc = {
                 "id": mid,
                 "mercado": m.get("mercado"),
                 "seleccion": m.get("seleccion"),
                 "prob_pct": round(float(m.get("probabilidad") or 0.0) * 100, 1),
                 "cuota": round(float(m["cuota_ejecutable"]), 2),
                 "ev_pct": round(float(m.get("ev_real") or 0.0) * 100, 1),
-                "coherencia": (m.get("coherencia") or {}).get("estado"),
-            })
+            }
+            coh_est = (m.get("coherencia") or {}).get("estado")
+            if coh_est and coh_est != "COHERENTE CON EL PARTIDO":
+                opt_doc["coherencia"] = coh_est
+            opciones_doc.append(opt_doc)
 
         ap = c.get("analisis_previo") or {}
         loc = ap.get("local") or {}
@@ -671,6 +706,8 @@ def _construir_dossier_jornada(
                 item_p["bajas_visita"] = bajas_ev["bajas_visita"][:4]
             if bajas_ev.get("alineaciones_confirmadas"):
                 item_p["alineaciones_confirmadas"] = True
+        # Compactar claves nulas/vacías para acelerar inferencia sin perder ningún dato real
+        item_p = {k: v for k, v in item_p.items() if v not in (None, "", [])}
         partidos_doc.append(item_p)
 
     rend_hist = []
@@ -717,6 +754,7 @@ def _ejecutar_auditor_esceptico(
     cadena_auditor: list[str],
     prov_analista: str,
     modelo_analista: str,
+    on_progress=None,
 ) -> tuple[dict[str, dict], str, str]:
     """Paso 2 del Consejo de 2 Agentes: intenta refutar cada pick buscando trampas, sesgos y bajas."""
     if not candidatos_auditar or not cadena_auditor:
@@ -774,7 +812,7 @@ PAQUETE A AUDITAR:
 {json.dumps(paquete_audit, ensure_ascii=False)}
 """
     # Si cae en el mismo proveedor Gemini, usar el modelo ligero/alterno para mantener independencia
-    gem_alt = ("gemini-3.1-flash-lite", "gemini-3-flash-preview") if "flash-preview" in modelo_analista else ("gemini-3-flash-preview", "gemini-3.1-flash-lite")
+    gem_alt = ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.1-flash-lite") if "3.5-flash" in modelo_analista else ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
     raw_aud, mdl_aud, prov_aud = _llamar_router_json(
         prompt_aud,
@@ -782,6 +820,7 @@ PAQUETE A AUDITAR:
         rol="auditor",
         temperatura=0.10,
         gemini_modelos=gem_alt,
+        on_progress=on_progress,
     )
     tipo_aud = "DOBLE_PROVEEDOR" if (prov_aud != prov_analista and doble_prov_esperado) else "DOBLE_PASE_ADVERSARIAL"
     veredictos: dict[str, dict] = {}
@@ -813,8 +852,10 @@ def generar_picks_agente(
     ttl_seg: int = 900,
     bajas_por_partido: dict[str, dict] | None = None,
     agente_hist: dict | None = None,
+    on_progress=None,
 ) -> dict:
     """Genera análisis y picks verificados con LLMRouter + Consejo de 2 Agentes + guardrail estricto."""
+    t_ini = time.perf_counter()
     modo_norm = str(modo or _leer_env("AGENTE_MODO", "consenso")).lower().strip()
     if modo_norm not in MODOS_AGENTE:
         modo_norm = "consenso"
@@ -913,6 +954,7 @@ DATOS REALES DE LA JORNADA:
         cadena=cadena_analista,
         rol="analista",
         temperatura=0.22,
+        on_progress=on_progress,
     )
 
     # GUARDRAIL ESTRICTO DEL BACKEND: reconstruir cada pick desde `catalogo` real (cero datos inventados)
@@ -1009,6 +1051,7 @@ DATOS REALES DE LA JORNADA:
                 cadena_auditor=cadena_auditor,
                 prov_analista=prov_analista,
                 modelo_analista=modelo_usado,
+                on_progress=on_progress,
             )
 
             def _aplicar_aud(obj: dict | None):
@@ -1085,6 +1128,12 @@ DATOS REALES DE LA JORNADA:
                 "aviso": f"Auditor omitido temporalmente: {_sanitizar(e_aud)}",
             }
 
+    if callable(on_progress):
+        try:
+            on_progress(4, "Validando cuotas directas y guardando picks...", "Guardrail matemático y sin correlación verificado", 95)
+        except Exception:
+            pass
+
     resultado = {
         "ok": True,
         "fecha": dossier["fecha"],
@@ -1094,6 +1143,7 @@ DATOS REALES DE LA JORNADA:
         "modelo_ia": modelo_usado,
         "modelo_auditor": modelo_auditor,
         "auditoria": auditoria_resumen,
+        "duracion_seg": round(time.perf_counter() - t_ini, 1),
         "generado_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "from_cache": False,
         "resumen_jornada": str(raw_ia.get("resumen_jornada") or "").strip(),
