@@ -193,10 +193,10 @@ def test_05_doble_oportunidad_sintetica_no_ejecutable():
     assert dc["motivo_rechazo"] == "CUOTA_SINTETICA_NO_EJECUTABLE"
 
 
-# 6. Doble oportunidad directa autorizada
+# 6. Doble oportunidad directa autorizada (cuando 1X2 no la desplaza por mayor EV en el mismo partido)
 def test_06_doble_oportunidad_directa():
     g = _juego_base()
-    cat = _cot_1x2_completa(2.10, 3.40, 3.60)
+    cat = _cot_1x2_completa(1.65, 3.80, 5.20)
     cat["dc_1x"] = F.construir_cotizacion(
         valor=1.42, fuente="csv_manual", bookmaker="csv_manual", mercado="csv_manual", clave="dc_1x",
         linea=None, seleccion="Arsenal o Empate (1X)", captured_at=CAP, es_directa=True, es_sintetica=False,
@@ -208,6 +208,12 @@ def test_06_doble_oportunidad_directa():
     assert dc["mejor_cuota_ejecutable"] == 1.42
     assert dc["ev_real"] >= M.MIN_EV
     assert dc["autorizado"] is True and dc["motivo_rechazo"] is None
+
+    # Y cuando 1X2 directo tiene mayor EV real, 1X2 puede autorizarse oficialmente
+    cat_1x2 = _cot_1x2_completa(2.10, 3.40, 3.60)
+    sel_1x2, _, _ = M.evaluar_partido(g, _proy_fuerte_local(), cat_1x2, n_muestra=14)
+    ml = next(s for s in sel_1x2 if s["tipo"] == "1X2")
+    assert ml["autorizado"] is True and ml["ev_real"] >= M.MIN_EV
 
 
 # 7. Cuotas obsoletas

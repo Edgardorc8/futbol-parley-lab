@@ -22,6 +22,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
+import agente_ia as AI
 import centro_pronosticos as CP
 import diagnostico as D
 import excel as EX
@@ -295,11 +296,78 @@ def index():
     return (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
 
 
+_CACHE_TTL_SEG = 900.0
+_CACHE_SOFT_TTL_SEG = 300.0
+_AUTO_SYNC_STARTED = False
+_REFRESH_IN_FLIGHT: set[str] = set()
+_REFRESH_IN_FLIGHT_LOCK = threading.Lock()
+
+
+def _es_entorno_test() -> bool:
+    return (
+        "unittest" in sys.modules
+        or "pytest" in sys.modules
+        or bool(os.environ.get("FPL_DISABLE_AUTO_SYNC"))
+    )
+
+
+def _bg_refrescar_fecha(fecha: dt.date, banca: float) -> None:
+    """Refresca una fecha en segundo plano sin bloquear la petición actual (stale-while-revalidate)."""
+    f_str = str(fecha)
+    with _REFRESH_IN_FLIGHT_LOCK:
+        if f_str in _REFRESH_IN_FLIGHT:
+            return
+        _REFRESH_IN_FLIGHT.add(f_str)
+
+    def _run():
+        try:
+            _correr(fecha, bankroll=banca)
+        except Exception as e:
+            print(f"Aviso en refresco asíncrono ({f_str}):", F._sanitizar_texto(e))
+        finally:
+            with _REFRESH_IN_FLIGHT_LOCK:
+                _REFRESH_IN_FLIGHT.discard(f_str)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _disparar_verificacion_bg_si_corresponde() -> None:
+    """Ejecuta liquidación automática de resultados en segundo plano si han pasado >120s."""
+    global _LAST_VERIFY_TS
+    if _es_entorno_test():
+        return
+    ahora = time.time()
+    if (ahora - _LAST_VERIFY_TS > 120.0) and not _VERIFY_RUNNING:
+        _LAST_VERIFY_TS = ahora
+        threading.Thread(target=_bg_verificar_resultados, daemon=True).start()
+
+
+def _obtener_cache_vigente(f_str: str, banca: float, refrescar: bool = False, *, allow_bg_refresh: bool = True):
+    """Devuelve caché vigente (<=15 min). Si supera 5 min, responde inmediato y refresca en segundo plano."""
+    if refrescar:
+        return None
+    d = CACHE.get(f_str)
+    if not d or d.get("bankroll") != banca:
+        return None
+    ult = ULTIMA_EJECUCION_FECHA.get(f_str)
+    if ult is not None:
+        edad = time.monotonic() - ult
+        if edad > _CACHE_TTL_SEG:
+            return None
+        if allow_bg_refresh and edad > _CACHE_SOFT_TTL_SEG and not _es_entorno_test():
+            try:
+                _bg_refrescar_fecha(dt.date.fromisoformat(f_str), banca)
+            except Exception:
+                pass
+    return d
+
+
 @app.get("/api/jornada")
 def jornada(fecha: str = None, refrescar: bool = False):
     f = _fecha(fecha)
     banca = _obtener_banca_canonica()
-    d = CACHE.get(str(f)) if (not refrescar and (CACHE.get(str(f)) or {}).get("bankroll") == banca) else None
+    _disparar_verificacion_bg_si_corresponde()
+    d = _obtener_cache_vigente(str(f), banca, refrescar=refrescar)
     d = d or _correr(f, bankroll=banca)
     riesgo = _construir_resumen_riesgo(f, banca, d["res"].get("partidos") or [])
     return dict(
@@ -464,7 +532,7 @@ _LAST_VERIFY_TS = 0.0
 _VERIFY_RUNNING = False
 
 
-def _bg_verificar_espn():
+def _bg_verificar_resultados():
     global _LAST_VERIFY_TS, _VERIFY_RUNNING
     if _VERIFY_RUNNING:
         return
@@ -473,24 +541,26 @@ def _bg_verificar_espn():
         H.verificar_resultados()
         _LAST_VERIFY_TS = time.time()
     except Exception as e:
-        print("Aviso verificando ESPN en background:", e)
+        print("Aviso verificando resultados en background:", F._sanitizar_texto(e))
     finally:
         _VERIFY_RUNNING = False
+
+
+_bg_verificar_espn = _bg_verificar_resultados
 
 
 @app.get("/api/historial")
 def api_historial(verificar: bool = False, solo_limpios: bool = False, solo_recomendados: bool = False, incluir_bloqueados: bool = True):
     global _LAST_VERIFY_TS
     ahora = time.time()
-    if verificar:
+    if verificar and (ahora - _LAST_VERIFY_TS > 45):
         try:
             H.verificar_resultados()
             _LAST_VERIFY_TS = ahora
         except Exception as e:
-            print("Aviso verificando ESPN:", e)
-    elif ahora - _LAST_VERIFY_TS > 900 and not _VERIFY_RUNNING:
-        _LAST_VERIFY_TS = ahora
-        threading.Thread(target=_bg_verificar_espn, daemon=True).start()
+            print("Aviso verificando resultados:", e)
+    else:
+        _disparar_verificacion_bg_si_corresponde()
     res = H.resumen(solo_limpios=solo_limpios, solo_recomendados=solo_recomendados, incluir_bloqueados=incluir_bloqueados)
     tks = H.listar_tickets()
     with H._conn() as c:
@@ -498,6 +568,10 @@ def api_historial(verificar: bool = False, solo_limpios: bool = False, solo_reco
     res["clv_resumen"] = _construir_clv_resumen(res.get("picks") or [])
     res["tickets_resumen"] = tks
     res["reservas"] = reservas
+    try:
+        res["agente_resumen"] = H.resumen_agente_ia()
+    except Exception:
+        res["agente_resumen"] = None
     return res
 
 
@@ -549,46 +623,106 @@ def api_get_tickets():
     return H.listar_tickets()
 
 
+def _resolver_pierna_backend(partidos_res: list[dict], partido_p: str, mercado_p: str, sel_p: str = ""):
+    """Resuelve una selección real del backend buscando en a['sel'] y en mercados expandidos (ej. 1X2)."""
+    for a in partidos_res or []:
+        g = a.get("g") or {}
+        if g.get("partido") != partido_p:
+            continue
+        sels = a.get("sel") or []
+        if sel_p:
+            for s in sels:
+                if s.get("tipo") == mercado_p and s.get("seleccion") == sel_p:
+                    return g, s
+        extras = CP._expandir_mercados_catalogo(a, CP.construir_perfil_partido(a), [])
+        if sel_p:
+            for ex in extras:
+                if ex.get("mercado") == mercado_p and ex.get("seleccion") == sel_p:
+                    return g, {
+                        "tipo": ex["mercado"],
+                        "seleccion": ex["seleccion"],
+                        "linea_alt": ex.get("linea"),
+                        "mejor_cuota_ejecutable": ex.get("cuota_ejecutable"),
+                        "probabilidad_final": ex.get("probabilidad"),
+                        "tipo_cuota": ex.get("tipo_cuota"),
+                        "cuota_sintetica": ex.get("tipo_cuota") == "SINTETICA",
+                        "cuota_est": ex.get("cuota_ejecutable") is None,
+                        "autorizado_operativamente": ex.get("autorizado_operativamente"),
+                    }
+        # Fallback por mercado cuando la etiqueta de selección venga abreviada (ej. "1X" o "Over 2.5")
+        for s in sels:
+            if s.get("tipo") == mercado_p:
+                return g, s
+        for ex in extras:
+            if ex.get("mercado") == mercado_p:
+                return g, {
+                    "tipo": ex["mercado"],
+                    "seleccion": ex["seleccion"],
+                    "linea_alt": ex.get("linea"),
+                    "mejor_cuota_ejecutable": ex.get("cuota_ejecutable"),
+                    "probabilidad_final": ex.get("probabilidad"),
+                    "tipo_cuota": ex.get("tipo_cuota"),
+                    "cuota_sintetica": ex.get("tipo_cuota") == "SINTETICA",
+                    "cuota_est": ex.get("cuota_ejecutable") is None,
+                    "autorizado_operativamente": ex.get("autorizado_operativamente"),
+                }
+    return None
+
+
 @app.post("/api/tickets")
 def api_post_ticket(datos: dict = Body(...)):
-    """Registra un ticket validando banca canónica, cuotas reales del backend y exposición disponible."""
+    """Registra una jugada simple (1 pata) o combinada (2+ patas) validando banca, cuotas reales y exposición."""
     f = _fecha(datos.get("fecha"))
     banca = _obtener_banca_canonica()
-    d = CACHE.get(str(f)) if (CACHE.get(str(f)) or {}).get("bankroll") == banca else None
+    d = _obtener_cache_vigente(str(f), banca, allow_bg_refresh=False)
     d = d or _correr(f, bankroll=banca)
 
     patas_in = datos.get("patas") or []
-    if not isinstance(patas_in, list) or len(patas_in) < 2:
-        raise HTTPException(400, "Un ticket combinado requiere al menos 2 piernas válidas.")
+    if not isinstance(patas_in, list) or len(patas_in) < 1:
+        raise HTTPException(400, "Debes incluir al menos 1 selección válida para registrar la jugada.")
 
+    partidos_res = d["res"].get("partidos") or []
     patas_verificadas = []
+    partidos_vistos: set[str] = set()
     cuota_total_backend = 1.0
+    prob_conj_backend = 1.0
     for pt in patas_in:
         partido_p = str(pt.get("partido") or "").strip()
         mercado_p = str(pt.get("mercado") or "").strip()
-        encontrada = None
-        for a in d["res"].get("partidos") or []:
-            if a["g"]["partido"] == partido_p:
-                for s in a["sel"]:
-                    if s["tipo"] == mercado_p:
-                        encontrada = (a["g"], s)
-                        break
+        sel_p = str(pt.get("seleccion") or "").strip()
+        if partido_p in partidos_vistos:
+            raise HTTPException(400, f"Correlación bloqueada: no se permiten 2 selecciones del mismo partido ({partido_p}).")
+        encontrada = _resolver_pierna_backend(partidos_res, partido_p, mercado_p, sel_p)
         if encontrada is None:
             raise HTTPException(400, f"Pierna no encontrada en el backend: {partido_p} · {mercado_p}")
         g_bk, s_bk = encontrada
-        if s_bk.get("autorizado_operativamente") is not True or s_bk.get("mejor_cuota_ejecutable") is None:
-            raise HTTPException(400, f"Pierna no autorizada operativamente: {partido_p} · {mercado_p}")
+        tp_c = str(s_bk.get("tipo_cuota") or "").upper()
+        if (
+            s_bk.get("mejor_cuota_ejecutable") is None
+            or float(s_bk.get("mejor_cuota_ejecutable") or 0.0) <= 1.0
+            or s_bk.get("cuota_sintetica")
+            or tp_c in ("SINTETICA", "ESTIMADA", "OBSOLETA")
+            or (s_bk.get("cuota_est") and tp_c != "DIRECTA")
+        ):
+            raise HTTPException(400, f"Pierna sin cuota directa ejecutable: {partido_p} · {mercado_p}")
+        partidos_vistos.add(partido_p)
         cuota_real = float(s_bk["mejor_cuota_ejecutable"])
+        prob_real = float(s_bk.get("probabilidad_final") or s_bk.get("prob") or 0.5)
         cuota_total_backend *= cuota_real
+        prob_conj_backend *= prob_real
         patas_verificadas.append({
             "game_id": g_bk.get("id"),
+            "liga": g_bk.get("liga"),
             "partido": g_bk.get("partido"),
             "mercado": s_bk.get("tipo"),
             "seleccion": s_bk.get("seleccion"),
             "linea": s_bk.get("linea_alt"),
             "cuota": round(cuota_real, 4),
+            "probabilidad": round(prob_real, 4),
+            "autorizado_operativamente": bool(s_bk.get("autorizado_operativamente") is True),
             "home_nombre": (g_bk.get("home") or {}).get("nombre", ""),
             "away_nombre": (g_bk.get("away") or {}).get("nombre", ""),
+            "odds_event_id": s_bk.get("event_id_cuota"),
         })
 
     payload_seguro = {
@@ -596,16 +730,97 @@ def api_post_ticket(datos: dict = Body(...)):
         "bankroll": banca,
         "stake": datos.get("stake"),
         "cuota_total": round(cuota_total_backend, 4),
-        "prob_conjunta": float(datos.get("prob_conjunta") or 0.0),
+        "prob_conjunta": round(prob_conj_backend, 4),
         "notas": str(datos.get("notas") or ""),
         "idempotency_key": datos.get("idempotency_key"),
         "patas": patas_verificadas,
     }
     try:
         tid = H.guardar_ticket(payload_seguro)
-        return dict(ok=True, id=tid, bankroll_aplicado=banca, cuota_total=payload_seguro["cuota_total"])
+        return dict(
+            ok=True,
+            id=tid,
+            tipo="SIMPLE" if len(patas_verificadas) == 1 else "COMBINADA",
+            bankroll_aplicado=banca,
+            cuota_total=payload_seguro["cuota_total"],
+            prob_conjunta=payload_seguro["prob_conjunta"],
+        )
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/api/partido/{game_id}")
+def api_detalle_partido(game_id: str, fecha: str = None):
+    """Vista dedicada completa de un partido: últimos 6 global/casa/fuera, tabla de liga, mercados, H2H y clima."""
+    f = _fecha(fecha)
+    banca = _obtener_banca_canonica()
+    d = _obtener_cache_vigente(str(f), banca, allow_bg_refresh=False)
+    d = d or _correr(f, bankroll=banca)
+    partidos = d["res"].get("partidos") or []
+    riesgo = _construir_resumen_riesgo(f, banca, partidos)
+    centro = CP.construir_centro_pronosticos(partidos, riesgo)
+
+    card = next((c for c in centro.get("partidos_cards") or [] if str(c.get("game_id")) == str(game_id)), None)
+    if card is None:
+        raise HTTPException(404, f"Partido {game_id} no encontrado para la fecha {f}.")
+
+    slug = card.get("liga") or ""
+    h_id = str((card.get("home") or {}).get("id") or "")
+    a_id = str((card.get("away") or {}).get("id") or "")
+    hoy_vet = dt.datetime.now(F.VET).date()
+    corte = F._ahora_utc() if f >= hoy_vet else f
+
+    hist_h = F.historial_equipo_detallado(slug, h_id, n=6, fecha_corte=corte) if (slug and h_id) else None
+    hist_a = F.historial_equipo_detallado(slug, a_id, n=6, fecha_corte=corte) if (slug and a_id) else None
+    clasif = F.clasificacion_liga(slug) if slug else {"liga": slug, "tabla": [], "grupos": []}
+
+    return {
+        "fecha": str(f),
+        "partido": card,
+        "historial_local": hist_h,
+        "historial_visitante": hist_a,
+        "clasificacion": clasif,
+    }
+
+
+@app.get("/api/liga/{slug}/clasificacion")
+def api_clasificacion_liga(slug: str):
+    """Tabla de clasificación oficial desde ESPN standings."""
+    if slug not in F.LIGAS:
+        raise HTTPException(404, f"Liga no soportada: {slug}")
+    return F.clasificacion_liga(slug)
+
+
+@app.get("/api/resultados")
+def api_resultados(fecha: str = None, liga: str = None, dias: int = 5):
+    """Resultados recientes finalizados de las 7 competiciones cruzados con predicciones registradas."""
+    _disparar_verificacion_bg_si_corresponde()
+    f = _fecha(fecha) if fecha else dt.datetime.now(F.VET).date()
+    evs = F.resultados_recientes(liga=liga if (liga and liga != "TODAS") else None, fecha_ref=f, dias=dias)
+
+    # Cruzar con picks liquidados en historial.db por game_id para mostrar predicción + acierto
+    preds_map: dict[str, list[dict]] = {}
+    if evs:
+        gids = [e["game_id"] for e in evs]
+        ph = ",".join("?" for _ in gids)
+        try:
+            with H._conn() as c:
+                rows = c.execute(
+                    f"SELECT game_id, mercado_canonico, mercado, seleccion, prob_real, cuota, resultado FROM picks WHERE game_id IN ({ph})",
+                    gids,
+                ).fetchall()
+            for r in rows:
+                preds_map.setdefault(str(r["game_id"]), []).append(dict(r))
+        except Exception:
+            pass
+
+    for e in evs:
+        pks = preds_map.get(e["game_id"]) or []
+        gan = sum(1 for x in pks if x.get("resultado") == "GANADA")
+        per = sum(1 for x in pks if x.get("resultado") == "PERDIDA")
+        e["picks_modelo"] = {"total": len(pks), "ganadas": gan, "perdidas": per}
+
+    return {"fecha_ref": str(f), "liga": liga or "TODAS", "total": len(evs), "resultados": evs}
 
 
 @app.patch("/api/tickets/{tid}")
@@ -622,12 +837,72 @@ def api_del_ticket(tid: int):
     return dict(ok=True)
 
 
+@app.get("/api/agente/estado")
+def api_agente_estado():
+    """Detecta proveedores IA disponibles (Nube Gratis y Ollama/LM Studio local) y rendimiento real del agente."""
+    estado = AI.detectar_proveedores_disponibles(check_local=True)
+    try:
+        res_ag = H.resumen_agente_ia()
+    except Exception:
+        res_ag = None
+    return {**estado, "rendimiento": res_ag}
+
+
+@app.post("/api/agente/picks")
+def api_agente_picks(datos: dict = Body(default={})):
+    """Agente Analista IA V2: LLMRouter + Consejo de 2 Agentes + bajas/lesiones + post-mortem histórico."""
+    f = _fecha(datos.get("fecha"))
+    banca = _obtener_banca_canonica()
+    d = _obtener_cache_vigente(str(f), banca, allow_bg_refresh=False)
+    d = d or _correr(f, bankroll=banca)
+    partidos = d["res"].get("partidos") or []
+    riesgo = _construir_resumen_riesgo(f, banca, partidos)
+    centro = CP.construir_centro_pronosticos(partidos, riesgo)
+    centro["fecha"] = str(f)
+    try:
+        hist_res = H.resumen(incluir_bloqueados=False)
+    except Exception:
+        hist_res = None
+    try:
+        agente_hist = H.resumen_agente_ia()
+    except Exception:
+        agente_hist = None
+    try:
+        bajas_map = F.obtener_bajas_jornada(centro.get("partidos_cards") or [])
+    except Exception:
+        bajas_map = {}
+    try:
+        res_ia = AI.generar_picks_agente(
+            centro,
+            hist_res,
+            perfil=str(datos.get("perfil") or "seguro"),
+            instruccion=str(datos.get("instruccion") or ""),
+            liga=str(datos.get("liga") or "TODAS"),
+            modo=str(datos.get("modo") or "consenso"),
+            refrescar=bool(datos.get("refrescar")),
+            bajas_por_partido=bajas_map,
+            agente_hist=agente_hist,
+        )
+        if res_ia.get("ok"):
+            try:
+                H.registrar_picks_agente(str(f), res_ia)
+                res_ia["rendimiento_agente"] = H.resumen_agente_ia()
+            except Exception:
+                pass
+        return res_ia
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"Error del Agente IA: {AI._sanitizar(e)}")
+
+
 @app.get("/api/centro_pronosticos")
 def api_centro_pronosticos(fecha: str = None, refrescar: bool = False):
     """Centro de Pronósticos: tarjetas de partidos, coherencia, clasificaciones y tickets sugeridos."""
     f = _fecha(fecha)
     banca = _obtener_banca_canonica()
-    d = CACHE.get(str(f)) if (not refrescar and (CACHE.get(str(f)) or {}).get("bankroll") == banca) else None
+    _disparar_verificacion_bg_si_corresponde()
+    d = _obtener_cache_vigente(str(f), banca, refrescar=refrescar)
     d = d or _correr(f, bankroll=banca)
     partidos = d["res"].get("partidos") or []
     riesgo = _construir_resumen_riesgo(f, banca, partidos)
@@ -647,7 +922,7 @@ def api_evaluar_ticket(datos: dict = Body(...)):
     """Evalúa en backend un ticket manual en construcción (sin persistir ni apostar)."""
     f = _fecha(datos.get("fecha"))
     banca = _obtener_banca_canonica()
-    d = CACHE.get(str(f)) if (CACHE.get(str(f)) or {}).get("bankroll") == banca else None
+    d = _obtener_cache_vigente(str(f), banca, allow_bg_refresh=False)
     d = d or _correr(f, bankroll=banca)
     partidos = d["res"].get("partidos") or []
     riesgo = _construir_resumen_riesgo(f, banca, partidos)
@@ -761,15 +1036,37 @@ def excel(fecha: str = None):
 
 
 def programador():
-    """Recalcula hoy y mañana cada 15 minutos capturando snapshots prepartido y CLV."""
+    """Recalcula hoy y mañana cada 10 minutos, actualiza cuotas vencidas y liquida resultados automáticamente."""
     while True:
-        time.sleep(900)
+        time.sleep(600)
         try:
-            refrescar_ciclo_multidia()
+            refrescar_ciclo_multidia(ttl_minimo_seg=540.0)
         except Exception as e:
             print("Error en actualización automática:", F._sanitizar_texto(e))
 
 
-if __name__ == "__main__":
+def _iniciar_auto_sync_si_corresponde():
+    global _AUTO_SYNC_STARTED
+    if _AUTO_SYNC_STARTED or _es_entorno_test():
+        return
+    _AUTO_SYNC_STARTED = True
     threading.Thread(target=programador, daemon=True).start()
+
+    def _warmup_inicial():
+        time.sleep(3)
+        try:
+            _bg_verificar_resultados()
+        except Exception:
+            pass
+
+    threading.Thread(target=_warmup_inicial, daemon=True).start()
+
+
+@app.on_event("startup")
+def _al_iniciar_servidor():
+    _iniciar_auto_sync_si_corresponde()
+
+
+if __name__ == "__main__":
+    _iniciar_auto_sync_si_corresponde()
     uvicorn.run(app, host="127.0.0.1", port=8001)

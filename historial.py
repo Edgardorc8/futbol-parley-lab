@@ -403,6 +403,36 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             released_at TEXT
         )""")
 
+        c.execute("""CREATE TABLE IF NOT EXISTS agente_picks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fecha TEXT NOT NULL,
+            game_id TEXT NOT NULL,
+            liga TEXT,
+            partido TEXT NOT NULL,
+            mercado TEXT NOT NULL,
+            seleccion TEXT NOT NULL,
+            linea REAL,
+            cuota REAL NOT NULL,
+            probabilidad REAL,
+            ev_real REAL,
+            rol TEXT DEFAULT 'TOP_PICK',
+            perfil TEXT DEFAULT 'seguro',
+            modelo_analista TEXT,
+            modelo_auditor TEXT,
+            consenso_estado TEXT DEFAULT 'UNICO',
+            confianza TEXT,
+            razon TEXT,
+            home_nombre TEXT,
+            away_nombre TEXT,
+            odds_event_id TEXT,
+            resultado TEXT DEFAULT 'PENDIENTE',
+            marcador TEXT DEFAULT '',
+            beneficio_u REAL DEFAULT 0.0,
+            created_at TEXT,
+            liquidado_at TEXT,
+            UNIQUE(fecha, game_id, mercado, seleccion, perfil)
+        )""")
+
         # Migración compatible e idempotente de clave de unicidad: (fecha, game_id, mercado) -> (fecha, game_id, mercado, seleccion, linea_clave)
         schema_sql = (c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='picks'").fetchone() or [""])[0] or ""
         if "UNIQUE(fecha, game_id, mercado)" in schema_sql:
@@ -1585,6 +1615,44 @@ def _extraer_eventos_espn(sb: dict) -> dict[str, dict]:
     return mapa
 
 
+def _mercado_requiere_stats_bzzoiro(mercado: str) -> bool:
+    ml = str(mercado or "").strip().lower()
+    return any(k in ml for k in ("córner", "corner", "tarjeta", "roja", "red card"))
+
+
+def _extraer_stats_bzzoiro(raw: dict | None) -> dict | None:
+    """Normaliza /api/v2/events/{id}/stats/ a {corners_home, corners_away, red_home, red_away, yellow_home, yellow_away}."""
+    if not isinstance(raw, dict):
+        return None
+    st = raw.get("stats") if isinstance(raw.get("stats"), dict) else raw
+    sh = st.get("home") if isinstance(st.get("home"), dict) else {}
+    sa = st.get("away") if isinstance(st.get("away"), dict) else {}
+    if not sh and not sa:
+        return None
+
+    def _int_or_none(d: dict, *keys: str):
+        for k in keys:
+            v = d.get(k)
+            if v is not None:
+                try:
+                    return int(float(v))
+                except (TypeError, ValueError):
+                    pass
+        return None
+
+    out = {
+        "corners_home": _int_or_none(sh, "corner_kicks", "corners"),
+        "corners_away": _int_or_none(sa, "corner_kicks", "corners"),
+        "red_home": _int_or_none(sh, "red_cards", "red_card"),
+        "red_away": _int_or_none(sa, "red_cards", "red_card"),
+        "yellow_home": _int_or_none(sh, "yellow_cards", "yellow_card"),
+        "yellow_away": _int_or_none(sa, "yellow_cards", "yellow_card"),
+    }
+    if all(v is None for v in out.values()):
+        return None
+    return out
+
+
 def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None) -> int:
     """Liquida tickets activos a partir del resultado individual de cada pierna de forma idempotente."""
     with _conn() as c:
@@ -1600,6 +1668,7 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
     eventos = eventos_por_juego or {}
     ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     actualizaciones_tk = []
+    stats_cache: dict[str, dict | None] = {}
 
     with _conn() as c:
         for tk in tickets_pend:
@@ -1627,12 +1696,31 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
                 ev_info = eventos.get(gid) if gid else None
                 if ev_info is not None:
                     estado_ev = "completed" if ev_info.get("completed") else (ev_info.get("estado_texto") or "scheduled")
+                    stats_p = ev_info.get("stats_final")
+                    if stats_p is None and ev_info.get("completed") and _mercado_requiere_stats_bzzoiro(mkt_p):
+                        eid_bzz = pt.get("odds_event_id")
+                        if not eid_bzz and gid:
+                            row_eid = c.execute(
+                                "SELECT odds_event_id FROM picks WHERE fecha=? AND game_id=? AND odds_event_id IS NOT NULL AND odds_event_id != '' LIMIT 1",
+                                (tk["fecha"], gid),
+                            ).fetchone()
+                            if row_eid:
+                                eid_bzz = row_eid["odds_event_id"]
+                        if eid_bzz:
+                            k_eid = str(eid_bzz)
+                            if k_eid not in stats_cache:
+                                try:
+                                    stats_cache[k_eid] = _extraer_stats_bzzoiro(F.obtener_estadisticas_evento_bzzoiro(k_eid))
+                                except Exception:
+                                    stats_cache[k_eid] = None
+                            stats_p = stats_cache[k_eid]
                     liq_p = GR.liquidar_mercado_asiatico(
                         mercado=mkt_p, seleccion=sel_p, linea=ln_p,
                         marcador_final=ev_info.get("marcador"), cuota=cuo_p, stake=1.0,
                         home_nombre=str(pt.get("home_nombre") or ""),
                         away_nombre=str(pt.get("away_nombre") or ""),
                         estado_evento=estado_ev,
+                        stats_final=stats_p,
                     )
                     piernas_eval.append(dict(pt, estado_liquidacion=liq_p["estado_liquidacion"], factor_pago=liq_p["factor_pago"]))
                 elif gid and mkt_p:
@@ -1695,14 +1783,47 @@ def verificar_resultados() -> int:
             for r in c.execute(
                 """SELECT id, fecha, liga, game_id, mercado, mercado_canonico,
                           seleccion, linea_alt, linea_canonica, home_nombre, away_nombre,
-                          cuota, cuota_ejecutable, stake_aprobado, stake_asignado
+                          cuota, cuota_ejecutable, stake_aprobado, stake_asignado, odds_event_id
                    FROM picks
                    WHERE resultado='PENDIENTE'
                       OR (resultado='REVISION_MANUAL' AND COALESCE(cuota_ejecutable, cuota, 0) <= 1.0)"""
             ).fetchall()
         ]
 
-    pares = sorted({(r["fecha"], r["liga"]) for r in pendientes})
+        tickets_pend_meta = [
+            dict(r)
+            for r in c.execute(
+                "SELECT fecha, patas_json FROM tickets WHERE resultado='PENDIENTE' AND COALESCE(es_activo, 1)=1"
+            ).fetchall()
+        ]
+        agente_pend_meta = [
+            dict(r)
+            for r in c.execute(
+                "SELECT DISTINCT fecha, liga FROM agente_picks WHERE resultado='PENDIENTE'"
+            ).fetchall()
+        ]
+
+    pares_set = {(r["fecha"], r["liga"]) for r in pendientes if r.get("fecha") and r.get("liga")}
+    for ag_m in agente_pend_meta:
+        if ag_m.get("fecha") and ag_m.get("liga"):
+            pares_set.add((ag_m["fecha"], ag_m["liga"]))
+    for tk_m in tickets_pend_meta:
+        f_tk = tk_m.get("fecha")
+        if not f_tk:
+            continue
+        patas_m = []
+        try:
+            patas_m = json.loads(tk_m.get("patas_json") or "[]")
+        except Exception:
+            patas_m = []
+        ligas_tk = {str(p.get("liga") or "").strip() for p in patas_m if p.get("liga")}
+        if ligas_tk:
+            for lg_tk in ligas_tk:
+                pares_set.add((f_tk, lg_tk))
+        else:
+            for lg_tk in F.LIGAS.keys():
+                pares_set.add((f_tk, lg_tk))
+    pares = sorted(pares_set)
     eventos_por_liga: dict[tuple[str, str], dict[str, dict]] = {}
     eventos_global: dict[str, dict] = {}
 
@@ -1719,6 +1840,7 @@ def verificar_resultados() -> int:
 
     ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     actualizaciones = []
+    stats_bzz_cache: dict[str, dict | None] = {}
 
     for r in pendientes:
         ev_map = eventos_por_liga.get((r["fecha"], r["liga"]))
@@ -1742,6 +1864,20 @@ def verificar_resultados() -> int:
         tiene_cuota_real = cuo > 1.0
         cuo_eval = cuo if tiene_cuota_real else 1.0001
 
+        stats_ev = ev_info.get("stats_final")
+        if stats_ev is None and ev_info["completed"] and _mercado_requiere_stats_bzzoiro(mkt):
+            eid_bzz = r.get("odds_event_id")
+            if eid_bzz:
+                k_eid = str(eid_bzz)
+                if k_eid not in stats_bzz_cache:
+                    try:
+                        stats_bzz_cache[k_eid] = _extraer_stats_bzzoiro(F.obtener_estadisticas_evento_bzzoiro(k_eid))
+                    except Exception:
+                        stats_bzz_cache[k_eid] = None
+                stats_ev = stats_bzz_cache[k_eid]
+                if stats_ev is not None:
+                    ev_info["stats_final"] = stats_ev
+
         liq = GR.liquidar_mercado_asiatico(
             mercado=mkt,
             seleccion=r["seleccion"],
@@ -1752,6 +1888,7 @@ def verificar_resultados() -> int:
             home_nombre=r.get("home_nombre") or "",
             away_nombre=r.get("away_nombre") or "",
             estado_evento=est_ev,
+            stats_final=stats_ev,
         )
         est_liq = liq["estado_liquidacion"]
         if est_liq == "PENDIENTE":
@@ -1789,6 +1926,7 @@ def verificar_resultados() -> int:
                         )
 
     liquidados += liquidar_tickets_pendientes(eventos_global)
+    liquidados += liquidar_agente_picks_pendientes(eventos_global)
     return liquidados
 
 
@@ -1979,3 +2117,193 @@ def resumen(
         calibracion=calibracion,
         picks=rows[:3000],
     )
+
+
+def registrar_picks_agente(fecha: str, res_agente: dict) -> int:
+    """Persiste Pick Estrella y Top Picks del Agente IA (no vetados) en agente_picks de forma idempotente."""
+    if not isinstance(res_agente, dict) or not res_agente.get("ok"):
+        return 0
+    f_str = str(fecha or res_agente.get("fecha") or "")
+    if not f_str:
+        return 0
+    perfil = str(res_agente.get("perfil") or "seguro")
+    mdl_an = str(res_agente.get("modelo_ia") or "")
+    mdl_au = str(res_agente.get("modelo_auditor") or "")
+    ahora = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+    lote = []
+    vistos: set[tuple[str, str, str]] = set()
+    pe = res_agente.get("pick_estrella")
+    candidatos = ([("PICK_ESTRELLA", pe)] if isinstance(pe, dict) else []) + [
+        ("TOP_PICK", s) for s in (res_agente.get("selecciones") or []) if isinstance(s, dict)
+    ]
+    for rol, s in candidatos:
+        if str(s.get("auditoria_estado") or "").upper() == "VETADO":
+            continue
+        gid = str(s.get("game_id") or "").strip()
+        mkt = str(s.get("mercado") or "").strip()
+        sel = str(s.get("seleccion") or "").strip()
+        cuo = float(s.get("cuota_ejecutable") or 0.0)
+        if not gid or not mkt or not sel or cuo <= 1.0:
+            continue
+        key = (gid, mkt, sel)
+        if key in vistos:
+            continue
+        vistos.add(key)
+        lote.append((
+            f_str, gid, str(s.get("liga") or ""), str(s.get("partido") or ""),
+            mkt, sel, s.get("linea"), round(cuo, 4),
+            float(s.get("probabilidad") or 0.0), float(s.get("ev_real") or 0.0),
+            rol, perfil, mdl_an, mdl_au,
+            str(s.get("auditoria_estado") or "UNICO"),
+            str(s.get("confianza") or "MEDIA"),
+            str(s.get("razon") or "")[:400],
+            str(s.get("home_nombre") or ""),
+            str(s.get("away_nombre") or ""),
+            str(s.get("odds_event_id") or "") or None,
+            ahora,
+        ))
+    if not lote:
+        return 0
+    guardados = 0
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        for row in lote:
+            cur = c.execute(
+                """INSERT INTO agente_picks (
+                     fecha, game_id, liga, partido, mercado, seleccion, linea, cuota,
+                     probabilidad, ev_real, rol, perfil, modelo_analista, modelo_auditor,
+                     consenso_estado, confianza, razon, home_nombre, away_nombre, odds_event_id, created_at
+                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(fecha, game_id, mercado, seleccion, perfil) DO UPDATE SET
+                     cuota = excluded.cuota,
+                     probabilidad = excluded.probabilidad,
+                     ev_real = excluded.ev_real,
+                     rol = CASE WHEN agente_picks.rol='PICK_ESTRELLA' THEN 'PICK_ESTRELLA' ELSE excluded.rol END,
+                     modelo_analista = excluded.modelo_analista,
+                     modelo_auditor = excluded.modelo_auditor,
+                     consenso_estado = excluded.consenso_estado,
+                     confianza = excluded.confianza,
+                     razon = excluded.razon,
+                     odds_event_id = COALESCE(excluded.odds_event_id, agente_picks.odds_event_id)
+                   WHERE agente_picks.resultado = 'PENDIENTE'""",
+                row,
+            )
+            guardados += cur.rowcount
+    return guardados
+
+
+def liquidar_agente_picks_pendientes(eventos_por_juego: dict[str, dict] | None = None) -> int:
+    """Liquida automáticamente los picks registrados en agente_picks (incluyendo Córners, Roja y Sin Empate)."""
+    with _conn() as c:
+        pend = [
+            dict(r)
+            for r in c.execute("SELECT * FROM agente_picks WHERE resultado='PENDIENTE'").fetchall()
+        ]
+    if not pend:
+        return 0
+
+    eventos = eventos_por_juego or {}
+    ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    stats_cache: dict[str, dict | None] = {}
+    updates = []
+
+    for r in pend:
+        gid = str(r.get("game_id") or "")
+        ev_info = eventos.get(gid)
+        if not ev_info:
+            continue
+        est_ev = "completed" if ev_info.get("completed") else (ev_info.get("estado_texto") or "scheduled")
+        mkt = str(r.get("mercado") or "")
+        stats_ev = ev_info.get("stats_final")
+        if stats_ev is None and ev_info.get("completed") and _mercado_requiere_stats_bzzoiro(mkt):
+            eid_bzz = r.get("odds_event_id")
+            if eid_bzz:
+                k_eid = str(eid_bzz)
+                if k_eid not in stats_cache:
+                    try:
+                        stats_cache[k_eid] = _extraer_stats_bzzoiro(F.obtener_estadisticas_evento_bzzoiro(k_eid))
+                    except Exception:
+                        stats_cache[k_eid] = None
+                stats_ev = stats_cache[k_eid]
+        liq = GR.liquidar_mercado_asiatico(
+            mercado=mkt,
+            seleccion=str(r.get("seleccion") or ""),
+            linea=r.get("linea"),
+            marcador_final=ev_info.get("marcador"),
+            cuota=float(r.get("cuota") or 1.0),
+            stake=1.0,
+            home_nombre=str(r.get("home_nombre") or ""),
+            away_nombre=str(r.get("away_nombre") or ""),
+            estado_evento=est_ev,
+            stats_final=stats_ev,
+        )
+        est_liq = liq["estado_liquidacion"]
+        if est_liq == "PENDIENTE":
+            continue
+        marc_str = f"{ev_info['marcador'][0]}-{ev_info['marcador'][1]}" if ev_info.get("marcador") else ""
+        updates.append((est_liq, marc_str, round(float(liq["beneficio_neto"]), 4), ahora_utc, int(r["id"])))
+
+    if not updates:
+        return 0
+    liq_n = 0
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        for est_l, marc, ben_u, liq_at, aid in updates:
+            cur = c.execute(
+                "UPDATE agente_picks SET resultado=?, marcador=?, beneficio_u=?, liquidado_at=? WHERE id=? AND resultado='PENDIENTE'",
+                (est_l, marc, ben_u, liq_at, aid),
+            )
+            liq_n += cur.rowcount
+    return liq_n
+
+
+def resumen_agente_ia() -> dict:
+    """Calcula estadísticas reales del Agente IA (Global vs Consenso Doble IA) y post-mortem de fallos."""
+    with _conn() as c:
+        rows = [
+            dict(r)
+            for r in c.execute("SELECT * FROM agente_picks ORDER BY fecha DESC, id DESC LIMIT 500").fetchall()
+        ]
+
+    def _agg(sub: list[dict]) -> dict:
+        g = sum(1 for x in sub if x["resultado"] == "GANADA")
+        p = sum(1 for x in sub if x["resultado"] == "PERDIDA")
+        pu = sum(1 for x in sub if x["resultado"] in ("PUSH", "ANULADA"))
+        pe = sum(1 for x in sub if x["resultado"] == "PENDIENTE")
+        dec = g + p
+        ben = round(sum(float(x.get("beneficio_u") or 0.0) for x in sub if x["resultado"] in GR.ESTADOS_TERMINALES), 2)
+        return {
+            "total": len(sub),
+            "ganadas": g,
+            "perdidas": p,
+            "push": pu,
+            "pendientes": pe,
+            "acierto_pct": round((g / dec) * 100.0, 1) if dec else None,
+            "roi_pct": round((ben / dec) * 100.0, 1) if dec else None,
+            "beneficio_u": ben,
+        }
+
+    cons_rows = [r for r in rows if str(r.get("consenso_estado") or "").upper() == "CONSENSO_DOBLE_IA"]
+    est_rows = [r for r in rows if str(r.get("rol") or "").upper() == "PICK_ESTRELLA"]
+
+    por_mkt: dict[str, list[dict]] = {}
+    for r in rows:
+        por_mkt.setdefault(str(r.get("mercado") or "Otro"), []).append(r)
+    res_mkt = []
+    for m_nom, lst in por_mkt.items():
+        st = _agg(lst)
+        res_mkt.append({"mercado": m_nom, **st})
+    res_mkt.sort(key=lambda x: (-(x["ganadas"] + x["perdidas"]), -(x["acierto_pct"] or 0.0)))
+
+    fallos = [r for r in rows if r["resultado"] == "PERDIDA"][:6]
+    aciertos = [r for r in rows if r["resultado"] == "GANADA"][:6]
+    return {
+        "global": _agg(rows),
+        "consenso": _agg(cons_rows),
+        "pick_estrella": _agg(est_rows),
+        "por_mercado": res_mkt[:10],
+        "ultimos_fallos": fallos,
+        "ultimos_aciertos": aciertos,
+        "picks_recientes": rows[:60],
+    }

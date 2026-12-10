@@ -20,12 +20,22 @@ FATIGA_VISITA = 0.88   # -12% ofensivo si jugó hace <= 3 días
 
 # Mercados binarios directos autorizables cuando existen datos completos, probabilidad >= 50% y EV >= 2%
 MERCADOS_AUTORIZABLES = frozenset({
+    "1X2",
     "Doble Oportunidad",
+    "Apuesta Sin Empate",
     "Ambos Marcan",
     "Total OVER 1.5",
     "Total OVER 2.5",
     "Total UNDER 2.5",
     "Total UNDER 3.5",
+    "Córners OVER 8.5",
+    "Córners UNDER 8.5",
+    "Córners OVER 9.5",
+    "Córners UNDER 9.5",
+    "Córners OVER 10.5",
+    "Córners UNDER 10.5",
+    "Córners 1X2",
+    "Tarjeta Roja",
 })
 
 _RE_AH_KEY = re.compile(r"^ah_(home|away)_([+-]?\d+(?:\.\d+)?)$", re.IGNORECASE)
@@ -99,12 +109,16 @@ def matriz_dixon_coles(lam_h, lam_a, rho=RHO_DC, max_g=8):
 
 
 def probs_matriz(m):
-    """Extrae probabilidades coherentes 1X2, Doble Oportunidad, Over 1.5/2.5, Under 2.5/3.5 y BTTS."""
+    """Extrae probabilidades coherentes 1X2, Doble Oportunidad, Over 1.5/2.5, Under 2.5/3.5, BTTS y marcador predicho."""
     p_h = p_d = p_a = p_o15 = p_o25 = p_u25 = p_u35 = p_btts = 0.0
+    best_i, best_j, best_p = 1, 0, -1.0
     n = len(m)
     for i in range(n):
         for j in range(n):
             p = m[i][j]
+            if p > best_p:
+                best_p = p
+                best_i, best_j = i, j
             if i > j:
                 p_h += p
             elif i == j:
@@ -129,6 +143,8 @@ def probs_matriz(m):
         p_home=p_h, p_draw=p_d, p_away=p_a,
         p_1x=p_h + p_d, p_x2=p_a + p_d,
         p_o15=p_o15, p_o25=p_o25, p_u25=p_u25, p_u35=p_u35, p_btts=p_btts,
+        marcador_pred=f"{best_i} - {best_j}",
+        marcador_pred_prob=round(best_p, 4),
         # Referencia heurística exploratoria (NO ejecutable sin modelo estocástico temporal)
         p_home_2g=min(0.92, p_h + (0.035 if p_h >= 0.50 else 0.015)),
         p_away_2g=min(0.92, p_a + (0.035 if p_a >= 0.50 else 0.015)),
@@ -179,6 +195,122 @@ def nb2_over(k_min, mu, r=4.0):
         log_pmf = math.lgamma(k + r) - math.lgamma(r) - math.lgamma(k + 1) + r * math.log(p) + k * math.log(1 - p)
         cdf += math.exp(log_pmf)
     return max(0.01, min(0.95, 1.0 - cdf))
+
+
+def calcular_ajuste_contextual_goles(ctx_bzz: dict | None) -> tuple[float, float]:
+    """Ajuste contextual acotado a ±4% sobre goles esperados (viaje largo, clima extremo y ritmo del árbitro)."""
+    if not isinstance(ctx_bzz, dict) or not ctx_bzz:
+        return 0.0, 0.0
+    adj_h = 0.0
+    adj_a = 0.0
+    dist_km = ctx_bzz.get("travel_distance_km")
+    if dist_km is not None and not ctx_bzz.get("is_neutral_ground"):
+        try:
+            dk = float(dist_km)
+            if dk >= 3000.0:
+                adj_a -= 0.035
+                adj_h += 0.010
+            elif dk >= 1800.0:
+                adj_a -= 0.025
+                adj_h += 0.008
+        except (TypeError, ValueError):
+            pass
+    w_obj = ctx_bzz.get("weather") if isinstance(ctx_bzz.get("weather"), dict) else None
+    if w_obj:
+        w_desc = str(w_obj.get("description") or "").lower()
+        try:
+            w_wind = float(w_obj.get("wind_speed") or 0.0)
+        except (TypeError, ValueError):
+            w_wind = 0.0
+        if any(k in w_desc for k in ("heavy rain", "snow", "thunderstorm")) or w_wind >= 30.0:
+            adj_h -= 0.025
+            adj_a -= 0.025
+    ref = ctx_bzz.get("referee") if isinstance(ctx_bzz.get("referee"), dict) else None
+    if ref and ref.get("goles_pp") is not None and (ref.get("partidos") or 0) >= 20:
+        try:
+            gpp = float(ref["goles_pp"])
+            delta_ref = max(-0.02, min(0.02, (gpp - 2.65) * 0.03))
+            adj_h += delta_ref
+            adj_a += delta_ref
+        except (TypeError, ValueError):
+            pass
+    adj_h = round(max(-0.04, min(0.04, adj_h)), 4)
+    adj_a = round(max(-0.04, min(0.04, adj_a)), 4)
+    return adj_h, adj_a
+
+
+def proyectar_contexto_ampliado(proy: dict, ctx_bzz: dict | None = None) -> dict:
+    """Sub-modelos cuantitativos V4: Córners (NB2), Tarjetas (Factor Árbitro + Derbi) y ajuste contextual acotado."""
+    ctx = ctx_bzz or {}
+    cal_h = float(proy.get("cal_h") or 1.40)
+    cal_a = float(proy.get("cal_a") or 1.15)
+    tot_g = max(1.2, cal_h + cal_a)
+
+    # 1. Córners esperados (NB2, r=6.5) anclados al volumen ofensivo proyectado y localía europea
+    # Media europea ~9.65 córners/partido (54% local, 46% visita) escalada con suavidad por xG
+    c_h = max(2.6, min(8.2, 5.15 * (0.65 + 0.35 * (cal_h / 1.45))))
+    c_a = max(2.2, min(7.5, 4.45 * (0.65 + 0.35 * (cal_a / 1.18))))
+    c_tot = round(c_h + c_a, 2)
+    p_c_o85 = round(nb2_over(9, c_tot, r=6.5), 4)
+    p_c_o95 = round(nb2_over(10, c_tot, r=6.5), 4)
+    p_c_o105 = round(nb2_over(11, c_tot, r=6.5), 4)
+    # Probabilidad aproximada de quién saca más córners usando Skellam/Poisson sobre c_h vs c_a
+    m_c = matriz_dixon_coles(c_h, c_a, rho=0.0, max_g=16)
+    pc_h = sum(m_c[i][j] for i in range(len(m_c)) for j in range(len(m_c)) if i > j)
+    pc_d = sum(m_c[i][i] for i in range(len(m_c)))
+    pc_a = max(0.01, 1.0 - pc_h - pc_d)
+
+    # 2. Tarjetas esperadas (NB2 con árbitro real de Bzzoiro v2 + factor derbi)
+    ref = ctx.get("referee") if isinstance(ctx.get("referee"), dict) else None
+    base_am = float(ref["amarillas_pp"]) if (ref and ref.get("amarillas_pp")) else 4.10
+    base_rj = float(ref["rojas_pp"]) if (ref and ref.get("rojas_pp")) else 0.16
+    es_derbi = bool(ctx.get("is_local_derby"))
+    mult_derbi = 1.12 if es_derbi else 1.0
+    tarj_esp = round(max(2.0, min(7.5, base_am * mult_derbi)), 2)
+    roja_lam = max(0.05, min(0.45, base_rj * mult_derbi))
+    p_roja_si = round(max(0.04, min(0.38, 1.0 - math.exp(-roja_lam))), 4)
+
+    # 3. Factores contextuales informativos (clima extremo, desplazamiento >1800 km, árbitro)
+    notas_ctx = []
+    dist_km = ctx.get("travel_distance_km")
+    if dist_km is not None and float(dist_km) >= 1800:
+        notas_ctx.append(f"Desplazamiento largo visitante ({int(round(float(dist_km)))} km)")
+    w_obj = ctx.get("weather") if isinstance(ctx.get("weather"), dict) else None
+    if w_obj:
+        w_desc = str(w_obj.get("description") or "").lower()
+        w_wind = float(w_obj.get("wind_speed") or 0.0)
+        if any(k in w_desc for k in ("heavy rain", "snow", "thunderstorm")) or w_wind >= 30.0:
+            notas_ctx.append("Condición climática exigente")
+    if es_derbi:
+        notas_ctx.append("Derbi local (mayor intensidad y tarjetas)")
+    if ref and ref.get("nombre"):
+        notas_ctx.append(f"Árbitro {ref['nombre']} ({float(base_am):.2f} amarillas/p)")
+
+    adj_ctx_h, adj_ctx_a = calcular_ajuste_contextual_goles(ctx_bzz)
+    return {
+        "corners_local": round(c_h, 2),
+        "corners_visita": round(c_a, 2),
+        "corners_total": c_tot,
+        "p_corners_o85": p_c_o85,
+        "p_corners_u85": round(1.0 - p_c_o85, 4),
+        "p_corners_o95": p_c_o95,
+        "p_corners_u95": round(1.0 - p_c_o95, 4),
+        "p_corners_o105": p_c_o105,
+        "p_corners_u105": round(1.0 - p_c_o105, 4),
+        "p_corners_home": round(pc_h, 4),
+        "p_corners_draw": round(pc_d, 4),
+        "p_corners_away": round(pc_a, 4),
+        "tarjetas_esperadas": tarj_esp,
+        "p_tarjetas_o35": round(nb2_over(4, tarj_esp, r=5.0), 4),
+        "p_tarjetas_o45": round(nb2_over(5, tarj_esp, r=5.0), 4),
+        "p_tarjetas_o55": round(nb2_over(6, tarj_esp, r=5.0), 4),
+        "p_roja_si": p_roja_si,
+        "p_roja_no": round(1.0 - p_roja_si, 4),
+        "arbitro": ref,
+        "notas_contexto": notas_ctx,
+        "ajuste_contextual_h": adj_ctx_h,
+        "ajuste_contextual_a": adj_ctx_a,
+    }
 
 
 def ajuste_situacional(lado, proy, linea):
@@ -707,11 +839,14 @@ def _armar_registro_seleccion(
     return out
 
 
-def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None):
+def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None, ctx_bzz=None):
     """Evalúa todos los mercados consumiendo directamente el catálogo estructurado del Bloque 2."""
     cat, obs_map = _normalizar_entrada_catalogo(catalogo_o_plano, obsoletas=obsoletas)
 
-    m1 = matriz_dixon_coles(proy["cal_h"], proy["cal_a"])
+    adj_ctx_h, adj_ctx_a = calcular_ajuste_contextual_goles(ctx_bzz)
+    cal_h_eff = max(0.25, float(proy["cal_h"]) * (1.0 + adj_ctx_h))
+    cal_a_eff = max(0.20, float(proy["cal_a"]) * (1.0 + adj_ctx_a))
+    m1 = matriz_dixon_coles(cal_h_eff, cal_a_eff)
     m2 = matriz_dixon_coles(proy["l5_h"], proy["l5_a"])
     p1, p2 = probs_matriz(m1), probs_matriz(m2)
     linea = float(g["dk"]["total"] or 2.5)
@@ -734,6 +869,40 @@ def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None):
     pm = probs_matriz(mm)
 
     sel = []
+
+    # 0. Ganador Directo (1X2) con devigging 3-way coherente del mismo operador
+    cands_1x2 = []
+    for k_ml, lbl_ml, p1_ml, p2_ml, nv_ml, o_ref_ml in (
+        ("ml_local", g["home"]["nombre"], p1["p_home"], p2["p_home"], nvh if res_1x2["completo"] else pm["p_home"], res_1x2.get("o1")),
+        ("ml_empate", "Empate", p1["p_draw"], p2["p_draw"], nvd if res_1x2["completo"] else pm["p_draw"], res_1x2.get("ox")),
+        ("ml_visita", g["away"]["nombre"], p1["p_away"], p2["p_away"], nva if res_1x2["completo"] else pm["p_away"], res_1x2.get("o2")),
+    ):
+        cot_ml = cat.get(k_ml)
+        cands_1x2.append(_armar_registro_seleccion(
+            tipo="1X2",
+            seleccion=lbl_ml,
+            categoria_regla="lado",
+            linea_principal=linea,
+            linea_mercado=None,
+            p_esc1=p1_ml,
+            p_esc2=p2_ml,
+            prob_novig=nv_ml if (res_1x2["completo"] or cot_ml) else None,
+            w_mod=w_mod,
+            cot=cot_ml,
+            cot_obs=obs_map.get(k_ml),
+            bookmaker_ref=res_1x2["bookmaker"],
+            cuota_ref=o_ref_ml if res_1x2["completo"] else (cot_ml["valor"] if cot_ml else None),
+            metodo_devig=res_1x2["metodo"],
+            mercado_completo_devig=bool(res_1x2["completo"] or (cot_ml and cot_ml.get("mercado_completo"))),
+            vig=vig,
+        ))
+    aut_1x2 = [c for c in cands_1x2 if c["autorizado"]]
+    if aut_1x2:
+        aut_1x2.sort(key=lambda x: (-(x["ev_ajustado"] or -999.0), -(x["probabilidad_final"] or 0.0)))
+        sel.append(aut_1x2[0])
+    else:
+        cands_1x2.sort(key=lambda x: -(x["probabilidad_final"] or 0.0))
+        sel.append(cands_1x2[0])
 
     # 1. TAREA 3: Doble Oportunidad (separa estrictamente probabilidad 1X2 sin margen, dutching sintético y mercado directo)
     fav_home = p1["p_home"] >= p1["p_away"]
@@ -1009,7 +1178,146 @@ def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None):
             forzar_rechazo=None if es_binario_puro else "HANDICAP_CON_PUSH_O_MEDIA_LIQUIDACION_NO_HABILITADO",
         ))
 
-    # TAREA 10 & 11: No duplicación de recomendaciones autorizadas en el mismo partido
+    # 7. Mercados ampliados V4 (solo si existen cuotas directas reales en catálogo: DNB, Córners, Roja)
+    ctx_amp = proyectar_contexto_ampliado(proy, ctx_bzz)
+
+    # 7a. Apuesta Sin Empate (Draw No Bet)
+    if "dnb_local" in cat and "dnb_visita" in cat:
+        par_dnb = resolver_par_2way(cat, "dnb_local", "dnb_visita", lado_op_a="local", lado_op_b="visita", linea_esperada=None)
+        if par_dnb["completo"]:
+            dnb_p1_h = p1["p_home"] / max(0.01, p1["p_home"] + p1["p_away"])
+            dnb_p2_h = p2["p_home"] / max(0.01, p2["p_home"] + p2["p_away"])
+            for k_dnb, lbl_dnb, dp1, dp2, dnv, dref in (
+                ("dnb_local", f"{g['home']['nombre']} (Sin Empate)", dnb_p1_h, dnb_p2_h, par_dnb["p_a"], par_dnb["o_ref_a"]),
+                ("dnb_visita", f"{g['away']['nombre']} (Sin Empate)", 1.0 - dnb_p1_h, 1.0 - dnb_p2_h, par_dnb["p_b"], par_dnb["o_ref_b"]),
+            ):
+                sel.append(_armar_registro_seleccion(
+                    tipo="Apuesta Sin Empate",
+                    seleccion=lbl_dnb,
+                    categoria_regla="lado",
+                    linea_principal=linea,
+                    linea_mercado=0.0,
+                    p_esc1=dp1,
+                    p_esc2=dp2,
+                    prob_novig=dnv,
+                    w_mod=w_mod,
+                    cot=cat.get(k_dnb),
+                    cot_obs=obs_map.get(k_dnb),
+                    bookmaker_ref=par_dnb.get("bookmaker_ref"),
+                    cuota_ref=dref,
+                    metodo_devig=par_dnb.get("metodo"),
+                    mercado_completo_devig=True,
+                    vig=par_dnb.get("vig"),
+                ))
+
+    # 7b. Córners Más/Menos (8.5, 9.5, 10.5) con NB2 + devigging 2-way
+    for ln_c, suf_c, pk_o, pk_u in (
+        (8.5, "85", "p_corners_o85", "p_corners_u85"),
+        (9.5, "95", "p_corners_o95", "p_corners_u95"),
+        (10.5, "105", "p_corners_o105", "p_corners_u105"),
+    ):
+        kco, kcu = f"corners_over{suf_c}", f"corners_under{suf_c}"
+        if kco in cat and kcu in cat:
+            par_c = resolver_par_2way(cat, kco, kcu, lado_op_a="over", lado_op_b="under", linea_esperada=ln_c)
+            if par_c["completo"]:
+                for kc_s, tipo_c, lbl_c, pc_m, pnv_c, oref_c in (
+                    (kco, f"Córners OVER {ln_c:g}", f"Más de {ln_c:g} Córners", ctx_amp[pk_o], par_c["p_a"], par_c["o_ref_a"]),
+                    (kcu, f"Córners UNDER {ln_c:g}", f"Menos de {ln_c:g} Córners", ctx_amp[pk_u], par_c["p_b"], par_c["o_ref_b"]),
+                ):
+                    sel.append(_armar_registro_seleccion(
+                        tipo=tipo_c,
+                        seleccion=lbl_c,
+                        categoria_regla="corners",
+                        linea_principal=ctx_amp["corners_total"],
+                        linea_mercado=ln_c,
+                        p_esc1=pc_m,
+                        p_esc2=pc_m,
+                        prob_novig=pnv_c,
+                        w_mod=round(w_mod * 0.75, 4),
+                        cot=cat.get(kc_s),
+                        cot_obs=obs_map.get(kc_s),
+                        bookmaker_ref=par_c.get("bookmaker_ref"),
+                        cuota_ref=oref_c,
+                        metodo_devig=par_c.get("metodo"),
+                        mercado_completo_devig=True,
+                        vig=par_c.get("vig"),
+                    ))
+
+    # 7c. Córners 1X2 (Quién saca más córners)
+    if "corners_local" in cat and "corners_visita" in cat:
+        c_loc = cat["corners_local"]
+        lados_c1 = c_loc.get("lados_operador") or {}
+        if lados_c1.get("local") and lados_c1.get("empate") and lados_c1.get("visita"):
+            nvc1, nvcx, nvc2, vigc = devig_1x2(lados_c1["local"], lados_c1["empate"], lados_c1["visita"])
+            if nvc1 and nvc2:
+                for kc1, lbl_c1, pm_c1, nv_c1, oref_c1 in (
+                    ("corners_local", f"Más Córners — {g['home']['nombre']}", ctx_amp["p_corners_home"], nvc1, lados_c1["local"]),
+                    ("corners_visita", f"Más Córners — {g['away']['nombre']}", ctx_amp["p_corners_away"], nvc2, lados_c1["visita"]),
+                ):
+                    sel.append(_armar_registro_seleccion(
+                        tipo="Córners 1X2",
+                        seleccion=lbl_c1,
+                        categoria_regla="corners",
+                        linea_principal=ctx_amp["corners_total"],
+                        linea_mercado=None,
+                        p_esc1=pm_c1,
+                        p_esc2=pm_c1,
+                        prob_novig=nv_c1,
+                        w_mod=round(w_mod * 0.75, 4),
+                        cot=cat.get(kc1),
+                        cot_obs=obs_map.get(kc1),
+                        bookmaker_ref=c_loc.get("bookmaker"),
+                        cuota_ref=oref_c1,
+                        metodo_devig="power_1x2_corners",
+                        mercado_completo_devig=True,
+                        vig=vigc,
+                    ))
+
+    # 7d. Tarjeta Roja (cuando haya cuota directa real 2-way)
+    if "red_card_si" in cat and "red_card_no" in cat:
+        par_r = resolver_par_2way(cat, "red_card_si", "red_card_no", lado_op_a="si", lado_op_b="no", linea_esperada=None)
+        if par_r["completo"]:
+            for kr_s, lbl_r, pm_r, nv_r, oref_r in (
+                ("red_card_si", "Tarjeta Roja — SÍ", ctx_amp["p_roja_si"], par_r["p_a"], par_r["o_ref_a"]),
+                ("red_card_no", "Tarjeta Roja — NO", ctx_amp["p_roja_no"], par_r["p_b"], par_r["o_ref_b"]),
+            ):
+                sel.append(_armar_registro_seleccion(
+                    tipo="Tarjeta Roja",
+                    seleccion=lbl_r,
+                    categoria_regla="tarjetas",
+                    linea_principal=ctx_amp["tarjetas_esperadas"],
+                    linea_mercado=0.5,
+                    p_esc1=pm_r,
+                    p_esc2=pm_r,
+                    prob_novig=nv_r,
+                    w_mod=round(w_mod * 0.65, 4),
+                    cot=cat.get(kr_s),
+                    cot_obs=obs_map.get(kr_s),
+                    bookmaker_ref=par_r.get("bookmaker_ref"),
+                    cuota_ref=oref_r,
+                    metodo_devig=par_r.get("metodo"),
+                    mercado_completo_devig=True,
+                    vig=par_r.get("vig"),
+                ))
+
+    # Preservar marca analítica individual ANTES de la desduplicación por partido (Plan 2: sin ocultar mercados válidos)
+    for s in sel:
+        s["valor_analitico_valido"] = bool(s.get("autorizado") is True)
+        # También marcar valor analítico para cuotas reales con EV positivo (>= 1.5%) en cualquier rango de probabilidad >= 30%
+        if (
+            not s["valor_analitico_valido"]
+            and s.get("cuota_directa")
+            and s.get("cuota_fresca")
+            and not s.get("cuota_sintetica")
+            and s.get("mejor_cuota_ejecutable") is not None
+            and s.get("ev_real") is not None
+            and float(s["ev_real"]) >= 0.015
+            and float(s.get("probabilidad_final") or 0.0) >= 0.30
+            and s.get("motivo_rechazo") in ("PROBABILIDAD_MENOR_50PCT", "BLOQUEADO_FUERA_DE_RANGO", "EV_MENOR_MINIMO_2PCT")
+        ):
+            s["valor_analitico_valido"] = True
+
+    # TAREA 10 & 11: No duplicación de recomendaciones autorizadas en el mismo partido (para compatibilidad de riesgo)
     autorizadas = [s for s in sel if s["autorizado"]]
     if len(autorizadas) > 1:
         autorizadas.sort(key=lambda x: (-(x["ev_ajustado"] or -999.0), -(x["ev_real"] or -999.0)))

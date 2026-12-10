@@ -307,8 +307,17 @@ def obtener_enriquecimiento_espn_partido(slug: str, event_id: str | None) -> dic
 
 
 def redactar_analisis_ia_opcional(clave_partido: str, hechos: dict) -> str | None:
-    """Redacción opcional con Gemini API (solo si GEMINI_API_KEY está en .env); 100% basada en hechos reales."""
+    """Redacción opcional por partido (solo si FPL_IA_PREVIAS=1 y GEMINI_API_KEY en .env); el Agente IA usa agente_ia.py."""
+    if os.getenv("FPL_IA_PREVIAS", "").strip() != "1":
+        return None
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        env_p = Path(__file__).parent / ".env"
+        if env_p.exists():
+            for ln in env_p.read_text(encoding="utf-8").splitlines():
+                if ln.strip().startswith("GEMINI_API_KEY="):
+                    api_key = ln.split("=", 1)[1].strip().strip('"').strip("'")
+                    break
     if not api_key or not clave_partido:
         return None
     ckey = f"gemini_previa:{clave_partido}"
@@ -317,10 +326,10 @@ def redactar_analisis_ia_opcional(clave_partido: str, hechos: dict) -> str | Non
         return (cached.get("datos") or {}).get("texto")
     prompt = (
         "Eres analista de fútbol. Redacta en español un párrafo claro y natural de 3-4 frases sobre este partido "
-        "usando EXCLUSIVAMENTE los datos proporcionados (no inventes lesiones, fichajes ni cifras): "
+        "usando EXCLUSIVAMENTE los datos proporcionados (no inventes lesiones, fichajes ni cifras, y usa Más/Menos en lugar de Over/Under): "
         + json.dumps(hechos, ensure_ascii=False)
     )
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key={api_key}"
     body = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
     try:
