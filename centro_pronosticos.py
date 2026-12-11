@@ -821,6 +821,9 @@ def _expandir_mercados_catalogo(a: dict, perfil: dict, existentes: list[dict]) -
         return {
             "game_id": g.get("id"),
             "partido": g.get("partido"),
+            "home_nombre": home_nom,
+            "away_nombre": away_nom,
+            "partido_completo": f"{home_nom} vs {away_nom}",
             "liga": g.get("liga"),
             "liga_nombre": g.get("liga_nombre") or g.get("liga"),
             "fecha": a.get("fecha") or "",
@@ -1077,9 +1080,14 @@ def construir_centro_pronosticos(analisis: list[dict], riesgo: dict) -> dict:
                 and ev_s is not None and float(ev_s) > 0.0
                 and coh.get("estado") in ("COHERENTE", "COHERENCIA PARCIAL")
             )
+            h_nom = (g.get("home") or {}).get("nombre") or "Local"
+            a_nom = (g.get("away") or {}).get("nombre") or "Visitante"
             item = {
                 "game_id": g.get("id"),
                 "partido": g.get("partido"),
+                "home_nombre": h_nom,
+                "away_nombre": a_nom,
+                "partido_completo": f"{h_nom} vs {a_nom}",
                 "liga": g.get("liga"),
                 "liga_nombre": g.get("liga_nombre") or g.get("liga"),
                 "fecha": a.get("fecha") or "",
@@ -1193,9 +1201,14 @@ def construir_centro_pronosticos(analisis: list[dict], riesgo: dict) -> dict:
         mejor = mercados_eval[0] if mercados_eval else None
         estado_tarjeta = determinar_estado_tarjeta(mercados_eval, pick_duro)
         analisis_modal = _construir_analisis_modal(a, perfil, analisis_previo, mercados_eval, pick_duro, enriq)
+        h_nom_c = (g.get("home") or {}).get("nombre") or "Local"
+        a_nom_c = (g.get("away") or {}).get("nombre") or "Visitante"
         tarjetas_partidos.append({
             "game_id": g.get("id"),
             "partido": g.get("partido"),
+            "home_nombre": h_nom_c,
+            "away_nombre": a_nom_c,
+            "partido_completo": f"{h_nom_c} vs {a_nom_c}",
             "liga": g.get("liga"),
             "liga_nombre": g.get("liga_nombre") or g.get("liga"),
             "hora": g.get("hora"),

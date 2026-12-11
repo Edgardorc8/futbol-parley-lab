@@ -640,6 +640,7 @@ def _construir_dossier_jornada(
                 "hora": c.get("hora"),
                 "home_nombre": (c.get("home") or {}).get("nombre", ""),
                 "away_nombre": (c.get("away") or {}).get("nombre", ""),
+                "partido_completo": f"{(c.get('home') or {}).get('nombre', '')} vs {(c.get('away') or {}).get('nombre', '')}".strip(" vs"),
                 "odds_event_id": m.get("event_id_cuota") or bzz_eid,
                 "mercado": m.get("mercado"),
                 "seleccion": m.get("seleccion"),
@@ -1022,11 +1023,17 @@ DATOS REALES DE LA JORNADA:
             "piernas": piernas_comb,
         }
 
+    mapa_completo = {
+        str(p.get("partido") or "").strip().upper(): str(p.get("equipos") or p.get("partido") or "").strip()
+        for p in (dossier.get("partidos") or [])
+    }
     alertas = []
     for al in (raw_ia.get("alertas_trampa") or [])[:4]:
         if isinstance(al, dict) and al.get("partido") and al.get("motivo"):
+            p_al = str(al["partido"]).strip()
             alertas.append({
-                "partido": str(al["partido"]).strip(),
+                "partido": p_al,
+                "partido_completo": mapa_completo.get(p_al.upper(), p_al),
                 "motivo": str(al["motivo"]).strip(),
             })
 
