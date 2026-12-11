@@ -87,28 +87,57 @@ def _clave_equivalencia_mercado(m: dict, home_nom: str, away_nom: str) -> str | 
 
 
 def deduplicar_mercados_equivalentes(mercados: list[dict], home_nom: str, away_nom: str) -> list[dict]:
-    """Elimina clones equivalentes del mismo partido conservando SIEMPRE el de mejor cuota ejecutable real."""
-    mejor_por_eq: dict[str, dict] = {}
+    """Elimina clones equivalentes (AH +0.5 ≡ 1X/X2, AH -0.5 ≡ 1X2).
+
+    Prioriza siempre la etiqueta clara (Doble Oportunidad 1X/X2 y 1X2) cuando tiene cuota directa real
+    y la diferencia frente a Hándicap ±0.5 es pequeña (<= 0.05); solo elige Hándicap ±0.5 si no existe
+    cuota directa en Doble Oportunidad/1X2 o si paga más de +0.05 por encima.
+    """
+    grupos_eq: dict[str, list[dict]] = {}
     sin_eq: list[dict] = []
 
-    def _calidad_clon(x: dict) -> tuple:
+    def _es_directa(x: dict) -> bool:
         c = float(x.get("cuota_ejecutable") or 0.0)
-        es_dir = 1 if (c > 1.0 and str(x.get("tipo_cuota") or "").upper() == "DIRECTA") else 0
-        # En igualdad de cuota, preferir etiqueta más clara (1X2 / Doble Oportunidad sobre Hándicap ±0.5)
-        u = str(x.get("mercado") or "").upper()
-        claro = 1 if u in ("1X2", "DOBLE OPORTUNIDAD") else 0
-        return (es_dir, round(c, 3), claro, float(x.get("probabilidad") or 0.0))
+        return c > 1.0 and str(x.get("tipo_cuota") or "").upper() == "DIRECTA"
+
+    def _es_claro(x: dict) -> bool:
+        return str(x.get("mercado") or "").strip().upper() in ("1X2", "DOBLE OPORTUNIDAD")
+
+    def _clave_ord(x: dict) -> tuple:
+        return (
+            1 if _es_directa(x) else 0,
+            round(float(x.get("cuota_ejecutable") or 0.0), 3),
+            float(x.get("probabilidad") or 0.0),
+        )
 
     for m in mercados or []:
         eq = _clave_equivalencia_mercado(m, home_nom, away_nom)
         if not eq:
             sin_eq.append(m)
             continue
-        prev = mejor_por_eq.get(eq)
-        if prev is None or _calidad_clon(m) > _calidad_clon(prev):
-            mejor_por_eq[eq] = m
+        grupos_eq.setdefault(eq, []).append(m)
 
-    return sin_eq + list(mejor_por_eq.values())
+    elegidos: list[dict] = []
+    for eq, items in grupos_eq.items():
+        claros = [x for x in items if _es_claro(x)]
+        otros = [x for x in items if not _es_claro(x)]
+        mejor_claro = max(claros, key=_clave_ord) if claros else None
+        mejor_otro = max(otros, key=_clave_ord) if otros else None
+
+        if mejor_claro and mejor_otro:
+            if _es_directa(mejor_claro):
+                c_cl = float(mejor_claro.get("cuota_ejecutable") or 0.0)
+                c_ot = float(mejor_otro.get("cuota_ejecutable") or 0.0) if _es_directa(mejor_otro) else 0.0
+                if (c_ot - c_cl) <= 0.05:
+                    elegidos.append(mejor_claro)
+                else:
+                    elegidos.append(mejor_otro)
+            else:
+                elegidos.append(mejor_otro if _es_directa(mejor_otro) else mejor_claro)
+        else:
+            elegidos.append(mejor_claro or mejor_otro)
+
+    return sin_eq + elegidos
 
 
 def construir_perfil_partido(a: dict) -> dict:

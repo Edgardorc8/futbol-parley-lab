@@ -2012,7 +2012,6 @@
                   <b style="margin-left:8px;font-size:14px;color:#fff">${esc(fmtEs(pd.mercado))}: ${esc(fmtEs(pd.seleccion))}</b>
                   <span class="mut" style="margin-left:8px">Prob. <b style="color:#6ee7b7">${fmtPct(pd.probabilidad)}</b> · Cuota <b>@${fmtCuota(pd.cuota_ejecutable)}</b></span>
                   ${pd.razon ? `<div style="font-size:12.5px;color:var(--txt2);margin-top:5px">${esc(fmtEs(pd.razon))}</div>` : ""}
-                  ${pd.riesgo ? `<div class="mut" style="font-size:11.5px;margin-top:2px">⚠️ ${esc(fmtEs(pd.riesgo))}</div>` : ""}
                 </div>
                 <button class="btn btn-sm ${estaEnCarrito(card.partido, pd.mercado, pd.seleccion) ? "btn-acc" : "btn-ok"}"
                         onclick="toggleCarrito('${esc(card.partido)}','${esc(pd.mercado)}','${esc(pd.seleccion)}')">
@@ -2450,7 +2449,6 @@
                       </div>
                     </div>
                     ${nota ? `<div style="font-size:12.5px;color:var(--txt2)">${esc(fmtEs(nota))}</div>` : ""}
-                    ${m.riesgo ? `<div class="mut" style="font-size:11.5px">⚠️ Riesgo: ${esc(fmtEs(m.riesgo))}</div>` : ""}
                   </div>`;
               }).join("")}
             </div>
@@ -2554,7 +2552,6 @@
                     <b style="font-size:15px;color:#fff">${esc(nombrePartido(pe))} — ${esc(fmtEs(pe.seleccion))}</b>
                     <div class="mut" style="font-size:12px;margin-top:3px">${esc(fmtEs(pe.mercado))} · Prob. <b class="pos">${fmtPct(pe.probabilidad)}</b></div>
                     <p style="margin:8px 0 4px;font-size:12.5px;color:var(--txt2)">${esc(fmtEs(pe.razon || ""))}</p>
-                    ${pe.riesgo ? `<div class="mut" style="font-size:11.5px;margin-top:2px">⚠️ ${esc(fmtEs(pe.riesgo))}</div>` : ""}
                   </div>
                   <div style="display:flex;gap:6px;margin-top:auto">
                     <button class="btn btn-sm btn-ghost" onclick="abrirPartido('${esc(pe.game_id)}')">Ver partido</button>
@@ -2773,11 +2770,6 @@
                     </div>
                     ${t.notas ? `<div class="mut" style="font-size:11.5px;margin-top:6px">📝 ${esc(t.notas)}</div>` : ""}
                     <div style="display:flex;gap:6px;margin-top:8px;justify-content:flex-end">
-                      ${t.resultado === "PENDIENTE" ? `
-                        <button class="btn btn-xs btn-ok" onclick="cambiarEstadoTicket(${t.id},'GANADA')">✓ Ganada</button>
-                        <button class="btn btn-xs btn-bad" onclick="cambiarEstadoTicket(${t.id},'PERDIDA')">✕ Perdida</button>
-                        <button class="btn btn-xs btn-ghost" onclick="cambiarEstadoTicket(${t.id},'ANULADA')">↺ Anular</button>
-                      ` : ""}
                       <button class="btn btn-xs btn-ghost" onclick="eliminarTicket(${t.id})">🗑 Eliminar</button>
                     </div>
                   </div>`;
