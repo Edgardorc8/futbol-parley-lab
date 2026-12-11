@@ -670,11 +670,31 @@ def _umbral_prob_mercado(mercado: str, ev_real: float | None = None) -> float:
     return 0.52 if has_ev else 0.55
 
 
+def _mercado_memoria_key(mercado: str | None) -> str:
+    """Normaliza el nombre de mercado al formato canónico usado en memoria_sistema."""
+    u = str(mercado or "").strip().upper()
+    u = u.replace("TOTAL MÁS ", "TOTAL OVER ").replace("TOTAL MAS ", "TOTAL OVER ")
+    u = u.replace("TOTAL MENOS ", "TOTAL UNDER ")
+    u = u.replace("CÓRNERS MÁS ", "CÓRNERS OVER ").replace("CORNERS MAS ", "CÓRNERS OVER ")
+    u = u.replace("CÓRNERS MENOS ", "CÓRNERS UNDER ").replace("CORNERS MENOS ", "CÓRNERS UNDER ")
+    return u
+
+
+def _estado_acierto_mercado(mercado: str | None, memoria: dict | None) -> str:
+    if not isinstance(memoria, dict):
+        return "NEUTRO"
+    mg = (memoria.get("por_mercado_global") or {}).get(_mercado_memoria_key(mercado))
+    if not isinstance(mg, dict):
+        return "NEUTRO"
+    return str(mg.get("estado_acierto") or "NEUTRO")
+
+
 def _score_pick_duro(m: dict, analisis_previo: dict, memoria: dict | None = None) -> float:
-    """Índice de Solidez Compuesto V9 (9 señales reales acotadas, sin alterar probabilidades base):
+    """Índice de Solidez Compuesto V11 (10 señales reales acotadas, enfocado en acertar el ticket):
     1) Probabilidad calibrada  2) Estabilidad temporada vs últimos 5  3) EV real
     4) Coherencia + alineación previa  5) Rendimiento real LIGA x MERCADO (suavizado)
-    6) Control de colas  7) Señal CLV real  8) Calibración por rango de cuota  9) Memoria por equipo.
+    6) Control de colas  7) Señal CLV real  8) Calibración por rango de cuota  9) Memoria por equipo
+    10) Auto-aprendizaje V11: Prioridad ALTO_ACIERTO (con ROI como desempate), Cuarentena automática (<58%) y sesgo empírico.
     """
     prob = float(m.get("probabilidad") or 0.0)
     ev_raw = float(m.get("ev_real") or 0.0)
@@ -698,7 +718,7 @@ def _score_pick_duro(m: dict, analisis_previo: dict, memoria: dict | None = None
             estab_bonus = -0.06
 
     mem = memoria if isinstance(memoria, dict) else _obtener_memoria_motor(m.get("fecha") or None)
-    mkt_u = str(m.get("mercado") or "").strip().upper()
+    mkt_u = _mercado_memoria_key(m.get("mercado"))
     lg_u = str(m.get("liga") or "").strip().lower()
 
     # Señal 5 (V9): Acierto histórico LIGA x MERCADO (suavizado bayesiano, n >= 10) o global (n >= 15)
@@ -720,11 +740,28 @@ def _score_pick_duro(m: dict, analisis_previo: dict, memoria: dict | None = None
         elif ac_ref < 0.50:
             hist_bonus = -0.025
 
-    # Señal 6: Control de colas extremas
+    # Señal 10 (V11): Prioridad por Acierto Real + Cuarentena (<58%) + ROI como desempate + Auto-calibración empírica
+    v11_bonus = 0.0
+    if isinstance(mg_st, dict):
+        est_ac = str(mg_st.get("estado_acierto") or "NEUTRO")
+        roi_g = mg_st.get("roi_pct")
+        if est_ac == "ALTO_ACIERTO":
+            v11_bonus += 0.045
+            # ROI solo como criterio de desempate entre mercados de alto acierto
+            if roi_g is not None and float(roi_g) >= 0.0:
+                v11_bonus += 0.025
+        elif est_ac == "CUARENTENA":
+            ac_g = float(mg_st.get("acierto") or 0.5)
+            v11_bonus -= 0.14 if ac_g < 0.45 else 0.10
+        sesgo = mg_st.get("sesgo_calibracion")
+        n_mg = int(mg_st.get("n") or 0)
+        if n_mg >= 20 and sesgo is not None:
+            peso_muestra = min(1.0, n_mg / 40.0)
+            v11_bonus += max(-0.06, min(0.04, float(sesgo) * 0.40 * peso_muestra))
+
+    # Señal 6: Control de colas extremas (3.5+ goles)
     if mkt_u == "TOTAL OVER 3.5":
         tail_pen = -0.12
-    elif mkt_u == "TOTAL OVER 2.5":
-        tail_pen = 0.03
     elif "HÁNDICAP -1.5" in mkt_u or "HANDICAP -1.5" in mkt_u:
         tail_pen = -0.04
     else:
@@ -778,7 +815,7 @@ def _score_pick_duro(m: dict, analisis_previo: dict, memoria: dict | None = None
 
     return round(
         prob * 0.74 + estab_bonus + ev_bonus + val_bonus + coh_bonus + alin
-        + hist_bonus + tail_pen + clv_bonus + cal_bonus + eq_bonus,
+        + hist_bonus + v11_bonus + tail_pen + clv_bonus + cal_bonus + eq_bonus,
         4,
     )
 
@@ -843,11 +880,26 @@ def seleccionar_pick_duro_partido(
     if not candidatos:
         candidatos = base
 
+    # V11: Cuarentena automática en Pick Oficial (evitar mercados con <58% acierto real cuando haya opciones sanas)
+    mem_eff = memoria_sistema if isinstance(memoria_sistema, dict) else _obtener_memoria_motor(g.get("fecha") or None)
+    sanos_cand = [m for m in candidatos if _estado_acierto_mercado(m.get("mercado"), mem_eff) != "CUARENTENA"]
+    if sanos_cand:
+        candidatos = sanos_cand
+    else:
+        sanos_base = [
+            m for m in base
+            if _estado_acierto_mercado(m.get("mercado"), mem_eff) != "CUARENTENA"
+            and float(m.get("probabilidad") or 0.0) >= 0.54
+        ]
+        if sanos_base:
+            candidatos = sanos_base
+
     candidatos_ord = sorted(
         candidatos,
         key=lambda m: (
+            0 if _estado_acierto_mercado(m.get("mercado"), mem_eff) != "CUARENTENA" else 1,
             0 if _es_seleccion_valida_apuesta(m) else 1,
-            -_score_pick_duro(m, analisis_previo, memoria_sistema),
+            -_score_pick_duro(m, analisis_previo, mem_eff),
             -(float(m.get("probabilidad") or 0.0)),
             -(float(m.get("ev_real") or -9.0)),
         ),
@@ -861,8 +913,9 @@ def seleccionar_pick_duro_partido(
     pool_alts = sorted(
         base,
         key=lambda m: (
+            0 if _estado_acierto_mercado(m.get("mercado"), mem_eff) != "CUARENTENA" else 1,
             0 if _es_seleccion_valida_apuesta(m) else 1,
-            -_score_pick_duro(m, analisis_previo, memoria_sistema),
+            -_score_pick_duro(m, analisis_previo, mem_eff),
             -(float(m.get("probabilidad") or 0.0)),
         ),
     )
@@ -1238,6 +1291,8 @@ def construir_bloque_por_mercado(
     bloque: dict[str, list[dict]] = {k: [] for k in claves}
 
     for card in tarjetas_partidos or []:
+        if card.get("completado"):
+            continue
         pd = card.get("pick_duro") if isinstance(card.get("pick_duro"), dict) and card["pick_duro"].get("disponible") else None
         ap = card.get("analisis_previo") or {}
         mkts_dir = [
@@ -1294,10 +1349,11 @@ def generar_combinadas_principales(
     riesgo: dict,
     *,
     picks_oficiales: list[dict] | None = None,
+    memoria_sistema: dict | None = None,
 ) -> tuple[dict, dict]:
     """
-    Genera COMBINADA 1 (100% concordante con picks_oficiales cuando existen) y
-    COMBINADA 2 (alternativa concordante, sin contradecir jamás el pick oficial de ningún partido).
+    Genera COMBINADA 1 (100% concordante con picks_oficiales, priorizando mercados de alto acierto no en cuarentena) y
+    COMBINADA 2 (alternativa diversificada y concordante, evitando repetir el Pick Duro cuando hay 4+ partidos).
     Garantiza 0 repetición de partido en la misma combinada y nunca inventa piernas sin cuota real.
     """
     oficiales = [x for x in (picks_oficiales or []) if x.get("disponible", True) and float(x.get("cuota_ejecutable") or 0.0) >= 1.20]
@@ -1316,7 +1372,7 @@ def generar_combinadas_principales(
     ]
     pool_c1 = sin_contra or [x for x in pool_fuente if float(x.get("cuota_ejecutable") or 0.0) > 1.0]
 
-    # COMBINADA 1: usa prioritariamente los Picks Oficiales de la jornada para 100% concordancia
+    # COMBINADA 1: usa prioritariamente Picks Oficiales sanos (no en cuarentena V11) para máxima probabilidad de acertar el ticket
     elegibles_c1 = [x for x in pool_c1 if float(x.get("probabilidad") or 0.0) >= UMBRAL_PROB_PIERNA_C1]
     umbral_c1 = UMBRAL_PROB_CONJUNTA_MIN
     if len({x.get("partido") for x in elegibles_c1}) < 2:
@@ -1329,6 +1385,7 @@ def generar_combinadas_principales(
     ord_c1 = sorted(
         elegibles_c1,
         key=lambda x: (
+            0 if _estado_acierto_mercado(x.get("mercado"), memoria_sistema) != "CUARENTENA" else 1,
             -(float(x.get("score_pick_duro") or 0.0)),
             0 if _es_seleccion_valida_apuesta(x) else 1,
             0 if (x.get("coherencia") or {}).get("estado") == "COHERENTE" else 1,
@@ -1366,11 +1423,13 @@ def generar_combinadas_principales(
         f"Planteamiento sólido de {len(piernas_c1)} partidos concordantes con el bloque oficial ({prob_acum_c1*100:.1f}% prob. conjunta).",
     )
 
-    # COMBINADA 2: si hay 4+ partidos oficiales, usar picks oficiales alternos; si hay 2-3 partidos, usar alternativas sin contradecir el pick oficial
+    # COMBINADA 2: diversificada (cuando hay 4+ partidos oficiales, evita repetir el partido del PICK DURO para que 1 sorpresa no tumbe todos los tickets)
     mapa_of = {str(x.get("partido")): x for x in oficiales}
+    pick_duro_partido = str(oficiales[0].get("partido") or "") if oficiales else ""
     claves_c1 = {(str(x.get("partido")), str(x.get("mercado")), str(x.get("seleccion"))) for x in piernas_c1}
     if len(oficiales) >= 4:
-        pool_c2_raw = [x for x in oficiales if (str(x.get("partido")), str(x.get("mercado")), str(x.get("seleccion"))) not in claves_c1] + list(oficiales)
+        sin_duro = [x for x in oficiales if str(x.get("partido") or "") != pick_duro_partido]
+        pool_c2_raw = [x for x in sin_duro if (str(x.get("partido")), str(x.get("mercado")), str(x.get("seleccion"))) not in claves_c1] + sin_duro
     else:
         pool_c2_raw = [
             x for x in (candidatas_pronostico or pool_c1)
@@ -1383,10 +1442,12 @@ def generar_combinadas_principales(
     ord_c2 = sorted(
         elegibles_c2,
         key=lambda x: (
+            0 if _estado_acierto_mercado(x.get("mercado"), memoria_sistema) != "CUARENTENA" else 1,
+            1 if (len(oficiales) >= 4 and str(x.get("partido") or "") == pick_duro_partido) else 0,
             1 if (str(x.get("partido")), str(x.get("mercado")), str(x.get("seleccion"))) in claves_c1 else 0,
             0 if str(x.get("partido")) in mapa_of and (str(x.get("mercado")) == mapa_of[str(x.get("partido"))].get("mercado")) else 1,
-            -(float(x.get("ev_real") or -0.5) * 1.4 + float(x.get("probabilidad") or 0.0) * 0.6),
-            -(float(x.get("cuota_ejecutable") or 1.0)),
+            -(float(x.get("score_pick_duro") or 0.0) * 0.8 + float(x.get("probabilidad") or 0.0) * 0.4),
+            -(float(x.get("ev_real") or -0.5)),
         ),
     )
 
@@ -1418,7 +1479,7 @@ def generar_combinadas_principales(
             "COMBINADA 2",
             piernas_c2,
             riesgo,
-            f"Perfil alternativo concordante de {len(piernas_c2)} partidos ({prob_acum_c2*100:.1f}% prob. conjunta).",
+            f"Perfil alternativo diversificado de {len(piernas_c2)} partidos ({prob_acum_c2*100:.1f}% prob. conjunta).",
         )
 
     return comb1, comb2
@@ -1560,14 +1621,16 @@ def construir_centro_pronosticos(
         a_nom_d = (g.get("away") or {}).get("nombre") or ""
         mercados_eval = deduplicar_mercados_equivalentes(mercados_eval, h_nom_d, a_nom_d)
         mercados_eval.sort(key=_prioridad_mercado_partido)
-        for m_dedup in mercados_eval:
-            if m_dedup.get("tiene_valor_real"):
-                oportunidades.append(m_dedup)
-            if _es_candidata_pronostico(m_dedup) and float(m_dedup.get("probabilidad") or 0.0) >= 0.35:
-                candidatas_pronostico.append(m_dedup)
+        es_partido_fin = bool(g.get("completado"))
+        if not es_partido_fin:
+            for m_dedup in mercados_eval:
+                if m_dedup.get("tiene_valor_real"):
+                    oportunidades.append(m_dedup)
+                if _es_candidata_pronostico(m_dedup) and float(m_dedup.get("probabilidad") or 0.0) >= 0.35:
+                    candidatas_pronostico.append(m_dedup)
 
         pick_duro = seleccionar_pick_duro_partido(a, mercados_eval, analisis_previo, memoria_sistema=mem_v9)
-        if pick_duro.get("disponible"):
+        if pick_duro.get("disponible") and not es_partido_fin:
             picks_duros_partidos.append(pick_duro)
 
         # Resumen rápido para tabla estilo Forebet (probabilidades 1X2, O/U 2.5, BTTS, DO, marcador predicho y cuotas)
@@ -1696,6 +1759,7 @@ def construir_centro_pronosticos(
         candidatas_pronostico,
         riesgo,
         picks_oficiales=picks_duros_partidos,
+        memoria_sistema=mem_v9,
     )
     por_mercado = construir_bloque_por_mercado(tarjetas_partidos, memoria_sistema=mem_v9)
     sugeridos = generar_tickets_sugeridos(oportunidades if len(oportunidades) >= 2 else candidatas_pronostico, riesgo)

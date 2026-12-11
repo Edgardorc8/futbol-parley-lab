@@ -1653,8 +1653,84 @@ def _extraer_stats_bzzoiro(raw: dict | None) -> dict | None:
     return out
 
 
+def _completar_piernas_tickets_perdidos(eventos: dict[str, dict]) -> int:
+    """Plan V11: completa liquidación visual/histórica de patas aún PENDIENTES dentro de combinadas ya PERDIDAS
+    (sin tocar resultado del ticket, beneficio ni reservas ya liberadas)."""
+    actualizados = 0
+    try:
+        with _conn() as c:
+            perd_parciales = [
+                dict(r)
+                for r in c.execute(
+                    """SELECT id, fecha, piernas_estado_json
+                       FROM tickets
+                       WHERE resultado='PERDIDA'
+                         AND piernas_estado_json LIKE '%PENDIENTE%'
+                       ORDER BY id DESC LIMIT 30"""
+                ).fetchall()
+            ]
+            if not perd_parciales:
+                return 0
+            updates_piernas = []
+            for tk in perd_parciales:
+                try:
+                    patas_act = json.loads(tk.get("piernas_estado_json") or "[]")
+                except Exception:
+                    continue
+                cambio = False
+                nuevas = []
+                for pt in patas_act:
+                    est_u = str(pt.get("estado_liquidacion") or "PENDIENTE").upper()
+                    if est_u != "PENDIENTE":
+                        nuevas.append(pt)
+                        continue
+                    cuo_p = float(pt.get("cuota") or 1.0)
+                    gid = str(pt.get("game_id") or "")
+                    mkt_p = str(pt.get("mercado") or "")
+                    sel_p = str(pt.get("seleccion") or "")
+                    ln_p = pt.get("linea")
+                    ev_info = eventos.get(gid) if gid else None
+                    est_nuevo = "PENDIENTE"
+                    fp_nuevo = 0.0
+                    if ev_info is not None and ev_info.get("completed"):
+                        liq_p = GR.liquidar_mercado_asiatico(
+                            mercado=mkt_p, seleccion=sel_p, linea=ln_p,
+                            marcador_final=ev_info.get("marcador"), cuota=cuo_p, stake=1.0,
+                            home_nombre=str(pt.get("home_nombre") or ""),
+                            away_nombre=str(pt.get("away_nombre") or ""),
+                            estado_evento="completed",
+                            stats_final=ev_info.get("stats_final"),
+                        )
+                        est_nuevo = liq_p["estado_liquidacion"]
+                        fp_nuevo = liq_p["factor_pago"]
+                    elif gid and mkt_p:
+                        row_pk = c.execute(
+                            "SELECT resultado FROM picks WHERE fecha=? AND game_id=? AND (mercado=? OR mercado_canonico=?) LIMIT 1",
+                            (tk["fecha"], gid, mkt_p, mkt_p),
+                        ).fetchone()
+                        if row_pk and row_pk["resultado"] in GR.ESTADOS_TERMINALES:
+                            est_nuevo = str(row_pk["resultado"]).upper()
+                            fp_nuevo = GR.factor_pago_unitario(est_nuevo, cuo_p)
+                    if est_nuevo != "PENDIENTE":
+                        cambio = True
+                        nuevas.append(dict(pt, estado_liquidacion=est_nuevo, factor_pago=fp_nuevo))
+                    else:
+                        nuevas.append(pt)
+                if cambio:
+                    updates_piernas.append((json.dumps(nuevas, ensure_ascii=False), int(tk["id"])))
+            if updates_piernas:
+                c.execute("BEGIN IMMEDIATE")
+                for pj, tid in updates_piernas:
+                    c.execute("UPDATE tickets SET piernas_estado_json=? WHERE id=?", (pj, tid))
+                    actualizados += 1
+    except Exception:
+        pass
+    return actualizados
+
+
 def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None) -> int:
     """Liquida tickets activos a partir del resultado individual de cada pierna de forma idempotente."""
+    eventos = eventos_por_juego or {}
     with _conn() as c:
         tickets_pend = [
             dict(r)
@@ -1663,9 +1739,9 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
             ).fetchall()
         ]
     if not tickets_pend:
+        _completar_piernas_tickets_perdidos(eventos)
         return 0
 
-    eventos = eventos_por_juego or {}
     ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     actualizaciones_tk = []
     stats_cache: dict[str, dict | None] = {}
@@ -1752,6 +1828,7 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
                 ))
 
     if not actualizaciones_tk:
+        _completar_piernas_tickets_perdidos(eventos)
         return 0
 
     liquidados = 0
@@ -1772,6 +1849,8 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
                         "UPDATE reservas_exposicion SET estado_reserva='LIBERADA', released_at=? WHERE tipo_apuesta='TICKET' AND ref_id=? AND estado_reserva='ACTIVA'",
                         (ahora_utc, tid),
                     )
+
+    _completar_piernas_tickets_perdidos(eventos)
     return liquidados
 
 
@@ -1793,7 +1872,9 @@ def verificar_resultados() -> int:
         tickets_pend_meta = [
             dict(r)
             for r in c.execute(
-                "SELECT fecha, patas_json FROM tickets WHERE resultado='PENDIENTE' AND COALESCE(es_activo, 1)=1"
+                """SELECT fecha, patas_json FROM tickets
+                   WHERE (resultado='PENDIENTE' AND COALESCE(es_activo, 1)=1)
+                      OR (resultado='PERDIDA' AND piernas_estado_json LIKE '%PENDIENTE%')"""
             ).fetchall()
         ]
         agente_pend_meta = [
@@ -2258,13 +2339,26 @@ def liquidar_agente_picks_pendientes(eventos_por_juego: dict[str, dict] | None =
     return liq_n
 
 
-def resumen_agente_ia() -> dict:
-    """Calcula estadísticas reales del Agente IA (Global vs Consenso Doble IA) y post-mortem de fallos."""
+def resumen_agente_ia(fecha_antes_de: str | None = None) -> dict:
+    """Calcula estadísticas reales del Agente IA (Global vs Consenso Doble IA) y post-mortem de fallos.
+
+    Si se indica `fecha_antes_de`, solo incluye registros estrictamente anteriores (`fecha < fecha_antes_de`)
+    para evitar que el post-mortem lea resultados del mismo día que se está analizando.
+    """
     with _conn() as c:
-        rows = [
-            dict(r)
-            for r in c.execute("SELECT * FROM agente_picks ORDER BY fecha DESC, id DESC LIMIT 500").fetchall()
-        ]
+        if fecha_antes_de:
+            rows = [
+                dict(r)
+                for r in c.execute(
+                    "SELECT * FROM agente_picks WHERE fecha < ? ORDER BY fecha DESC, id DESC LIMIT 500",
+                    (str(fecha_antes_de),),
+                ).fetchall()
+            ]
+        else:
+            rows = [
+                dict(r)
+                for r in c.execute("SELECT * FROM agente_picks ORDER BY fecha DESC, id DESC LIMIT 500").fetchall()
+            ]
 
     def _agg(sub: list[dict]) -> dict:
         g = sum(1 for x in sub if x["resultado"] == "GANADA")
@@ -2354,7 +2448,7 @@ def construir_memoria_sistema(
                       cuota, cuota_ejecutable, cuota_cierre, clv_cuota_pct,
                       prob_real, resultado, stake_asignado, beneficio_neto
                FROM picks
-               WHERE fecha <= ?
+               WHERE fecha < ?
                  AND resultado IN ('GANADA', 'PERDIDA')""",
             (f_corte,),
         ).fetchall()
@@ -2364,7 +2458,7 @@ def construir_memoria_sistema(
                 """SELECT fecha, liga, partido, home_nombre, away_nombre,
                           UPPER(mercado) AS mkt, cuota, resultado
                    FROM agente_picks
-                   WHERE fecha <= ?
+                   WHERE fecha < ?
                      AND resultado IN ('GANADA', 'PERDIDA')""",
                 (f_corte,),
             ).fetchall()
@@ -2409,6 +2503,12 @@ def construir_memoria_sistema(
         sm[1] += gano
 
     picks_apost_g, picks_apost_p, picks_apost_ben = 0, 0, 0.0
+    try:
+        f_7d = str(dt.date.fromisoformat(f_corte) - dt.timedelta(days=7))
+    except Exception:
+        f_7d = ""
+    fallos_7d_mkt: dict[str, list[int]] = {}  # mkt -> [total, ganadas]
+
     for r in picks_rows:
         mkt_u = str(r["mkt"] or "").strip().upper()
         if not mkt_u:
@@ -2417,22 +2517,39 @@ def construir_memoria_sistema(
         gano = 1 if r["resultado"] == "GANADA" else 0
         cuo = float(r["cuota_ejecutable"] or r["cuota"] or 0.0)
         cuo_c = float(r["cuota_cierre"] or 0.0)
+        pr_raw = r["prob_real"]
+        pr_f = float(pr_raw) if (pr_raw is not None and 0.0 < float(pr_raw) < 1.0) else None
+        ben_1u = (cuo - 1.0) if (gano and cuo > 1.0) else (-1.0 if (not gano and cuo > 1.0) else None)
         clv_v = r["clv_cuota_pct"]
         if clv_v is None and cuo > 1.0 and cuo_c > 1.0:
             clv_v = (cuo / cuo_c - 1.0) * 100.0
         clv_f = float(clv_v) if clv_v is not None else None
 
-        mg = mkt_glob.setdefault(mkt_u, {"n": 0, "g": 0, "clv_sum": 0.0, "clv_n": 0})
+        mg = mkt_glob.setdefault(mkt_u, {"n": 0, "g": 0, "clv_sum": 0.0, "clv_n": 0, "ben_sum": 0.0, "ben_n": 0, "prob_sum": 0.0, "prob_n": 0})
         mg["n"] += 1
         mg["g"] += gano
+        if ben_1u is not None:
+            mg["ben_sum"] += ben_1u
+            mg["ben_n"] += 1
+        if pr_f is not None:
+            mg["prob_sum"] += pr_f
+            mg["prob_n"] += 1
         if clv_f is not None and -40.0 <= clv_f <= 40.0:
             mg["clv_sum"] += clv_f
             mg["clv_n"] += 1
 
+        if f_7d and str(r["fecha"] or "") >= f_7d:
+            f7 = fallos_7d_mkt.setdefault(mkt_u, [0, 0])
+            f7[0] += 1
+            f7[1] += gano
+
         if lg:
-            lm = liga_mkt.setdefault((lg, mkt_u), {"n": 0, "g": 0, "clv_sum": 0.0, "clv_n": 0})
+            lm = liga_mkt.setdefault((lg, mkt_u), {"n": 0, "g": 0, "clv_sum": 0.0, "clv_n": 0, "ben_sum": 0.0, "ben_n": 0})
             lm["n"] += 1
             lm["g"] += gano
+            if ben_1u is not None:
+                lm["ben_sum"] += ben_1u
+                lm["ben_n"] += 1
             if clv_f is not None and -40.0 <= clv_f <= 40.0:
                 lm["clv_sum"] += clv_f
                 lm["clv_n"] += 1
@@ -2442,9 +2559,8 @@ def construir_memoria_sistema(
             bd = bandas[bk]
             bd["n"] += 1
             bd["g"] += gano
-            pr = r["prob_real"]
-            if pr is not None and 0.0 < float(pr) < 1.0:
-                bd["prob_sum"] += float(pr)
+            if pr_f is not None:
+                bd["prob_sum"] += pr_f
                 bd["prob_n"] += 1
 
         _add_eq(r["home_nombre"], mkt_u, gano)
@@ -2463,14 +2579,30 @@ def construir_memoria_sistema(
         _add_eq(r["home_nombre"], mkt_u, gano)
         _add_eq(r["away_nombre"], mkt_u, gano)
 
-    # Formatear mercados globales y Liga x Mercado con suavizado bayesiano (peso prior m=10)
+    # Formatear mercados globales y Liga x Mercado con estado de acierto V11 (foco: acertar el ticket) + ROI desempate + sesgo empírico
     por_mercado_global: dict[str, dict] = {}
     for mkt_u, st in mkt_glob.items():
-        ac = st["g"] / st["n"] if st["n"] else 0.5
+        n_m = st["n"]
+        ac = st["g"] / n_m if n_m else 0.5
+        roi_p = round((st["ben_sum"] / st["ben_n"]) * 100.0, 1) if st["ben_n"] >= 10 else None
+        ben_u = round(st["ben_sum"], 2) if st["ben_n"] >= 10 else None
+        pr_med = (st["prob_sum"] / st["prob_n"]) if st["prob_n"] >= 15 else None
+        sesgo = round(ac - pr_med, 4) if pr_med is not None else None
+        if n_m >= 25 and ac < 0.58:
+            est_ac = "CUARENTENA"
+        elif n_m >= 15 and ac >= 0.62:
+            est_ac = "ALTO_ACIERTO"
+        else:
+            est_ac = "NEUTRO"
         por_mercado_global[mkt_u] = {
-            "n": st["n"],
+            "n": n_m,
             "ganadas": st["g"],
             "acierto": round(ac, 4),
+            "roi_pct": roi_p,
+            "beneficio_u": ben_u,
+            "prob_media": round(pr_med, 4) if pr_med is not None else None,
+            "sesgo_calibracion": sesgo,
+            "estado_acierto": est_ac,
             "clv_n": st["clv_n"],
             "clv_pct": round(st["clv_sum"] / st["clv_n"], 2) if st["clv_n"] >= 10 else None,
         }
@@ -2485,6 +2617,7 @@ def construir_memoria_sistema(
         m_prior = 10.0
         ac_raw = st["g"] / st["n"]
         ac_suav = (st["g"] + m_prior * prior) / (st["n"] + m_prior)
+        roi_lm = round((st["ben_sum"] / st["ben_n"]) * 100.0, 1) if st["ben_n"] >= 10 else None
         por_liga_mercado[f"{lg}|{mkt_u}"] = {
             "liga": lg,
             "mercado": mkt_u,
@@ -2492,9 +2625,17 @@ def construir_memoria_sistema(
             "ganadas": st["g"],
             "acierto": round(ac_raw, 4),
             "acierto_suavizado": round(ac_suav, 4),
+            "roi_pct": roi_lm,
+            "estado_acierto": (por_mercado_global.get(mkt_u) or {}).get("estado_acierto", "NEUTRO"),
             "clv_n": st["clv_n"],
             "clv_pct": round(st["clv_sum"] / st["clv_n"], 2) if st["clv_n"] >= 10 else None,
         }
+
+    patrones_fallo_7d = [
+        f"{mk}: {arr[1]}G-{arr[0]-arr[1]}P ({round((arr[1]/arr[0])*100)}%)"
+        for mk, arr in sorted(fallos_7d_mkt.items(), key=lambda kv: ((kv[1][1] / max(1, kv[1][0])), -kv[1][0]))
+        if arr[0] >= 5 and (arr[1] / arr[0]) < 0.52
+    ][:5]
 
     # Formatear calibración por rango de cuota
     calibracion_cuotas: dict[str, dict] = {}
@@ -2568,7 +2709,7 @@ def construir_memoria_sistema(
                     "cuota": pt.get("cuota"),
                     "stake": float(t["stake"] or 0.0),
                 })
-        elif res_t in ("GANADA", "PERDIDA"):
+        elif res_t in ("GANADA", "PERDIDA") and str(t["fecha"] or "") < f_corte:
             if res_t == "GANADA":
                 tk_g += 1
             else:
@@ -2600,6 +2741,7 @@ def construir_memoria_sistema(
         "por_liga_mercado": por_liga_mercado,
         "calibracion_cuotas": calibracion_cuotas,
         "por_equipo": por_equipo,
+        "patrones_fallo_7d": patrones_fallo_7d,
         "apuestas_aceptadas": {
             "tickets_ganados": tk_g,
             "tickets_perdidos": tk_p,
@@ -2617,3 +2759,71 @@ def construir_memoria_sistema(
             _MEMORIA_SISTEMA_CACHE.clear()
         _MEMORIA_SISTEMA_CACHE[cache_key] = (ahora, mem)
     return mem
+
+
+def obtener_picks_liquidados_partidos(fecha: str) -> dict[str, dict]:
+    """Devuelve el pick original registrado y su resultado real (GANADA/PERDIDA/PUSH) para partidos de una fecha.
+
+    Prioriza `agente_picks` (el pick oficial dado antes del partido) y cae en `picks` si no hay registro en agente_picks.
+    Sirve para mostrar con total honestidad ✓ ACERTADO o ✕ FALLADO en partidos ya finalizados.
+    """
+    f_str = str(fecha or "").strip()
+    if not f_str:
+        return {}
+    mapa: dict[str, dict] = {}
+    try:
+        with _conn() as c:
+            try:
+                ag_rows = c.execute(
+                    """SELECT game_id, partido, mercado, seleccion, cuota, probabilidad,
+                              resultado, marcador, razon, rol, id
+                       FROM agente_picks
+                       WHERE fecha = ? AND resultado IN ('GANADA', 'PERDIDA', 'PUSH')
+                       ORDER BY CASE WHEN rol='PICK_ESTRELLA' THEN 0 ELSE 1 END, id DESC""",
+                    (f_str,),
+                ).fetchall()
+            except Exception:
+                ag_rows = []
+            for r in ag_rows:
+                gid = str(r["game_id"] or "").strip()
+                if not gid or gid in mapa:
+                    continue
+                mapa[gid] = {
+                    "disponible": True,
+                    "mercado": r["mercado"],
+                    "seleccion": r["seleccion"],
+                    "cuota_ejecutable": float(r["cuota"] or 0.0),
+                    "probabilidad": float(r["probabilidad"] or 0.0),
+                    "resultado": str(r["resultado"] or "").upper(),
+                    "marcador": str(r["marcador"] or ""),
+                    "razon": str(r["razon"] or ""),
+                    "origen": "agente",
+                }
+            pk_rows = c.execute(
+                """SELECT game_id, partido, COALESCE(NULLIF(mercado_canonico,''), mercado) AS mkt,
+                          seleccion, COALESCE(cuota_ejecutable, cuota) AS cuo, prob_real,
+                          resultado, marcador, es_recomendado
+                   FROM picks
+                   WHERE fecha = ? AND resultado IN ('GANADA', 'PERDIDA', 'PUSH')
+                     AND COALESCE(cuota_ejecutable, cuota) > 1.0
+                   ORDER BY es_recomendado DESC, prob_real DESC""",
+                (f_str,),
+            ).fetchall()
+            for r in pk_rows:
+                gid = str(r["game_id"] or "").strip()
+                if not gid or gid in mapa:
+                    continue
+                mapa[gid] = {
+                    "disponible": True,
+                    "mercado": r["mkt"],
+                    "seleccion": r["seleccion"],
+                    "cuota_ejecutable": float(r["cuo"] or 0.0),
+                    "probabilidad": float(r["prob_real"] or 0.0),
+                    "resultado": str(r["resultado"] or "").upper(),
+                    "marcador": str(r["marcador"] or ""),
+                    "razon": "",
+                    "origen": "modelo",
+                }
+    except Exception:
+        return {}
+    return mapa

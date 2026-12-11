@@ -560,7 +560,21 @@ def _construir_dossier_jornada(
     memoria_sistema: dict | None = None,
 ) -> tuple[dict, dict[str, dict]]:
     """Prepara un paquete compacto de hechos reales + memoria histórica V9 + catálogo indexado (M1..Mn)."""
+    import fuentes as F
+    ahora_utc = F._ahora_utc()
     cards = centro.get("partidos_cards") or []
+    # Excluir partidos ya finalizados o en juego (Kickoff Lock): jamás volver a predecir ni "evitar" a toro pasado
+    cards_pre = []
+    for c in cards:
+        if c.get("completado"):
+            continue
+        ini_iso = c.get("inicio_iso")
+        if ini_iso:
+            _, locked = F.calcular_ttl_adaptativo_cuotas(ini_iso, ahora_utc, completado=False)
+            if locked:
+                continue
+        cards_pre.append(c)
+    cards = cards_pre
     if liga and liga != "TODAS":
         cards = [c for c in cards if c.get("liga") == liga]
 
@@ -762,16 +776,34 @@ def _construir_dossier_jornada(
         partidos_doc.append(item_p)
 
     rend_hist = []
-    for pm in (hist_resumen or {}).get("por_mercado") or []:
-        tot_m = int(pm.get("ganadas") or 0) + int(pm.get("perdidas") or 0)
-        if tot_m >= 5:
-            rend_hist.append({
-                "mercado": pm.get("mercado"),
-                "acierto_pct": round(float(pm.get("acierto") or 0.0) * 100, 1),
+    por_mkt_mem = mem_v9.get("por_mercado_global") or {}
+    if por_mkt_mem:
+        for mk_k, st_m in sorted(por_mkt_mem.items(), key=lambda kv: (-int(kv[1].get("n") or 0), -float(kv[1].get("acierto") or 0.0))):
+            tot_m = int(st_m.get("n") or 0)
+            if tot_m < 8:
+                continue
+            row_h = {
+                "mercado": mk_k,
+                "acierto_pct": round(float(st_m.get("acierto") or 0.0) * 100, 1),
+                "estado_acierto": st_m.get("estado_acierto") or "NEUTRO",
                 "muestra": tot_m,
-            })
+            }
+            if st_m.get("roi_pct") is not None:
+                row_h["roi_pct"] = st_m["roi_pct"]
+            if st_m.get("beneficio_u") is not None:
+                row_h["beneficio_u"] = st_m["beneficio_u"]
+            rend_hist.append(row_h)
+    else:
+        for pm in (hist_resumen or {}).get("por_mercado") or []:
+            tot_m = int(pm.get("ganadas") or 0) + int(pm.get("perdidas") or 0)
+            if tot_m >= 5:
+                rend_hist.append({
+                    "mercado": pm.get("mercado"),
+                    "acierto_pct": round(float(pm.get("acierto") or 0.0) * 100, 1),
+                    "muestra": tot_m,
+                })
 
-    # Memoria V9: Liga x Mercado + CLV filtrada a las ligas del dossier
+    # Memoria V9/V11: Liga x Mercado + CLV + ROI + estado_acierto filtrada a las ligas del dossier
     ligas_en_dossier = {str(c.get("liga") or "").strip().lower() for c in cards if c.get("liga")}
     rend_liga_mkt = []
     for _, lm in (mem_v9.get("por_liga_mercado") or {}).items():
@@ -783,8 +815,11 @@ def _construir_dossier_jornada(
             "liga": lm.get("liga"),
             "mercado": lm.get("mercado"),
             "acierto_pct": round(float(lm.get("acierto_suavizado") or lm.get("acierto") or 0.0) * 100, 1),
+            "estado_acierto": lm.get("estado_acierto") or "NEUTRO",
             "muestra": lm.get("n"),
         }
+        if lm.get("roi_pct") is not None:
+            row_lm["roi_pct"] = lm["roi_pct"]
         if lm.get("clv_pct") is not None:
             row_lm["clv_pct"] = lm["clv_pct"]
         rend_liga_mkt.append(row_lm)
@@ -835,7 +870,7 @@ def _construir_dossier_jornada(
     dossier = {
         "fecha": centro.get("fecha"),
         "total_partidos": len(partidos_doc),
-        "rendimiento_historico_sistema": rend_hist[:8],
+        "rendimiento_historico_sistema": rend_hist[:14],
         "partidos": partidos_doc,
     }
     if rend_liga_mkt:
@@ -844,6 +879,8 @@ def _construir_dossier_jornada(
         dossier["calibracion_cuotas"] = cal_cuotas_doc
     if apuestas_usr_doc:
         dossier["apuestas_aceptadas_usuario"] = apuestas_usr_doc
+    if mem_v9.get("patrones_fallo_7d"):
+        dossier["patrones_fallo_7d"] = mem_v9["patrones_fallo_7d"]
     if post_mortem:
         dossier["post_mortem_agente"] = post_mortem
     return dossier, catalogo
@@ -874,6 +911,7 @@ def _ejecutar_auditor_esceptico(
         "post_mortem_agente": dossier.get("post_mortem_agente"),
         "rendimiento_historico_sistema": dossier.get("rendimiento_historico_sistema"),
         "rendimiento_liga_mercado": dossier.get("rendimiento_liga_mercado"),
+        "patrones_fallo_7d": dossier.get("patrones_fallo_7d"),
         "calibracion_cuotas": dossier.get("calibracion_cuotas"),
         "apuestas_aceptadas_usuario": dossier.get("apuestas_aceptadas_usuario"),
         "picks_propuestos": [
@@ -896,10 +934,10 @@ def _ejecutar_auditor_esceptico(
     prompt_aud = f"""Eres el AUDITOR ESCÉPTICO (Abogado del Diablo) de Fútbol Parley Lab.
 Otro analista IA propuso estos picks para hoy. Tu ÚNICA misión es auditar con rigor frío cada pick y detectar trampas antes de arriesgar dinero.
 
-CRITERIOS DE AUDITORÍA ESTRICTOS:
-1. VETA ("VETADO") solo si detectas un peligro real claro: bajas clave no descontadas, cuota alta (@2.01+) en banda históricamente sobreestimada sin respaldo claro, equipo marcado IMPREDECIBLE en ese mercado en el sistema, contradicción fuerte con marcador proyectado/clima extremo/viaje largo, o mercado con mal acierto/CLV negativo en esa liga.
+CRITERIOS DE AUDITORÍA ESTRICTOS (AUTO-ADAPTATIVOS SEGÚN DATOS VIVOS):
+1. VETA ("VETADO") solo si detectas un peligro real claro: mercado marcado actualmente en "CUARENTENA" en "rendimiento_historico_sistema" o en "patrones_fallo_7d" propuesto para "pick_estrella" o "combinada_propuesta" cuando existe alternativa sana, bajas clave no descontadas, cuota alta (@2.01+) en banda históricamente sobreestimada sin respaldo claro, equipo marcado IMPREDECIBLE en ese mercado en el sistema, contradicción fuerte con marcador proyectado/clima extremo/viaje largo, o mercado con mal acierto/CLV negativo en esa liga.
 2. Marca "PRECAUCION" si el pick es jugable pero existe un factor de riesgo real (derbi, árbitro muy tarjetero, fatiga, partido muy parejo).
-3. Marca "APROBADO" cuando los números, contexto, cuota, historial liga×mercado/CLV y coherencia respaldan firmemente el pick.
+3. Marca "APROBADO" cuando los números, contexto, cuota, historial vivo ("ALTO_ACIERTO", liga×mercado, CLV) y coherencia respaldan firmemente el pick para acertar el ticket.
 4. Redacta SIEMPRE en español directo, máximo 1 frase corta por pick, sin jerga en inglés (usa "Más de"/"Menos de").
 
 DEVUELVE ÚNICAMENTE UN JSON CON ESTA ESTRUCTURA EXACTA:
@@ -944,6 +982,29 @@ PAQUETE A AUDITAR:
     if raw_aud.get("veredicto_combinada"):
         veredictos["_COMBINADA"] = {"nota": str(raw_aud["veredicto_combinada"]).strip()}
     return veredictos, mdl_aud, tipo_aud
+
+
+def calcular_fingerprint_jornada(dossier: dict, catalogo: dict[str, dict]) -> str:
+    """Huella determinista V10 de cuotas (paso 0.05), bajas, alineaciones y partidos pre-partido activos.
+
+    - Un movimiento menor de ±0.01 no rompe el caché.
+    - Un movimiento real de cuota (>=0.08), una baja nueva, una alineación confirmada o un partido que inicia
+      cambia la huella al instante e invalida cualquier análisis obsoleto.
+    """
+    piezas = []
+    for p in sorted(dossier.get("partidos") or [], key=lambda x: str(x.get("partido") or "")):
+        piezas.append({
+            "p": p.get("partido"),
+            "al": bool(p.get("alineaciones_confirmadas")),
+            "bl": p.get("bajas_local") or [],
+            "bv": p.get("bajas_visita") or [],
+        })
+    opts = []
+    for _, item in sorted(catalogo.items()):
+        c_q = round(float(item.get("cuota_ejecutable") or 0.0) * 20.0) / 20.0
+        opts.append((item.get("partido"), item.get("mercado"), item.get("seleccion"), c_q))
+    raw = json.dumps({"p": piezas, "o": opts}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def generar_picks_agente(
@@ -995,8 +1056,9 @@ def generar_picks_agente(
             "alertas_trampa": [],
         }
 
-    # Caché por fecha + liga + perfil + modo + instrucción + cantidad de opciones (v9: memoria histórica total + consenso por mercado)
-    sig_raw = f"v9|{dossier['fecha']}|{liga}|{perf_norm}|{modo_norm}|{instr_limpia}|{len(catalogo)}"
+    # Caché inteligente V11 por huella real de cuotas (paso 0.05) + bajas + alineaciones + partidos pre-partido
+    fp_jornada = calcular_fingerprint_jornada(dossier, catalogo)
+    sig_raw = f"v11|{dossier['fecha']}|{liga}|{perf_norm}|{modo_norm}|{instr_limpia}|{fp_jornada}"
     cache_id = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()[:16]
     cache_p = CACHE_DIR / f"agente_ia_{cache_id}.json"
     if not refrescar and cache_p.exists() and (time.time() - cache_p.stat().st_mtime) < ttl_seg:
@@ -1025,7 +1087,10 @@ PROTOCOLO DE ANÁLISIS CONJUNTO POR PARTIDO Y POR TIPO DE APUESTA (OBLIGATORIO):
 4. CONCORDANCIA TOTAL: "pick_estrella" debe ser el #1 de tus "selecciones", y las patas de "combinada_ia" (2 o 3 partidos distintos) deben salir EXCLUSIVAMENTE de esas mismas selecciones.
 5. SOLO usa IDs exactos ("M1", "M2", ...) del JSON adjunto. NUNCA inventes partidos, mercados ni cuotas.
 6. Redacta SIEMPRE en español directo, sin jerga en inglés (usa "Más de"/"Menos de", nunca "Over"/"Under").
-7. Ten en cuenta TODA la memoria histórica del sistema: "rendimiento_liga_mercado" (acierto y CLV por liga y mercado), "calibracion_cuotas" (sé más estricto en bandas de cuota @2.01+ si muestran bajo acierto histórico), "hist_local_sistema"/"hist_visita_sistema" (evita 1X2 con equipos marcados IMPREDECIBLE), "apuestas_aceptadas_usuario" (respeta cualquier apuesta ya pendiente hoy del usuario salvo alerta grave nueva), "post_mortem_agente" y "bajas_local"/"bajas_visita".
+7. AUTO-ADAPTACIÓN CON TODA LA MEMORIA VIVA DEL SISTEMA (OBJETIVO: MÁXIMO ACIERTO EN TICKETS):
+   - Revisa "rendimiento_historico_sistema": prioriza para "pick_estrella" y "combinada_ia" los mercados que hoy estén en estado "ALTO_ACIERTO"; entre mercados con acierto similar, usa "roi_pct" positivo como desempate.
+   - Evita elegir mercados que hoy estén en estado "CUARENTENA" o en "patrones_fallo_7d" para "pick_estrella" o "combinada_ia" mientras existan opciones sanas en ese partido.
+   - Cruza también "rendimiento_liga_mercado" (acierto, ROI y CLV por liga), "calibracion_cuotas" (sé más estricto en bandas sobreestimadas), "hist_local_sistema"/"hist_visita_sistema" (evita 1X2 con equipos IMPREDECIBLE), "apuestas_aceptadas_usuario" (respeta cualquier apuesta ya pendiente hoy salvo alerta grave nueva), "post_mortem_agente" y "bajas_local"/"bajas_visita".
 
 DEVUELVE ÚNICAMENTE UN JSON CON ESTA ESTRUCTURA EXACTA:
 {{
@@ -1413,14 +1478,18 @@ DATOS REALES DE LA JORNADA:
             "piernas": piernas_auto,
         }
 
-    # Segunda combinada alternativa concordante si hay >= 4 partidos oficiales en consenso
+    # Segunda combinada alternativa concordante y diversificada si hay >= 4 partidos oficiales en consenso
     combinada_alt_ia = None
     if len(picks_oficiales_consenso) >= 4 and combinada_ia:
+        partido_estrella = str((pick_estrella or {}).get("partido") or "")
         ya_c1 = {p["partido"] for p in (combinada_ia.get("piernas") or [])}
-        patas_c2 = [p for p in picks_oficiales_consenso if p["partido"] not in ya_c1][:3]
+        patas_c2 = [
+            p for p in picks_oficiales_consenso
+            if p["partido"] not in ya_c1 and p["partido"] != partido_estrella
+        ][:3]
         if len(patas_c2) < 2:
             for p in picks_oficiales_consenso:
-                if p["partido"] not in {x["partido"] for x in patas_c2}:
+                if p["partido"] != partido_estrella and p["partido"] not in {x["partido"] for x in patas_c2}:
                     patas_c2.append(p)
                 if len(patas_c2) >= 2:
                     break
@@ -1431,7 +1500,7 @@ DATOS REALES DE LA JORNADA:
                 pc2 *= float(pt2["probabilidad"])
             combinada_alt_ia = {
                 "titulo": "Combinada Alternativa",
-                "razon": "Segunda selección concordante con el bloque oficial.",
+                "razon": "Segunda selección diversificada y concordante con el bloque oficial.",
                 "cuota_total": round(ct2, 2),
                 "probabilidad_conjunta": round(pc2, 4),
                 "piernas": patas_c2,
@@ -1557,7 +1626,8 @@ DATOS REALES DE LA JORNADA:
 
     resultado = {
         "ok": True,
-        "version": "v9",
+        "version": "v11",
+        "fingerprint": fp_jornada,
         "fecha": dossier["fecha"],
         "liga": liga,
         "perfil": perf_norm,
@@ -1662,10 +1732,17 @@ def fusionar_resultados_agente(resultados: list[dict]) -> dict | None:
             "piernas": pts,
         }
 
+    fps_por_liga: dict[str, str] = {}
+    for r in validos:
+        lg_fp = str(r.get("liga") or "TODAS")
+        if r.get("fingerprint") and lg_fp not in fps_por_liga:
+            fps_por_liga[lg_fp] = str(r["fingerprint"])
+
     base0 = dict(validos[0])
     base0.update({
         "ok": True,
-        "version": "v9",
+        "version": "v11",
+        "fingerprints_por_liga": fps_por_liga,
         "liga": "TODAS" if len(ligas_cubiertas) > 1 or "TODAS" in ligas_cubiertas else ligas_cubiertas[0],
         "ligas_analizadas": ligas_cubiertas,
         "from_cache": all(bool(r.get("from_cache")) for r in validos),
@@ -1706,7 +1783,7 @@ def obtener_cache_agente_reciente(
                     continue
                 if str(data.get("fecha") or "") != str(fecha):
                     continue
-                if data.get("version") != "v9":
+                if data.get("version") != "v11":
                     continue
                 if str(data.get("perfil") or "seguro") != str(perfil):
                     continue
