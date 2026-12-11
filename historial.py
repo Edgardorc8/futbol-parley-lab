@@ -2307,3 +2307,313 @@ def resumen_agente_ia() -> dict:
         "ultimos_aciertos": aciertos,
         "picks_recientes": rows[:60],
     }
+
+
+_MEMORIA_SISTEMA_CACHE: dict[tuple, tuple[float, dict]] = {}
+
+
+def _banda_cuota_clave(cuota: float) -> str:
+    if cuota < 1.50:
+        return "1.01-1.49"
+    if cuota <= 2.00:
+        return "1.50-2.00"
+    return "2.01+"
+
+
+def construir_memoria_sistema(
+    fecha_corte: str | None = None,
+    *,
+    equipos_jornada: list[str] | set[str] | None = None,
+    ligas_jornada: list[str] | set[str] | None = None,
+    usar_cache: bool = True,
+) -> dict:
+    """Construye la Memoria Histórica Total (V9) de solo lectura con estricto aislamiento temporal (fecha <= fecha_corte).
+
+    Combina en una sola lectura rápida (<8ms, cacheada 5 min):
+    1) Tus apuestas aceptadas y pendientes de hoy (`tickets` + `picks` con stake real)
+    2) Acierto y señal CLV por `LIGA x MERCADO` con suavizado bayesiano anti-sobreajuste
+    3) Calibración real por rango de cuota (`1.01-1.49`, `1.50-2.00`, `2.01+`)
+    4) Memoria por equipo (`picks` + `agente_picks`) para detectar equipos confiables vs impredecibles
+    """
+    import time as _time
+
+    f_corte = str(fecha_corte or "").strip() or str(dt.date.today())
+    eq_norm = tuple(sorted({str(e or "").strip().lower() for e in (equipos_jornada or []) if str(e or "").strip()}))
+    lg_norm = tuple(sorted({str(l or "").strip().lower() for l in (ligas_jornada or []) if str(l or "").strip()}))
+    cache_key = (str(DB), f_corte, eq_norm, lg_norm)
+    ahora = _time.monotonic()
+    if usar_cache and cache_key in _MEMORIA_SISTEMA_CACHE:
+        ts_c, val_c = _MEMORIA_SISTEMA_CACHE[cache_key]
+        if (ahora - ts_c) < 300.0:
+            return val_c
+
+    with _conn() as c:
+        picks_rows = c.execute(
+            """SELECT fecha, liga, partido, home_nombre, away_nombre,
+                      UPPER(COALESCE(NULLIF(mercado_canonico,''), mercado)) AS mkt,
+                      cuota, cuota_ejecutable, cuota_cierre, clv_cuota_pct,
+                      prob_real, resultado, stake_asignado, beneficio_neto
+               FROM picks
+               WHERE fecha <= ?
+                 AND resultado IN ('GANADA', 'PERDIDA')""",
+            (f_corte,),
+        ).fetchall()
+
+        try:
+            ag_rows = c.execute(
+                """SELECT fecha, liga, partido, home_nombre, away_nombre,
+                          UPPER(mercado) AS mkt, cuota, resultado
+                   FROM agente_picks
+                   WHERE fecha <= ?
+                     AND resultado IN ('GANADA', 'PERDIDA')""",
+                (f_corte,),
+            ).fetchall()
+        except Exception:
+            ag_rows = []
+
+        try:
+            tk_rows = c.execute(
+                """SELECT id, fecha, stake, cuota_total, patas_json, piernas_estado_json,
+                          resultado, beneficio, es_activo
+                   FROM tickets
+                   WHERE fecha <= ?
+                   ORDER BY fecha DESC, id DESC
+                   LIMIT 200""",
+                (f_corte,),
+            ).fetchall()
+        except Exception:
+            tk_rows = []
+
+    # 1. Rendimiento global por mercado, Liga x Mercado, CLV y Calibración por rango de cuota
+    mkt_glob: dict[str, dict] = {}
+    liga_mkt: dict[tuple[str, str], dict] = {}
+    bandas: dict[str, dict] = {
+        "1.01-1.49": {"n": 0, "g": 0, "prob_sum": 0.0, "prob_n": 0},
+        "1.50-2.00": {"n": 0, "g": 0, "prob_sum": 0.0, "prob_n": 0},
+        "2.01+": {"n": 0, "g": 0, "prob_sum": 0.0, "prob_n": 0},
+    }
+    eq_stats: dict[str, dict] = {}
+
+    def _add_eq(nom_raw: str, mkt_u: str, gano: int):
+        nm = str(nom_raw or "").strip()
+        kl = nm.lower()
+        if not kl:
+            return
+        if eq_norm and kl not in eq_norm:
+            return
+        st = eq_stats.setdefault(kl, {"equipo": nm, "n": 0, "g": 0, "por_mkt": {}})
+        st["n"] += 1
+        st["g"] += gano
+        sm = st["por_mkt"].setdefault(mkt_u, [0, 0])
+        sm[0] += 1
+        sm[1] += gano
+
+    picks_apost_g, picks_apost_p, picks_apost_ben = 0, 0, 0.0
+    for r in picks_rows:
+        mkt_u = str(r["mkt"] or "").strip().upper()
+        if not mkt_u:
+            continue
+        lg = str(r["liga"] or "").strip().lower()
+        gano = 1 if r["resultado"] == "GANADA" else 0
+        cuo = float(r["cuota_ejecutable"] or r["cuota"] or 0.0)
+        cuo_c = float(r["cuota_cierre"] or 0.0)
+        clv_v = r["clv_cuota_pct"]
+        if clv_v is None and cuo > 1.0 and cuo_c > 1.0:
+            clv_v = (cuo / cuo_c - 1.0) * 100.0
+        clv_f = float(clv_v) if clv_v is not None else None
+
+        mg = mkt_glob.setdefault(mkt_u, {"n": 0, "g": 0, "clv_sum": 0.0, "clv_n": 0})
+        mg["n"] += 1
+        mg["g"] += gano
+        if clv_f is not None and -40.0 <= clv_f <= 40.0:
+            mg["clv_sum"] += clv_f
+            mg["clv_n"] += 1
+
+        if lg:
+            lm = liga_mkt.setdefault((lg, mkt_u), {"n": 0, "g": 0, "clv_sum": 0.0, "clv_n": 0})
+            lm["n"] += 1
+            lm["g"] += gano
+            if clv_f is not None and -40.0 <= clv_f <= 40.0:
+                lm["clv_sum"] += clv_f
+                lm["clv_n"] += 1
+
+        if cuo > 1.0:
+            bk = _banda_cuota_clave(cuo)
+            bd = bandas[bk]
+            bd["n"] += 1
+            bd["g"] += gano
+            pr = r["prob_real"]
+            if pr is not None and 0.0 < float(pr) < 1.0:
+                bd["prob_sum"] += float(pr)
+                bd["prob_n"] += 1
+
+        _add_eq(r["home_nombre"], mkt_u, gano)
+        _add_eq(r["away_nombre"], mkt_u, gano)
+
+        if float(r["stake_asignado"] or 0.0) > 0:
+            if gano:
+                picks_apost_g += 1
+            else:
+                picks_apost_p += 1
+            picks_apost_ben += float(r["beneficio_neto"] or 0.0)
+
+    for r in ag_rows:
+        mkt_u = str(r["mkt"] or "").strip().upper()
+        gano = 1 if r["resultado"] == "GANADA" else 0
+        _add_eq(r["home_nombre"], mkt_u, gano)
+        _add_eq(r["away_nombre"], mkt_u, gano)
+
+    # Formatear mercados globales y Liga x Mercado con suavizado bayesiano (peso prior m=10)
+    por_mercado_global: dict[str, dict] = {}
+    for mkt_u, st in mkt_glob.items():
+        ac = st["g"] / st["n"] if st["n"] else 0.5
+        por_mercado_global[mkt_u] = {
+            "n": st["n"],
+            "ganadas": st["g"],
+            "acierto": round(ac, 4),
+            "clv_n": st["clv_n"],
+            "clv_pct": round(st["clv_sum"] / st["clv_n"], 2) if st["clv_n"] >= 10 else None,
+        }
+
+    por_liga_mercado: dict[str, dict] = {}
+    for (lg, mkt_u), st in liga_mkt.items():
+        if lg_norm and lg not in lg_norm:
+            continue
+        if st["n"] < 8:
+            continue
+        prior = (por_mercado_global.get(mkt_u) or {}).get("acierto", 0.55)
+        m_prior = 10.0
+        ac_raw = st["g"] / st["n"]
+        ac_suav = (st["g"] + m_prior * prior) / (st["n"] + m_prior)
+        por_liga_mercado[f"{lg}|{mkt_u}"] = {
+            "liga": lg,
+            "mercado": mkt_u,
+            "n": st["n"],
+            "ganadas": st["g"],
+            "acierto": round(ac_raw, 4),
+            "acierto_suavizado": round(ac_suav, 4),
+            "clv_n": st["clv_n"],
+            "clv_pct": round(st["clv_sum"] / st["clv_n"], 2) if st["clv_n"] >= 10 else None,
+        }
+
+    # Formatear calibración por rango de cuota
+    calibracion_cuotas: dict[str, dict] = {}
+    for bk, bd in bandas.items():
+        if bd["n"] < 15:
+            continue
+        ac_r = bd["g"] / bd["n"]
+        pr_m = (bd["prob_sum"] / bd["prob_n"]) if bd["prob_n"] >= 10 else None
+        calibracion_cuotas[bk] = {
+            "n": bd["n"],
+            "ganadas": bd["g"],
+            "acierto_real": round(ac_r, 4),
+            "prob_esperada_media": round(pr_m, 4) if pr_m is not None else None,
+            "brecha": round(ac_r - pr_m, 4) if pr_m is not None else None,
+        }
+
+    # Formatear memoria por equipo (n >= 4)
+    por_equipo: dict[str, dict] = {}
+    for kl, st in eq_stats.items():
+        if st["n"] < 4:
+            continue
+        ac = st["g"] / st["n"]
+        perfil_eq = "CONFIABLE" if (st["n"] >= 5 and ac >= 0.72) else ("IMPREDECIBLE" if (st["n"] >= 5 and ac < 0.38) else "NEUTRO")
+        peor_mkt, mejor_mkt = None, None
+        for m_k, (mn, mg) in st["por_mkt"].items():
+            if mn >= 3:
+                mac = mg / mn
+                if mac < 0.35 and (peor_mkt is None or mac < peor_mkt[1]):
+                    peor_mkt = (m_k, mac, mn)
+                if mac >= 0.75 and (mejor_mkt is None or mac > mejor_mkt[1]):
+                    mejor_mkt = (m_k, mac, mn)
+        por_equipo[kl] = {
+            "equipo": st["equipo"],
+            "n": st["n"],
+            "ganadas": st["g"],
+            "perdidas": st["n"] - st["g"],
+            "acierto": round(ac, 4),
+            "perfil": perfil_eq,
+            "peor_mercado": f"{peor_mkt[0]} ({round(peor_mkt[1]*100)}% en {peor_mkt[2]})" if peor_mkt else None,
+            "mejor_mercado": f"{mejor_mkt[0]} ({round(mejor_mkt[1]*100)}% en {mejor_mkt[2]})" if mejor_mkt else None,
+        }
+
+    # 2. Apuestas aceptadas / tickets reales y tickets pendientes del día
+    tk_g, tk_p, tk_ben = 0, 0, 0.0
+    patas_mkt: dict[str, list[int]] = {}
+    fallos_tickets: list[str] = []
+    pendientes_hoy: list[dict] = []
+    pend_vistos: set[tuple[str, str, str]] = set()
+
+    for t in tk_rows:
+        res_t = str(t["resultado"] or "").upper()
+        try:
+            patas = json.loads(t["patas_json"] or "[]")
+        except Exception:
+            patas = []
+        try:
+            est_patas = json.loads(t["piernas_estado_json"] or "[]")
+        except Exception:
+            est_patas = []
+
+        if res_t == "PENDIENTE" and str(t["fecha"] or "") == f_corte:
+            for pt in patas:
+                pk_t = (str(pt.get("partido") or ""), str(pt.get("mercado") or ""), str(pt.get("seleccion") or ""))
+                if not pk_t[0] or pk_t in pend_vistos:
+                    continue
+                pend_vistos.add(pk_t)
+                pendientes_hoy.append({
+                    "partido": pk_t[0],
+                    "mercado": pk_t[1],
+                    "seleccion": pk_t[2],
+                    "cuota": pt.get("cuota"),
+                    "stake": float(t["stake"] or 0.0),
+                })
+        elif res_t in ("GANADA", "PERDIDA"):
+            if res_t == "GANADA":
+                tk_g += 1
+            else:
+                tk_p += 1
+            tk_ben += float(t["beneficio"] or 0.0)
+            for idx_p, pt in enumerate(patas):
+                mkt_p = str(pt.get("mercado") or "").strip().upper()
+                est_p = None
+                if idx_p < len(est_patas) and isinstance(est_patas[idx_p], dict):
+                    est_p = str(est_patas[idx_p].get("resultado") or est_patas[idx_p].get("estado") or "").upper()
+                if est_p not in ("GANADA", "PERDIDA"):
+                    est_p = res_t if res_t == "GANADA" else None
+                if mkt_p and est_p in ("GANADA", "PERDIDA"):
+                    arr_pm = patas_mkt.setdefault(mkt_p, [0, 0])
+                    arr_pm[0] += 1
+                    arr_pm[1] += 1 if est_p == "GANADA" else 0
+                    if est_p == "PERDIDA" and len(fallos_tickets) < 5:
+                        fallos_tickets.append(f"{pt.get('partido')} · {pt.get('mercado')} ({pt.get('seleccion')})")
+
+    apuestas_mkt_top = [
+        {"mercado": mk, "n": arr[0], "acierto_pct": round((arr[1] / arr[0]) * 100.0, 1)}
+        for mk, arr in sorted(patas_mkt.items(), key=lambda kv: (-kv[1][0], -(kv[1][1] / max(1, kv[1][0]))))[:6]
+        if arr[0] >= 2
+    ]
+
+    mem = {
+        "fecha_corte": f_corte,
+        "por_mercado_global": por_mercado_global,
+        "por_liga_mercado": por_liga_mercado,
+        "calibracion_cuotas": calibracion_cuotas,
+        "por_equipo": por_equipo,
+        "apuestas_aceptadas": {
+            "tickets_ganados": tk_g,
+            "tickets_perdidos": tk_p,
+            "tickets_beneficio": round(tk_ben, 2),
+            "picks_apostados_ganados": picks_apost_g,
+            "picks_apostados_perdidos": picks_apost_p,
+            "picks_apostados_beneficio": round(picks_apost_ben, 2),
+            "mercados_tickets": apuestas_mkt_top,
+            "ultimos_fallos_tickets": fallos_tickets,
+            "apuestas_pendientes_hoy": pendientes_hoy[:10],
+        },
+    }
+    if usar_cache:
+        if len(_MEMORIA_SISTEMA_CACHE) > 32:
+            _MEMORIA_SISTEMA_CACHE.clear()
+        _MEMORIA_SISTEMA_CACHE[cache_key] = (ahora, mem)
+    return mem

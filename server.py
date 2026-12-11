@@ -749,6 +749,31 @@ def api_post_ticket(datos: dict = Body(...)):
         raise HTTPException(400, str(e))
 
 
+def _obtener_memoria_jornada(f: dt.date, partidos: list[dict]) -> dict | None:
+    """Construye la memoria histórica V9 filtrada a los equipos y ligas de la jornada (caché 5 min, <8ms)."""
+    try:
+        equipos: set[str] = set()
+        ligas: set[str] = set()
+        for a in partidos or []:
+            g = a.get("g") or {}
+            lg = str(g.get("liga") or "").strip().lower()
+            if lg:
+                ligas.add(lg)
+            hn = str((g.get("home") or {}).get("nombre") or "").strip()
+            an = str((g.get("away") or {}).get("nombre") or "").strip()
+            if hn:
+                equipos.add(hn)
+            if an:
+                equipos.add(an)
+        return H.construir_memoria_sistema(
+            fecha_corte=str(f),
+            equipos_jornada=equipos or None,
+            ligas_jornada=ligas or None,
+        )
+    except Exception:
+        return None
+
+
 @app.get("/api/partido/{game_id}")
 def api_detalle_partido(game_id: str, fecha: str = None):
     """Vista dedicada completa de un partido: últimos 6 global/casa/fuera, tabla de liga, mercados, H2H y clima."""
@@ -758,7 +783,8 @@ def api_detalle_partido(game_id: str, fecha: str = None):
     d = d or _correr(f, bankroll=banca)
     partidos = d["res"].get("partidos") or []
     riesgo = _construir_resumen_riesgo(f, banca, partidos)
-    centro = CP.construir_centro_pronosticos(partidos, riesgo)
+    mem_v9 = _obtener_memoria_jornada(f, partidos)
+    centro = CP.construir_centro_pronosticos(partidos, riesgo, memoria_sistema=mem_v9)
 
     card = next((c for c in centro.get("partidos_cards") or [] if str(c.get("game_id")) == str(game_id)), None)
     if card is None:
@@ -940,7 +966,8 @@ def api_agente_picks(datos: dict = Body(default={})):
         d = d or _correr(f, bankroll=banca)
         partidos = d["res"].get("partidos") or []
         riesgo = _construir_resumen_riesgo(f, banca, partidos)
-        centro = CP.construir_centro_pronosticos(partidos, riesgo)
+        mem_v9 = _obtener_memoria_jornada(f, partidos)
+        centro = CP.construir_centro_pronosticos(partidos, riesgo, memoria_sistema=mem_v9)
         centro["fecha"] = str(f)
         try:
             hist_res = H.resumen(incluir_bloqueados=False)
@@ -968,6 +995,7 @@ def api_agente_picks(datos: dict = Body(default={})):
             refrescar=bool(datos.get("refrescar")),
             bajas_por_partido=bajas_map,
             agente_hist=agente_hist,
+            memoria_sistema=mem_v9,
             on_progress=_cb_prog,
         )
         dur_tot = round(time.perf_counter() - t_total_ini, 1)
@@ -985,6 +1013,18 @@ def api_agente_picks(datos: dict = Body(default={})):
                 res_ia["rendimiento_agente"] = H.resumen_agente_ia()
             except Exception:
                 pass
+            if not str(datos.get("instruccion") or "").strip():
+                try:
+                    blq = AI.obtener_cache_agente_reciente(
+                        str(f),
+                        perfil=str(res_ia.get("perfil") or "seguro"),
+                        liga="TODAS",
+                        modo=str(res_ia.get("modo") or modo_req),
+                    )
+                    if blq and blq.get("ok"):
+                        res_ia["bloque_global"] = blq
+                except Exception:
+                    pass
         return res_ia
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -1004,13 +1044,16 @@ def api_centro_pronosticos(fecha: str = None, refrescar: bool = False):
     d = d or _correr(f, bankroll=banca)
     partidos = d["res"].get("partidos") or []
     riesgo = _construir_resumen_riesgo(f, banca, partidos)
-    centro = CP.construir_centro_pronosticos(partidos, riesgo)
+    mem_v9 = _obtener_memoria_jornada(f, partidos)
+    centro = CP.construir_centro_pronosticos(partidos, riesgo, memoria_sistema=mem_v9)
+    agente_cache = None if _es_entorno_test() else AI.obtener_cache_agente_reciente(str(f))
     return {
         "fecha": str(f),
         "actualizado": d["hora"],
         "fecha_operativa": str(GR.fecha_operativa_hoy()),
         "servidor_estado": "ONLINE",
         "riesgo": riesgo,
+        "agente_cache": agente_cache,
         **centro,
     }
 

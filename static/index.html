@@ -249,8 +249,8 @@
 
     .pred-dot {
       display: inline-flex; align-items: center; justify-content: center;
-      min-width: 28px; height: 28px; padding: 0 7px; border-radius: 999px;
-      font-size: 12px; font-weight: 800;
+      min-width: 28px; height: 28px; padding: 0 9px; border-radius: 999px;
+      font-size: 11.5px; font-weight: 800; white-space: nowrap;
       background: var(--ok); color: #052e16;
       box-shadow: 0 2px 8px rgba(16, 185, 129, .28);
     }
@@ -513,7 +513,7 @@
           <span class="side-item-l">⚡ <span>Predicciones</span></span>
         </button>
         <button id="nav-aut" class="side-item" onclick="irVista('aut')">
-          <span class="side-item-l">🏆 <span>Mejores Picks</span></span>
+          <span class="side-item-l">⭐ <span>Mejores Picks</span></span>
           <span id="cnt-mejores" class="cnt-pill">0</span>
         </button>
         <button id="nav-agente" class="side-item" onclick="irVista('agente')">
@@ -558,7 +558,7 @@
         <div class="stage-title" id="stage-title">⚽ Todas las Competiciones</div>
         <div class="pill-tabs" id="stage-pills">
           <button class="pill-tab on" data-v="centro" onclick="irVista('centro')">Predicciones</button>
-          <button class="pill-tab" data-v="aut" onclick="irVista('aut')">Mejores Picks</button>
+          <button class="pill-tab" data-v="aut" onclick="irVista('aut')">⭐ Mejores Picks</button>
           <button class="pill-tab" data-v="agente" onclick="irVista('agente')">🤖 Agente IA</button>
           <button class="pill-tab" data-v="clasif" onclick="irVista('clasif')">Clasificación</button>
           <button class="pill-tab" data-v="res" onclick="irVista('res')">Resultados</button>
@@ -590,8 +590,9 @@
     let JORNADA = null, HIST = null, DIAG = null, CENTRO = null, OBS_DATA = null, CUOTAS_DATA = null;
     let CLASIF_CACHE = new Map(), RESULTADOS_DATA = null, DETALLE_PARTIDO = null, DETALLE_ID = null;
     let AGENTE_DATA = null, AGENTE_LOADING = false, AGENTE_PERFIL = "seguro", AGENTE_MODO = "consenso", AGENTE_PROMPT = "", AGENTE_KEY_LAST = "", AGENTE_ESTADO = null;
+    let AGENTE_USAR_CONSENSO = true, AGENTE_AUTO = (localStorage.getItem("fpl_auto_ia") === "1");
     let AGENTE_PROG = null, AGENTE_START_MS = 0, AGENTE_TIMER_ID = null, AGENTE_POLL_ID = null;
-    let VISTA = "centro", MKT_TAB = "1x2", MATCH_MKT_TAB = "todos", BEST_MKT_FILTRO = "TODOS", LIGA_FILTRO = "TODAS", BUSQ_TXT = "";
+    let VISTA = "centro", MKT_TAB = "1x2", MATCH_MKT_TAB = "todos", BEST_MKT_FILTRO = "TODOS", AGENTE_MKT_TAB = "RESUMEN", LIGA_FILTRO = "TODAS", BUSQ_TXT = "";
     let HIST_TAB = "mis_apuestas", BUSY = false, UNIV_PAGE = 1, SOLO_LIMPIOS = false;
     let CAL_Y = new Date().getFullYear(), CAL_M = new Date().getMonth();
     let CARRITO_SELS = new Map(); // "partido|mercado|seleccion" -> { g, s }
@@ -761,6 +762,7 @@
       LIGA_FILTRO = slug;
       if (VISTA === "partido") VISTA = "centro";
       renderSidebarLigas();
+      renderDestacado();
       if (VISTA === "clasif") cargarClasificacion(slug === "TODAS" ? "uefa.champions" : slug);
       else if (VISTA === "res") cargarResultados();
       else renderVistaActual();
@@ -786,9 +788,17 @@
         cargarCuotasCsv();
       } else if (v === "agente") {
         renderVistaActual();
-        const kAct = `${$("fecha-sel").value || JORNADA?.fecha || ""}|${LIGA_FILTRO}|${AGENTE_PERFIL}|${AGENTE_MODO}|${AGENTE_PROMPT}`;
-        if (!AGENTE_ESTADO) cargarEstadoAgente();
-        if (!AGENTE_DATA || AGENTE_KEY_LAST !== kAct) consultarAgenteIA(false);
+        const fAct = $("fecha-sel").value || JORNADA?.fecha || "";
+        const tieneLigaEnCons = (() => {
+          const cons = _consensoActivo();
+          if (!cons) return false;
+          if (LIGA_FILTRO === "TODAS") return Object.keys(cons.por_partido || {}).length > 0 || (cons.picks_oficiales || []).length > 0;
+          const cardsLg = (CENTRO?.partidos_cards || []).filter(c => c.liga === LIGA_FILTRO);
+          if (!cardsLg.length) return true;
+          return cardsLg.some(c => Boolean(cons.por_partido?.[String(c.game_id)]) || (cons.picks_oficiales || []).some(p => p.liga === LIGA_FILTRO));
+        })();
+        const kAct = `${fAct}|${LIGA_FILTRO}|${AGENTE_PERFIL}|${AGENTE_PROMPT}`;
+        if (!tieneLigaEnCons && AGENTE_KEY_LAST !== kAct) consultarAgenteIA(false);
       } else if (v === "hist" || v === "apos" || v === "liq") {
         renderVistaActual();
         sincronizarHistorialAuto();
@@ -852,6 +862,14 @@
           apiJson("/api/observacion/resumen").catch(() => null),
         ]);
         JORNADA = j; HIST = h; DIAG = d; CENTRO = c; OBS_DATA = o;
+        if (AGENTE_DATA && j?.fecha && AGENTE_DATA.fecha && AGENTE_DATA.fecha !== j.fecha) {
+          AGENTE_DATA = null;
+          AGENTE_KEY_LAST = "";
+        }
+        if (c?.agente_cache?.ok && (!AGENTE_DATA || !AGENTE_DATA.ok || AGENTE_DATA.fecha !== c.agente_cache.fecha)) {
+          AGENTE_DATA = c.agente_cache;
+          AGENTE_USAR_CONSENSO = true;
+        }
         LAST_SYNC_TS = Date.now();
         if (!$("fecha-sel").value && j?.fecha) {
           $("fecha-sel").value = j.fecha;
@@ -913,8 +931,173 @@
     async function cargarEstadoAgente() {
       try {
         AGENTE_ESTADO = await apiJson("/api/agente/estado");
-        if (VISTA === "agente") renderVistaActual();
+        if (VISTA === "aut" || VISTA === "agente") renderVistaActual();
       } catch (e) {}
+    }
+
+    function _consensoActivo() {
+      if (!AGENTE_USAR_CONSENSO || !AGENTE_DATA?.ok) return null;
+      const fAct = $("fecha-sel").value || JORNADA?.fecha || "";
+      if (fAct && AGENTE_DATA.fecha && AGENTE_DATA.fecha !== fAct) return null;
+      return AGENTE_DATA;
+    }
+
+    function _obtenerInfoPartidoConsenso(gameId, partidoStr = "") {
+      const cons = _consensoActivo();
+      if (!cons) return { analizado: false, evitar: false, motivoEvitar: "", pickOficial: null, mercados: [] };
+      const gid = gameId != null ? String(gameId) : "";
+      const pUp = String(partidoStr || "").trim().toUpperCase();
+      if (gid && cons.por_partido?.[gid]) {
+        const ep = cons.por_partido[gid];
+        return {
+          analizado: true,
+          evitar: Boolean(ep.evitar),
+          motivoEvitar: ep.motivo_evitar || "",
+          pickOficial: ep.pick_oficial || null,
+          mercados: ep.mercados || [],
+        };
+      }
+      const tr = (cons.alertas_trampa || []).find(t => String(t.partido || "").trim().toUpperCase() === pUp);
+      if (tr) {
+        return { analizado: true, evitar: true, motivoEvitar: tr.motivo || "", pickOficial: null, mercados: [] };
+      }
+      const pk = (cons.picks_oficiales || cons.selecciones || []).find(
+        p => (gid && String(p.game_id) === gid) || (pUp && String(p.partido || "").trim().toUpperCase() === pUp)
+      );
+      if (pk) {
+        return { analizado: true, evitar: false, motivoEvitar: "", pickOficial: pk, mercados: [] };
+      }
+      return { analizado: false, evitar: false, motivoEvitar: "", pickOficial: null, mercados: [] };
+    }
+
+    function _obtenerFuenteUnificada() {
+      const cons = _consensoActivo();
+      const clavesM = ["1X2", "OU25", "GOLES", "BTTS", "DO_SE", "HANDICAP", "CORNERS", "TARJETAS"];
+      const motorPorMkt = CENTRO?.por_mercado || {};
+      const motorOf = (CENTRO?.picks_oficiales?.length ? CENTRO.picks_oficiales : (CENTRO?.mejores_candidatas || [])).slice();
+
+      if (cons) {
+        // Partidos ya analizados por el bloque conjunto (evitados o con pick oficial)
+        const analizadosSet = new Set();
+        Object.values(cons.por_partido || {}).forEach(ep => {
+          if (ep?.partido) analizadosSet.add(String(ep.partido).trim().toUpperCase());
+        });
+        const trampasSet = new Set((cons.alertas_trampa || []).map(t => String(t.partido || "").trim().toUpperCase()));
+        trampasSet.forEach(pk => analizadosSet.add(pk));
+        (cons.picks_oficiales || cons.selecciones || []).forEach(p => {
+          if (p?.partido) analizadosSet.add(String(p.partido).trim().toUpperCase());
+        });
+
+        // 1. Picks oficiales: primero los del bloque conjunto, completando ligas aún no analizadas con el motor
+        const picksComb = [];
+        const vistosOf = new Set();
+        for (const p of (cons.picks_oficiales?.length ? cons.picks_oficiales : (cons.selecciones || []))) {
+          const pk = String(p.partido || "").trim().toUpperCase();
+          if (!pk || vistosOf.has(pk) || trampasSet.has(pk)) continue;
+          if (LIGA_FILTRO !== "TODAS" && p.liga !== LIGA_FILTRO) continue;
+          vistosOf.add(pk);
+          picksComb.push(p);
+        }
+        for (const p of motorOf) {
+          const pk = String(p.partido || "").trim().toUpperCase();
+          if (!pk || vistosOf.has(pk) || analizadosSet.has(pk)) continue;
+          if (LIGA_FILTRO !== "TODAS" && p.liga !== LIGA_FILTRO) continue;
+          vistosOf.add(pk);
+          picksComb.push(p);
+        }
+
+        // 2. Por tipo de apuesta: bloque conjunto manda sobre cada partido analizado, motor completa ligas pendientes
+        const porMercado = {};
+        const consPorMkt = cons.por_mercado || {};
+        for (const k of clavesM) {
+          const arr = [];
+          const vistosK = new Set();
+          for (const it of (consPorMkt[k] || [])) {
+            const pk = String(it.partido || "").trim().toUpperCase();
+            if (!pk || vistosK.has(pk) || trampasSet.has(pk)) continue;
+            if (LIGA_FILTRO !== "TODAS" && it.liga !== LIGA_FILTRO) continue;
+            vistosK.add(pk);
+            arr.push(it);
+          }
+          for (const it of (motorPorMkt[k] || [])) {
+            const pk = String(it.partido || "").trim().toUpperCase();
+            if (!pk || vistosK.has(pk) || analizadosSet.has(pk)) continue;
+            if (LIGA_FILTRO !== "TODAS" && it.liga !== LIGA_FILTRO) continue;
+            vistosK.add(pk);
+            arr.push(it);
+          }
+          porMercado[k] = arr;
+        }
+
+        const peBase = (LIGA_FILTRO === "TODAS" && cons.pick_estrella && !trampasSet.has(String(cons.pick_estrella.partido || "").trim().toUpperCase()))
+          ? cons.pick_estrella
+          : picksComb[0];
+        const pe = peBase ? { ...peBase, disponible: true } : { disponible: false };
+
+        const _filtrarComb = (cb, nombre, fallback) => {
+          if (LIGA_FILTRO === "TODAS" && cb?.piernas?.length >= 2) {
+            return {
+              disponible: true, nombre, titulo: cb.titulo, razon: cb.razon,
+              cuota_total: cb.cuota_total, probabilidad_conjunta: cb.probabilidad_conjunta,
+              stake_sugerido: fallback?.stake_sugerido ?? 0, piernas: cb.piernas,
+            };
+          }
+          if (LIGA_FILTRO !== "TODAS" && picksComb.length >= 2) {
+            const pts = nombre === "COMBINADA 1" ? picksComb.slice(0, 3) : (picksComb.length >= 4 ? picksComb.slice(3, 6) : []);
+            if (pts.length >= 2) {
+              const ct = Number(pts.reduce((a, x) => a * Number(x.cuota_ejecutable || 1), 1).toFixed(2));
+              const pc = Number(pts.reduce((a, x) => a * Number(x.probabilidad || 0.5), 1).toFixed(4));
+              return { disponible: true, nombre, cuota_total: ct, probabilidad_conjunta: pc, stake_sugerido: fallback?.stake_sugerido ?? 0, piernas: pts };
+            }
+          }
+          return fallback;
+        };
+
+        const c1 = _filtrarComb(cons.combinada_ia, "COMBINADA 1", CENTRO?.combinada_1);
+        const c2 = _filtrarComb(cons.combinada_alt_ia, "COMBINADA 2", CENTRO?.combinada_2);
+        const trampasFil = (cons.alertas_trampa || []).filter(t => {
+          if (LIGA_FILTRO === "TODAS") return true;
+          const card = (CENTRO?.partidos_cards || []).find(c => String(c.partido || "").trim().toUpperCase() === String(t.partido || "").trim().toUpperCase());
+          return !card || card.liga === LIGA_FILTRO;
+        });
+
+        return {
+          esConsensoIA: true,
+          resumenJornada: cons.resumen_jornada || "",
+          auditoria: cons.auditoria || null,
+          pickDuro: pe,
+          comb1: c1,
+          comb2: c2,
+          picksOficiales: picksComb,
+          porMercado,
+          alertasTrampa: trampasFil,
+          duracionSeg: cons.duracion_seg,
+          fromCache: cons.from_cache,
+        };
+      }
+
+      let picksM = motorOf;
+      if (LIGA_FILTRO !== "TODAS") picksM = picksM.filter(x => x.liga === LIGA_FILTRO);
+      const porMercadoM = {};
+      for (const k of clavesM) {
+        let arr = (motorPorMkt[k] || []).slice();
+        if (LIGA_FILTRO !== "TODAS") arr = arr.filter(x => x.liga === LIGA_FILTRO);
+        porMercadoM[k] = arr;
+      }
+      const pdM = (LIGA_FILTRO !== "TODAS" && picksM[0]) ? { ...picksM[0], disponible: true } : CENTRO?.pick_duro_jornada;
+      return {
+        esConsensoIA: false,
+        resumenJornada: "",
+        auditoria: null,
+        pickDuro: pdM,
+        comb1: CENTRO?.combinada_1,
+        comb2: CENTRO?.combinada_2,
+        picksOficiales: picksM,
+        porMercado: porMercadoM,
+        alertasTrampa: [],
+        duracionSeg: null,
+        fromCache: false,
+      };
     }
 
     function _fmtRelojSeg(seg) {
@@ -930,7 +1113,7 @@
     }
 
     function _actualizarDomProgresoAgente() {
-      if (!AGENTE_LOADING || VISTA !== "agente") return;
+      if (!AGENTE_LOADING || (VISTA !== "aut" && VISTA !== "agente")) return;
       const trans = (Date.now() - AGENTE_START_MS) / 1000;
       const etaDef = AGENTE_ESTADO?.eta_por_modo?.[AGENTE_MODO] || (AGENTE_MODO === "auto" ? 11 : (AGENTE_MODO === "local" ? 48 : 22));
       const etaTot = Number(AGENTE_PROG?.eta_total_seg || etaDef);
@@ -947,7 +1130,7 @@
       const elStage = $("ag-stage");
       const elDet = $("ag-det");
       if (elTimer) elTimer.textContent = _fmtRelojSeg(trans);
-      if (elEta) elEta.textContent = trans < etaTot ? `~${rest}s restantes (aprox. ${Math.round(etaTot)}s)` : `Últimos segundos (servidor IA ocupado)...`;
+      if (elEta) elEta.textContent = trans < etaTot ? `~${rest}s restantes (aprox. ${Math.round(etaTot)}s)` : `Últimos segundos, finalizando revisión...`;
       if (elBar) elBar.style.width = `${pctEst}%`;
       if (elPct) elPct.textContent = `${pctEst}%`;
       if (elStage && AGENTE_PROG?.etapa) elStage.textContent = AGENTE_PROG.etapa;
@@ -990,39 +1173,45 @@
     async function consultarAgenteIA(refrescar = false) {
       if (AGENTE_LOADING) return;
       const f = $("fecha-sel").value || JORNADA?.fecha || "";
+      const ligaObj = LIGA_FILTRO || "TODAS";
       AGENTE_LOADING = true;
-      AGENTE_KEY_LAST = `${f}|${LIGA_FILTRO}|${AGENTE_PERFIL}|${AGENTE_MODO}|${AGENTE_PROMPT}`;
+      AGENTE_KEY_LAST = `${f}|${ligaObj}|${AGENTE_PERFIL}|${AGENTE_PROMPT}`;
       _iniciarMonitorAgente();
       renderVistaActual();
       _actualizarDomProgresoAgente();
       try {
-        if (!AGENTE_ESTADO) cargarEstadoAgente();
-        AGENTE_DATA = await apiJson("/api/agente/picks", {
+        const res = await apiJson("/api/agente/picks", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             fecha: f,
             perfil: AGENTE_PERFIL,
-            modo: AGENTE_MODO,
+            modo: "consenso",
             instruccion: AGENTE_PROMPT,
-            liga: LIGA_FILTRO,
+            liga: ligaObj,
             refrescar,
           }),
         });
-        if (AGENTE_DATA?.rendimiento_agente && AGENTE_ESTADO) {
-          AGENTE_ESTADO.rendimiento = AGENTE_DATA.rendimiento_agente;
+        if (res?.ok && res.bloque_global?.ok) {
+          AGENTE_DATA = { ...res.bloque_global, duracion_seg: res.duracion_seg, from_cache: res.from_cache };
+        } else {
+          AGENTE_DATA = res;
         }
       } catch (err) {
         AGENTE_DATA = { ok: false, motivo: err.message };
       } finally {
         _detenerMonitorAgente();
         AGENTE_LOADING = false;
-        if (VISTA === "agente") renderVistaActual();
+        AGENTE_USAR_CONSENSO = true;
+        renderSidebarLigas();
+        renderDestacado();
+        renderVistaActual();
       }
     }
 
     function cargarCombinadaIAEnBoleta() {
-      const comb = AGENTE_DATA?.combinada_ia;
+      const fu = _obtenerFuenteUnificada();
+      const comb = fu.comb1?.piernas?.length ? fu.comb1 : AGENTE_DATA?.combinada_ia;
       if (!comb?.piernas?.length) return;
       CARRITO_SELS.clear();
       for (const pt of comb.piernas) {
@@ -1032,7 +1221,7 @@
       renderBoleta();
       renderVistaActual();
       evaluarBoletaBackend();
-      mostrarBanner("alert-ok", `${comb.titulo || "Combinada IA"} cargada en tu boleta (${CARRITO_SELS.size} selecciones).`);
+      mostrarBanner("alert-ok", `${comb.titulo || "Combinada Recomendada"} cargada en tu boleta (${CARRITO_SELS.size} selecciones).`);
     }
 
     async function cargarCuotasCsv() {
@@ -1108,7 +1297,8 @@
     }
 
     function cargarCombinadaEnBoleta(nombre) {
-      const comb = nombre === "COMBINADA 1" ? CENTRO?.combinada_1 : CENTRO?.combinada_2;
+      const f = _obtenerFuenteUnificada();
+      const comb = nombre === "COMBINADA 1" ? f.comb1 : f.comb2;
       if (!comb?.disponible) return;
       CARRITO_SELS.clear();
       for (const pt of (comb.piernas || [])) {
@@ -1213,7 +1403,8 @@
       const cards = CENTRO?.partidos_cards || [];
       const counts = {};
       cards.forEach(c => { counts[c.liga] = (counts[c.liga] || 0) + 1; });
-      const mejoresCnt = (CENTRO?.mejores_oportunidades?.length || 0) || (CENTRO?.mejores_candidatas?.length || 0);
+      const fu = _obtenerFuenteUnificada();
+      const mejoresCnt = fu.picksOficiales.length;
       if ($("cnt-mejores")) $("cnt-mejores").textContent = mejoresCnt;
 
       $("sidebar-ligas").innerHTML = `
@@ -1335,8 +1526,9 @@
     }
 
     function renderDestacado() {
-      const pd = CENTRO?.pick_duro_jornada;
-      const c1 = CENTRO?.combinada_1;
+      const fu = _obtenerFuenteUnificada();
+      const pd = fu.pickDuro;
+      const c1 = fu.comb1;
       $("box-destacado").innerHTML = `
         <div class="card-hdr">
           <h3>⭐ Destacado del Día</h3>
@@ -1490,14 +1682,41 @@
           ev: mObj?.ev_real, mktKey: mktK, selKey: selK,
         };
       }
-      // Mejor Pick por partido ("best")
+      // Mejor Pick Oficial por partido ("best") — 100% concordante con el bloque conjunto
+      const infoCons = _obtenerInfoPartidoConsenso(c.game_id, c.partido);
+      if (infoCons.evitar) {
+        return {
+          probsHtml: `<span class="mut">—</span>`,
+          predLbl: "Evitar",
+          predCls: "mid",
+          cuota: pick?.cuota_ejecutable || null,
+          ev: null,
+          mktKey: "", selKey: "",
+          evitar: true,
+        };
+      }
+      const pkOf = infoCons.pickOficial ? { ...infoCons.pickOficial, disponible: true } : pick;
+      const _etqCorta = (mkt, sel) => {
+        const u = String(mkt || "").toUpperCase();
+        const su = String(sel || "").toUpperCase();
+        if (u === "1X2") return "1X2";
+        if (u === "DOBLE OPORTUNIDAD") return su.includes("1X") ? "1X" : (su.includes("X2") ? "X2" : "12");
+        if (u === "APUESTA SIN EMPATE") return "Sin Empate";
+        if (u.startsWith("TOTAL OVER ")) return "Más " + u.replace("TOTAL OVER ", "").trim();
+        if (u.startsWith("TOTAL UNDER ")) return "Menos " + u.replace("TOTAL UNDER ", "").trim();
+        if (u.includes("AMBOS MARCAN")) return su.includes("NO") ? "Ambos No" : "Ambos Sí";
+        if (u.includes("CÓRNERS") || u.includes("CORNERS")) return "Córners";
+        if (u.includes("TARJETA") || u.includes("ROJA")) return "Tarjetas";
+        if (u.includes("HÁNDICAP") || u.includes("HANDICAP")) return "Hándicap";
+        return fmtEs(String(mkt || "")).slice(0, 11);
+      };
       return {
-        probsHtml: pick.disponible ? `<b>${fmtPct(pick.probabilidad)}</b>` : `<span class="mut">—</span>`,
-        predLbl: pick.disponible ? (pick.mercado === "1X2" ? "1X2" : fmtEs(String(pick.mercado || "").replace("Total ", "")).slice(0, 9)) : "—",
-        predCls: pick.es_valor_positivo ? "" : "mid",
-        cuota: pick.cuota_ejecutable,
-        ev: pick.ev_real,
-        mktKey: pick.mercado || "", selKey: pick.seleccion || "",
+        probsHtml: pkOf?.disponible ? `<b>${fmtPct(pkOf.probabilidad)}</b>` : `<span class="mut">—</span>`,
+        predLbl: pkOf?.disponible ? _etqCorta(pkOf.mercado, pkOf.seleccion) : "—",
+        predCls: (pkOf?.es_valor_positivo || infoCons.pickOficial) ? "" : "mid",
+        cuota: pkOf?.cuota_ejecutable,
+        ev: pkOf?.ev_real,
+        mktKey: pkOf?.mercado || "", selKey: pkOf?.seleccion || "",
       };
     }
 
@@ -1535,30 +1754,46 @@
         ${items.map(({ c, info }) => {
           const rt = c.resumen_tabla || {};
           const xg = Number(rt.xg_total || 0);
-          const enCar = info.mktKey && estaEnCarrito(c.partido, info.mktKey, info.selKey);
+          const infoCons = _obtenerInfoPartidoConsenso(c.game_id, c.partido);
+          const evMkt = (infoCons.mercados || []).find(
+            x => x.mercado === info.mktKey && x.seleccion === info.selKey
+          );
+          const esOficialCelda = Boolean(
+            !infoCons.evitar && infoCons.pickOficial && info.mktKey
+            && infoCons.pickOficial.mercado === info.mktKey && infoCons.pickOficial.seleccion === info.selKey
+          );
+          const esDescartadoCelda = Boolean(infoCons.evitar || evMkt?.veredicto_conjunto === "DESCARTADO");
+          const predClsFin = esDescartadoCelda ? "mid" : (esOficialCelda || evMkt?.veredicto_conjunto === "APROBADO" ? "" : info.predCls);
+          const predTxtFin = esOficialCelda && MKT_TAB !== "best" ? `⭐ ${info.predLbl}` : info.predLbl;
+          const enCar = info.mktKey && !infoCons.evitar && estaEnCarrito(c.partido, info.mktKey, info.selKey);
           const ftHtml = c.completado && c.marcador_home != null
             ? `<span class="ft-box"><span class="mut" style="font-size:9px">FIN</span>${esc(c.marcador_home)} - ${esc(c.marcador_away)}</span>`
             : `<span class="mut" style="font-size:11px">${esc(c.hora || "")}</span>`;
+          const subHtml = infoCons.evitar
+            ? `<span style="color:#fbbf24">⚠️ Evitar hoy</span>`
+            : (infoCons.pickOficial
+                ? `<span style="color:#6ee7b7">⭐ ${esc(fmtEs(infoCons.pickOficial.seleccion))}</span>`
+                : (c.pick_duro?.disponible ? `<span style="color:#6ee7b7">${esc(fmtEs(c.pick_duro.seleccion))}</span>` : "Ver análisis completo"));
           return `
-            <tr class="match-row" onclick="abrirPartido('${esc(c.game_id)}')">
+            <tr class="match-row" style="${esDescartadoCelda ? "opacity:.68" : ""}" onclick="abrirPartido('${esc(c.game_id)}')">
               <td class="td-match">
                 <div class="m-teams">
                   <div class="m-lg-col">${ligaImg(c.liga, 17)}<span class="m-lg-code">${esc(ligaMeta(c.liga).code)}</span></div>
                   <div class="m-names">
                     <div class="t-line">${c.home?.logo ? `<img src="${esc(c.home.logo)}" alt="">` : ""}${esc(c.home?.nombre || c.partido)}</div>
                     <div class="t-line">${c.away?.logo ? `<img src="${esc(c.away.logo)}" alt="">` : ""}${esc(c.away?.nombre || "")}</div>
-                    <div class="m-time">${esc(c.hora || "")} · ${c.pick_duro?.disponible ? `<span style="color:#6ee7b7">${esc(fmtEs(c.pick_duro.seleccion))}</span>` : "Ver análisis completo"}</div>
+                    <div class="m-time">${esc(c.hora || "")} · ${subHtml}</div>
                   </div>
                 </div>
               </td>
               <td>${info.probsHtml}</td>
-              <td><span class="pred-dot ${info.predCls}">${esc(info.predLbl)}</span></td>
+              <td><span class="pred-dot ${predClsFin}" title="${esc(evMkt?.nota_mercado || infoCons.motivoEvitar || "")}">${esc(predTxtFin)}</span></td>
               <td class="score-pred">${esc(rt.marcador_pred || "—")}</td>
               <td class="xg-val ${xg < 2.4 ? "low" : ""}">${xg > 0 ? xg.toFixed(2) : "—"}</td>
-              <td><span class="odds-pill">${Number(info.cuota).toFixed(2)}</span></td>
+              <td><span class="odds-pill">${info.cuota ? Number(info.cuota).toFixed(2) : "—"}</span></td>
               <td>${ftHtml}</td>
               <td onclick="event.stopPropagation()">
-                <button class="add-btn ${enCar ? "in" : ""}" title="${enCar ? "Quitar de boleta" : "Agregar a boleta"}" onclick="toggleCarrito('${esc(c.partido)}','${esc(info.mktKey)}','${esc(info.selKey)}')">${enCar ? "✓" : "+"}</button>
+                ${infoCons.evitar ? `<span class="tag warn" style="font-size:10px" title="${esc(infoCons.motivoEvitar || "Partido a evitar")}">⚠️</span>` : `<button class="add-btn ${enCar ? "in" : ""}" title="${enCar ? "Quitar de boleta" : "Agregar a boleta"}" onclick="toggleCarrito('${esc(c.partido)}','${esc(info.mktKey)}','${esc(info.selKey)}')">${enCar ? "✓" : "+"}</button>`}
               </td>
             </tr>`;
         }).join("")}
@@ -1661,7 +1896,14 @@
       const ap = card.analisis_previo || {};
       const enr = card.enriquecimiento || {};
       const bzz = card.contexto_bzzoiro || {};
-      const pd = card.pick_duro || {};
+      const infoCons = _obtenerInfoPartidoConsenso(card.game_id, card.partido);
+      const pd = infoCons.evitar
+        ? { disponible: false, evitar: true, motivo_evitar: infoCons.motivoEvitar }
+        : (infoCons.pickOficial ? { ...infoCons.pickOficial, disponible: true } : (card.pick_duro || {}));
+      const mapaEvalCons = new Map();
+      (infoCons.mercados || []).forEach(em => {
+        mapaEvalCons.set(`${em.mercado}|${em.seleccion}`, em);
+      });
       const hl = DETALLE_PARTIDO?.historial_local;
       const ha = DETALLE_PARTIDO?.historial_visitante;
       const clasif = DETALLE_PARTIDO?.clasificacion;
@@ -1675,10 +1917,19 @@
       const distTxt = bzz?.travel_distance_km != null ? `✈️ ${Math.round(bzz.travel_distance_km)} km` : "";
       const estadioTxt = enr.estadio ? `🏟️ ${enr.estadio}` : "";
 
-      // Filtrado estricto: SOLO mercados con cuota directa real (nunca sintéticas ni sin cuota) y orden limpio por valor/probabilidad
+      // Filtrado estricto: SOLO mercados con cuota directa real (nunca sintéticas ni sin cuota), ordenados por veredicto conjunto y probabilidad
+      const _ordenMktCons = (m) => {
+        const esOf = Boolean(pd.disponible && m.mercado === pd.mercado && m.seleccion === pd.seleccion);
+        if (esOf) return 0;
+        const ev = mapaEvalCons.get(`${m.mercado}|${m.seleccion}`);
+        if (ev?.veredicto_conjunto === "APROBADO") return 1;
+        if (ev?.veredicto_conjunto === "PRECAUCION") return 2;
+        if (ev?.veredicto_conjunto === "DESCARTADO" || infoCons.evitar) return 4;
+        return 3;
+      };
       const allMkts = (card.mercados || [])
         .filter(m => m.cuota_ejecutable != null && Number(m.cuota_ejecutable) > 1.0 && String(m.tipo_cuota || "").toUpperCase() === "DIRECTA")
-        .sort((a, b) => (b.autorizado_operativamente ? 1 : 0) - (a.autorizado_operativamente ? 1 : 0) || (Number(b.probabilidad || 0) - Number(a.probabilidad || 0)));
+        .sort((a, b) => _ordenMktCons(a) - _ordenMktCons(b) || (b.autorizado_operativamente ? 1 : 0) - (a.autorizado_operativamente ? 1 : 0) || (Number(b.probabilidad || 0) - Number(a.probabilidad || 0)));
       const mktsFil = allMkts.filter(m => {
         const u = String(m.mercado || "").toUpperCase();
         if (MATCH_MKT_TAB === "1x2") return u === "1X2";
@@ -1747,19 +1998,28 @@
               </div>
             </div>
 
-            ${pd.disponible ? `
-              <div style="padding:12px 18px;border-top:1px solid var(--brd);background:rgba(16,185,129,.08);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            ${infoCons.evitar ? `
+              <div style="padding:12px 18px;border-top:1px solid var(--brd);background:rgba(245,158,11,.10);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
                 <div>
+                  <span class="tag warn">⚠️ PARTIDO A EVITAR HOY</span>
+                  <div style="margin-top:6px;font-size:13px;color:var(--txt)">${esc(fmtEs(infoCons.motivoEvitar || "Partido marcado con alto riesgo en el análisis conjunto."))}</div>
+                </div>
+              </div>
+            ` : (pd.disponible ? `
+              <div style="padding:12px 18px;border-top:1px solid var(--brd);background:rgba(16,185,129,.08);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                <div style="flex:1;min-width:240px">
                   <span class="tag ok">⭐ PICK DURO</span>
                   <b style="margin-left:8px;font-size:14px;color:#fff">${esc(fmtEs(pd.mercado))}: ${esc(fmtEs(pd.seleccion))}</b>
                   <span class="mut" style="margin-left:8px">Prob. <b style="color:#6ee7b7">${fmtPct(pd.probabilidad)}</b> · Cuota <b>@${fmtCuota(pd.cuota_ejecutable)}</b></span>
+                  ${pd.razon ? `<div style="font-size:12.5px;color:var(--txt2);margin-top:5px">${esc(fmtEs(pd.razon))}</div>` : ""}
+                  ${pd.riesgo ? `<div class="mut" style="font-size:11.5px;margin-top:2px">⚠️ ${esc(fmtEs(pd.riesgo))}</div>` : ""}
                 </div>
                 <button class="btn btn-sm ${estaEnCarrito(card.partido, pd.mercado, pd.seleccion) ? "btn-acc" : "btn-ok"}"
                         onclick="toggleCarrito('${esc(card.partido)}','${esc(pd.mercado)}','${esc(pd.seleccion)}')">
                   ${estaEnCarrito(card.partido, pd.mercado, pd.seleccion) ? "✓ En Boleta" : "+ Agregar a Boleta"}
                 </button>
               </div>
-            ` : ""}
+            ` : "")}
           </div>
 
           <!-- MERCADOS DEL PARTIDO CON SUB-PESTAÑAS -->
@@ -1778,7 +2038,7 @@
                   <tr>
                     <th class="th-l">Mercado</th>
                     <th class="th-l">Selección</th>
-                    <th>Prob. Modelo</th>
+                    <th>Prob.</th>
                     <th>Cuota</th>
                     <th>Acción</th>
                   </tr>
@@ -1786,14 +2046,27 @@
                 <tbody>
                   ${mktsFil.length ? mktsFil.map(m => {
                     const inCar = estaEnCarrito(card.partido, m.mercado, m.seleccion);
+                    const esOf = Boolean(pd.disponible && m.mercado === pd.mercado && m.seleccion === pd.seleccion);
+                    const ev = mapaEvalCons.get(`${m.mercado}|${m.seleccion}`);
+                    const esDesc = Boolean(infoCons.evitar || ev?.veredicto_conjunto === "DESCARTADO");
+                    const esApr = Boolean(!esDesc && (esOf || ev?.veredicto_conjunto === "APROBADO"));
+                    const esPre = Boolean(!esDesc && !esApr && ev?.veredicto_conjunto === "PRECAUCION");
+                    const notaRow = (esOf ? (pd.razon || ev?.nota_mercado) : ev?.nota_mercado) || "";
+                    const ico = esOf ? "⭐ " : (esApr ? "✓ " : (esPre ? "⚠️ " : ""));
+                    const rowSt = esOf
+                      ? "border-bottom:1px solid rgba(31,43,64,.6);background:rgba(16,185,129,.08);box-shadow:inset 3px 0 0 #10b981"
+                      : (esDesc ? "border-bottom:1px solid rgba(31,43,64,.6);opacity:.55" : "border-bottom:1px solid rgba(31,43,64,.6)");
                     return `
-                      <tr style="border-bottom:1px solid rgba(31,43,64,.6)">
+                      <tr style="${rowSt}">
                         <td style="text-align:left;padding:8px 12px;font-weight:600">${esc(fmtEs(m.mercado))}</td>
-                        <td style="text-align:left;padding:8px 10px;color:#fff;font-weight:700">${esc(fmtEs(m.seleccion))}</td>
+                        <td style="text-align:left;padding:8px 10px">
+                          <div style="color:${esOf ? "#6ee7b7" : "#fff"};font-weight:700">${ico}${esc(fmtEs(m.seleccion))}</div>
+                          ${notaRow ? `<div style="font-size:11.5px;color:${esDesc ? "#fbbf24" : "#93c5fd"};margin-top:2px;font-weight:400">${esc(fmtEs(notaRow))}</div>` : ""}
+                        </td>
                         <td style="text-align:center;padding:8px"><b>${fmtPct(m.probabilidad)}</b></td>
                         <td style="text-align:center;padding:8px"><span class="odds-pill">${Number(m.cuota_ejecutable).toFixed(2)}</span></td>
                         <td style="text-align:center;padding:8px">
-                          <button class="btn btn-xs ${inCar ? "btn-acc" : "btn-ok"}" onclick="toggleCarrito('${esc(card.partido)}','${esc(m.mercado)}','${esc(m.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Agregar"}</button>
+                          <button class="btn btn-xs ${inCar ? "btn-acc" : (esDesc ? "btn-ghost" : "btn-ok")}" onclick="toggleCarrito('${esc(card.partido)}','${esc(m.mercado)}','${esc(m.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Agregar"}</button>
                         </td>
                       </tr>`;
                   }).join("") : `<tr><td colspan="5" class="mut" style="padding:18px;text-align:center">No hay cuotas directas disponibles en esta pestaña para este partido.</td></tr>`}
@@ -1931,32 +2204,28 @@
     }
 
     // =========================================================================
-    // 3. MEJORES PICKS + COMBINADA 1 & 2 (NUNCA VACÍOS SI HAY CUOTAS)
+    // 3. MEJORES PICKS (BLOQUE CONJUNTO ÚNICO: 1 PICK POR PARTIDO EN CADA TIPO DE APUESTA)
     // =========================================================================
     function renderMejoresPicks() {
-      const pd = CENTRO?.pick_duro_jornada;
-      const c1 = CENTRO?.combinada_1;
-      const c2 = CENTRO?.combinada_2;
-      let opsVal = CENTRO?.mejores_oportunidades || [];
-      let cands = CENTRO?.mercado_completo?.length ? CENTRO.mercado_completo : (CENTRO?.mejores_candidatas || []);
-      if (LIGA_FILTRO !== "TODAS") {
-        opsVal = opsVal.filter(x => x.liga === LIGA_FILTRO);
-        cands = cands.filter(x => x.liga === LIGA_FILTRO);
+      const fu = _obtenerFuenteUnificada();
+      const pd = fu.pickDuro;
+      const c1 = fu.comb1;
+      const c2 = fu.comb2;
+
+      const _claveMkt = (id) => (id === "AH" ? "HANDICAP" : id);
+      const fuenteTabla = BEST_MKT_FILTRO === "TODOS"
+        ? (fu.picksOficiales || [])
+        : ((fu.porMercado || {})[_claveMkt(BEST_MKT_FILTRO)] || []);
+
+      // REGLA DE UNICIDAD: SIEMPRE MÁXIMO 1 FILA POR PARTIDO (ya filtrado por bloque conjunto y sin partidos evitados)
+      const tablaPicks = [];
+      const vistosTabla = new Set();
+      for (const m of fuenteTabla) {
+        const pk = String(m.partido || "").trim().toUpperCase();
+        if (!pk || vistosTabla.has(pk)) continue;
+        vistosTabla.add(pk);
+        tablaPicks.push(m);
       }
-      const _matchMktBest = (m) => {
-        const u = String(m.mercado || "").toUpperCase();
-        if (BEST_MKT_FILTRO === "TODOS") return true;
-        if (BEST_MKT_FILTRO === "1X2") return u === "1X2";
-        if (BEST_MKT_FILTRO === "OU25") return u === "TOTAL OVER 2.5" || u === "TOTAL UNDER 2.5";
-        if (BEST_MKT_FILTRO === "GOLES") return u.includes("TOTAL ");
-        if (BEST_MKT_FILTRO === "BTTS") return u.includes("AMBOS MARCAN");
-        if (BEST_MKT_FILTRO === "DO_SE") return u.includes("DOBLE") || u.includes("SIN EMPATE");
-        if (BEST_MKT_FILTRO === "CORNERS") return u.includes("CÓRNERS") || u.includes("CORNERS");
-        if (BEST_MKT_FILTRO === "AH") return u.includes("HÁNDICAP") || u.includes("HANDICAP");
-        return true;
-      };
-      opsVal = opsVal.filter(_matchMktBest);
-      cands = cands.filter(_matchMktBest);
 
       const renderComb = (comb, titulo, sub) => {
         if (!comb?.disponible) {
@@ -1979,30 +2248,75 @@
           </div>
           <div style="display:flex;justify-content:space-between;font-size:11.5px" class="mut">
             <span>Prob. conjunta: <b style="color:#fff">${fmtPct(comb.probabilidad_conjunta)}</b></span>
-            <span>Monto sug.: <b>${fmtUsd(comb.stake_sugerido)}</b></span>
+            ${comb.stake_sugerido ? `<span>Monto sug.: <b>${fmtUsd(comb.stake_sugerido)}</b></span>` : ""}
           </div>
-          <button class="btn btn-sm btn-ok" style="justify-content:center" onclick="cargarCombinadaEnBoleta('${titulo}')">+ Cargar ${titulo} en Boleta</button>
+          <button class="btn btn-sm btn-ok" style="justify-content:center;margin-top:auto" onclick="cargarCombinadaEnBoleta('${titulo}')">+ Cargar ${titulo} en Boleta</button>
         </div>`;
       };
 
-      const renderListaPicks = (lista, titulo, sub) => `
+      const mktTabs = [
+        ["TODOS", "Todos · 1 por partido"],
+        ["1X2", "1X2"],
+        ["OU25", "Más/Menos 2.5"],
+        ["GOLES", "Todos los Goles"],
+        ["BTTS", "Ambos Anotan"],
+        ["DO_SE", "Doble / Sin Empate"],
+        ["HANDICAP", "Hándicap"],
+        ["CORNERS", "🚩 Córners"],
+        ["TARJETAS", "🟨 Tarjetas"],
+      ];
+
+      $("main-stage").innerHTML = `
+        <div class="split-3">
+          <div class="prop-card featured">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <span class="tag ok">⭐ PICK DURO</span>
+              ${pd?.disponible ? `<span class="odds-pill">@${fmtCuota(pd.cuota_ejecutable)}</span>` : ""}
+            </div>
+            ${pd?.disponible ? `
+              <div>
+                <div class="mut" style="font-size:11px">${esc(pd.liga_nombre || "")} · ${esc(pd.hora || "")}</div>
+                <b style="font-size:14.5px;color:#fff">${esc(nombrePartido(pd))} — ${esc(fmtEs(pd.seleccion))}</b>
+                <div class="mut" style="font-size:11.5px;margin-top:3px">${esc(fmtEs(pd.mercado))} · Prob. <b class="pos">${fmtPct(pd.probabilidad)}</b></div>
+                ${pd.razon ? `<div style="font-size:12px;color:var(--txt2);margin-top:6px">${esc(fmtEs(pd.razon))}</div>` : ""}
+              </div>
+              <div style="display:flex;gap:6px;margin-top:auto">
+                <button class="btn btn-sm btn-ghost" onclick="abrirPartido('${esc(pd.game_id)}')">Ver partido</button>
+                <button class="btn btn-sm btn-ok" style="flex:1;justify-content:center" onclick="toggleCarrito('${esc(pd.partido)}','${esc(pd.mercado)}','${esc(pd.seleccion)}')">${estaEnCarrito(pd.partido, pd.mercado, pd.seleccion) ? "✓ En Boleta" : "+ Agregar PICK DURO"}</button>
+              </div>
+            ` : `<div class="mut">Sin Pick Duro disponible para esta jornada.</div>`}
+          </div>
+          ${renderComb(c1, "COMBINADA 1", "Selección principal")}
+          ${renderComb(c2, "COMBINADA 2", "Perfil alternativo")}
+        </div>
+
+        <div class="mkt-bar">
+          ${mktTabs.map(([id, lbl]) => `
+            <button class="mkt-tab ${_claveMkt(BEST_MKT_FILTRO)===id?"on":""}" onclick="BEST_MKT_FILTRO='${id}';renderMejoresPicks()">${lbl}</button>
+          `).join("")}
+        </div>
+
         <div class="card">
           <div class="card-hdr">
-            <h3>${titulo} (${lista.length})</h3>
-            <span class="mut" style="font-size:11px">${sub}</span>
+            <h3>🎯 Picks de la Jornada (${tablaPicks.length})</h3>
+            <span class="mut" style="font-size:11px">1 selección filtrada por partido</span>
           </div>
-          ${lista.length ? `
+          ${tablaPicks.length ? `
             <div class="fb-table-wrap">
               <table class="fb-tbl">
                 <thead>
                   <tr><th class="th-l">Partido (Local vs Visitante)</th><th class="th-l">Mercado / Selección</th><th>Prob.</th><th>Cuota</th><th>Acción</th></tr>
                 </thead>
                 <tbody>
-                  ${lista.map(m => {
+                  ${tablaPicks.map(m => {
                     const inCar = estaEnCarrito(m.partido, m.mercado, m.seleccion);
+                    const notaM = m.nota_mercado || m.razon || "";
                     return `<tr class="match-row" onclick="abrirPartido('${esc(m.game_id)}')">
-                      <td style="text-align:left;padding:9px 12px">${ligaImg(m.liga, 15)} <b style="color:#fff">${esc(nombrePartido(m))}</b> <div class="mut" style="font-size:11px">${esc(m.liga_nombre || "")} · ${esc(m.hora || "")}</div></td>
-                      <td style="text-align:left;padding:9px 10px"><span class="tag ${m.mercado==='1X2'?'info':'mut'}">${esc(fmtEs(m.mercado))}</span> <b style="color:#fff;margin-left:5px">${esc(fmtEs(m.seleccion))}</b></td>
+                      <td style="text-align:left;padding:10px 12px">
+                        <div>${ligaImg(m.liga, 15)} <b style="color:#fff">${esc(nombrePartido(m))}</b></div>
+                        <div class="mut" style="font-size:11px;margin-top:2px">${esc(m.liga_nombre || "")} · ${esc(m.hora || "")}${notaM ? ` · <span style="color:#93c5fd">${esc(fmtEs(notaM))}</span>` : ""}</div>
+                      </td>
+                      <td style="text-align:left;padding:10px"><span class="tag ${m.mercado==='1X2'?'info':'mut'}">${esc(fmtEs(m.mercado))}</span> <b style="color:#fff;margin-left:5px">${m.es_pick_oficial && BEST_MKT_FILTRO !== "TODOS" ? "⭐ " : ""}${esc(fmtEs(m.seleccion))}</b></td>
                       <td><b class="pos">${fmtPct(m.probabilidad)}</b></td>
                       <td><span class="odds-pill">${fmtCuota(m.cuota_ejecutable)}</span></td>
                       <td onclick="event.stopPropagation()">
@@ -2016,50 +2330,27 @@
           ` : `<div class="card-pad mut">El modelo no ha encontrado oportunidades que cumplan todos los criterios actuales.</div>`}
         </div>
       `;
-
-      $("main-stage").innerHTML = `
-        <div class="split-3">
-          <div class="prop-card featured">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <span class="tag ok">⭐ PICK DURO</span>
-              ${pd?.disponible ? `<span class="odds-pill">@${fmtCuota(pd.cuota_ejecutable)}</span>` : ""}
-            </div>
-            ${pd?.disponible ? `
-              <div>
-                <div class="mut" style="font-size:11px">${esc(pd.liga_nombre || "")} · ${esc(pd.hora || "")}</div>
-                <b style="font-size:14px;color:#fff">${esc(nombrePartido(pd))} — ${esc(fmtEs(pd.seleccion))}</b>
-                <div class="mut" style="font-size:11.5px;margin-top:2px">${esc(fmtEs(pd.mercado))} · Prob. <b class="pos">${fmtPct(pd.probabilidad)}</b></div>
-              </div>
-              <div style="display:flex;gap:6px;margin-top:auto">
-                <button class="btn btn-sm btn-ghost" onclick="abrirPartido('${esc(pd.game_id)}')">Ver partido</button>
-                <button class="btn btn-sm btn-ok" style="flex:1;justify-content:center" onclick="toggleCarrito('${esc(pd.partido)}','${esc(pd.mercado)}','${esc(pd.seleccion)}')">${estaEnCarrito(pd.partido, pd.mercado, pd.seleccion) ? "✓ En Boleta" : "+ Agregar PICK DURO"}</button>
-              </div>
-            ` : `<div class="mut">Sin Pick Duro disponible para esta jornada.</div>`}
-          </div>
-          ${renderComb(c1, "COMBINADA 1", "Planteamiento sólido")}
-          ${renderComb(c2, "COMBINADA 2", "Perfil alternativo")}
-        </div>
-
-        <div class="mkt-bar">
-          ${[["TODOS","Todos los mercados"],["1X2","1X2"],["OU25","Más/Menos 2.5"],["GOLES","Todos los Goles"],["BTTS","Ambos Anotan"],["DO_SE","Doble / Sin Empate"],["CORNERS","🚩 Córners"],["AH","Hándicap"]].map(([id, lbl]) => `
-            <button class="mkt-tab ${BEST_MKT_FILTRO===id?"on":""}" onclick="BEST_MKT_FILTRO='${id}';renderMejoresPicks()">${lbl}</button>
-          `).join("")}
-        </div>
-
-        ${opsVal.length ? renderListaPicks(opsVal, "🟢 Picks Destacados", "Selecciones principales del modelo") : ""}
-        ${renderListaPicks(cands.slice(0, 45), "🎯 Mejores Oportunidades de la Jornada", "Ordenadas por probabilidad y solidez")}
-      `;
     }
 
     // =========================================================================
-    // 3b. AGENTE IA ANALISTA DE PICKS (GEMINI + DATOS REALES DEL MOTOR)
+    // 3b. AGENTE IA (SEPARADO POR LIGAS, FILTRABLE POR TIPO DE APUESTA Y ENLAZADO A TODO)
     // =========================================================================
     function badgeAuditoriaIA(est) {
       const u = String(est || "").toUpperCase();
-      if (u === "CONSENSO_DOBLE_IA") return `<span class="tag ok">✅ CONSENSO DOBLE IA</span>`;
-      if (u === "PRECAUCION") return `<span class="tag warn">⚠️ PRECAUCIÓN</span>`;
-      if (u === "VETADO") return `<span class="tag bad">🛑 VETADO</span>`;
+      if (u === "CONSENSO_DOBLE_IA") return `<span class="tag ok">✓ Verificado</span>`;
+      if (u === "PRECAUCION") return `<span class="tag warn">⚠️ Precaución</span>`;
+      if (u === "VETADO") return `<span class="tag bad">Evitar</span>`;
       return "";
+    }
+
+    function _agruparPorLiga(items) {
+      const m = new Map();
+      (items || []).forEach(it => {
+        const lg = it.liga || "otras";
+        if (!m.has(lg)) m.set(lg, []);
+        m.get(lg).push(it);
+      });
+      return [...m.entries()];
     }
 
     function renderAgenteIA() {
@@ -2071,61 +2362,129 @@
         ["goles", "⚽ Goles"],
         ["corners", "🚩 Córners"],
       ];
-      const modos = [
-        ["consenso", `🧠 Consenso Doble IA (~${Math.round(AGENTE_ESTADO?.eta_por_modo?.consenso || 22)}s)`],
-        ["auto", `⚡ Nube Rápida (~${Math.round(AGENTE_ESTADO?.eta_por_modo?.auto || 11)}s)`],
-        ["local", `💻 Solo Local (~${Math.round(AGENTE_ESTADO?.eta_por_modo?.local || 48)}s)`],
+      const mktTabsAg = [
+        ["RESUMEN", "Resumen"],
+        ["1X2", "1X2"],
+        ["OU25", "Más/Menos 2.5"],
+        ["GOLES", "Todos los Goles"],
+        ["BTTS", "Ambos Anotan"],
+        ["DO_SE", "Doble / Sin Empate"],
+        ["HANDICAP", "Hándicap"],
+        ["CORNERS", "🚩 Córners"],
+        ["TARJETAS", "🟨 Tarjetas"],
       ];
-      const d = AGENTE_DATA;
-      const pe = d?.pick_estrella;
-      const comb = d?.combinada_ia;
-      const sels = d?.selecciones || [];
-      const trampas = d?.alertas_trampa || [];
-      const aud = d?.auditoria;
-      const provs = AGENTE_ESTADO?.proveedores || {};
-      const rend = d?.rendimiento_agente?.global || AGENTE_ESTADO?.rendimiento?.global;
-      const rendCons = d?.rendimiento_agente?.consenso || AGENTE_ESTADO?.rendimiento?.consenso;
+
+      // Ligas con partidos en la jornada actual para navegación limpia por liga
+      const cardsHoy = CENTRO?.partidos_cards || [];
+      const ligasDisp = [];
+      const countsLg = {};
+      cardsHoy.forEach(c => { countsLg[c.liga] = (countsLg[c.liga] || 0) + 1; });
+      LIGAS_META.forEach(l => { if (countsLg[l.slug]) ligasDisp.push({ ...l, cnt: countsLg[l.slug] }); });
+
+      const d = _consensoActivo() || AGENTE_DATA;
+      const fu = _obtenerFuenteUnificada();
+      const trampas = fu.alertasTrampa || [];
+      const trampasSet = new Set(trampas.map(t => String(t.partido || "").trim().toUpperCase()));
+
+      // Verificar si la liga seleccionada ya fue revisada por el agente
+      const cardsEnLiga = LIGA_FILTRO === "TODAS" ? cardsHoy : cardsHoy.filter(c => c.liga === LIGA_FILTRO);
+      const ligaYaAnalizada = Boolean(d?.ok) && (
+        cardsEnLiga.length === 0
+        || cardsEnLiga.some(c => Boolean(d.por_partido?.[String(c.game_id)]) || (d.picks_oficiales || d.selecciones || []).some(p => p.liga === c.liga))
+      );
+
+      // Selecciones del bloque conjunto filtradas por liga actual (máx 1/partido, 0 trampas)
+      const sels = [];
+      const vistosAg = new Set();
+      if (d?.ok && ligaYaAnalizada) {
+        const rawList = d.picks_oficiales?.length ? d.picks_oficiales : (d.selecciones || []);
+        for (const s of rawList) {
+          const pk = String(s.partido || "").trim().toUpperCase();
+          if (!pk || vistosAg.has(pk) || trampasSet.has(pk)) continue;
+          if (LIGA_FILTRO !== "TODAS" && s.liga !== LIGA_FILTRO) continue;
+          vistosAg.add(pk);
+          sels.push(s);
+        }
+      }
+      const pe = LIGA_FILTRO === "TODAS"
+        ? (d?.pick_estrella && !trampasSet.has(String(d.pick_estrella.partido || "").trim().toUpperCase()) ? d.pick_estrella : sels[0])
+        : (sels[0] || null);
+      const comb = fu.comb1?.disponible ? fu.comb1 : (LIGA_FILTRO === "TODAS" ? d?.combinada_ia : null);
+
+      const ligaLbl = LIGA_FILTRO === "TODAS" ? "Jornada" : ligaMeta(LIGA_FILTRO).nombre;
+      const itemsMktTab = (d?.ok && AGENTE_MKT_TAB !== "RESUMEN")
+        ? ((d.por_mercado?.[AGENTE_MKT_TAB] || []).filter(x => {
+            const pk = String(x.partido || "").trim().toUpperCase();
+            if (trampasSet.has(pk)) return false;
+            return LIGA_FILTRO === "TODAS" || x.liga === LIGA_FILTRO;
+          }))
+        : [];
+
+      const renderTarjetasAgrupadasPorLiga = (lista, tituloBloque) => {
+        const grupos = _agruparPorLiga(lista);
+        if (!grupos.length) {
+          return `<div class="card card-pad mut">No hay selecciones aprobadas en este filtro para ${esc(ligaLbl)}.</div>`;
+        }
+        return grupos.map(([slug, arr]) => `
+          <div class="card">
+            <div class="card-hdr">
+              <h3 style="display:flex;align-items:center;gap:7px">${ligaImg(slug, 17)} ${esc(ligaMeta(slug).nombre)} <span class="mut" style="font-size:11.5px;font-weight:500">· ${arr.length} ${arr.length === 1 ? "partido" : "partidos"}</span></h3>
+              <span class="mut" style="font-size:11px">${esc(tituloBloque)}</span>
+            </div>
+            <div class="card-pad" style="display:flex;flex-direction:column;gap:9px">
+              ${arr.map(m => {
+                const inCar = estaEnCarrito(m.partido, m.mercado, m.seleccion);
+                const nota = m.nota_mercado || m.razon || "";
+                return `
+                  <div style="background:var(--bg-elev);border:1px solid ${m.es_pick_oficial ? "rgba(16,185,129,.45)" : "var(--brd)"};border-radius:10px;padding:11px 12px;display:flex;flex-direction:column;gap:6px">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                      <div style="cursor:pointer" onclick="abrirPartido('${esc(m.game_id)}')">
+                        <b style="color:#fff">${esc(nombrePartido(m))}</b>
+                        <span class="tag info" style="margin-left:6px">${esc(fmtEs(m.mercado))}</span>
+                        <b style="color:#6ee7b7;margin-left:6px">${m.es_pick_oficial && AGENTE_MKT_TAB !== "RESUMEN" ? "⭐ " : ""}${esc(fmtEs(m.seleccion))}</b>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <span class="mut" style="font-size:12px">Prob. <b class="pos">${fmtPct(m.probabilidad)}</b></span>
+                        <span class="odds-pill">@${fmtCuota(m.cuota_ejecutable)}</span>
+                        <button class="btn btn-xs ${inCar ? "btn-acc" : "btn-ok"}" onclick="toggleCarrito('${esc(m.partido)}','${esc(m.mercado)}','${esc(m.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Agregar"}</button>
+                      </div>
+                    </div>
+                    ${nota ? `<div style="font-size:12.5px;color:var(--txt2)">${esc(fmtEs(nota))}</div>` : ""}
+                    ${m.riesgo ? `<div class="mut" style="font-size:11.5px">⚠️ Riesgo: ${esc(fmtEs(m.riesgo))}</div>` : ""}
+                  </div>`;
+              }).join("")}
+            </div>
+          </div>
+        `).join("");
+      };
 
       $("main-stage").innerHTML = `
         <div class="card">
           <div class="card-hdr">
-            <h3>🤖 Agente Analista IA</h3>
-            <span class="tag ${AGENTE_LOADING ? "warn" : (d?.ok ? "ok" : "info")}">${AGENTE_LOADING ? "⏳ Calculando..." : (d?.ok ? (d.from_cache ? "✓ Caché instantáneo" : `${aud?.activa ? "✓ Consejo Doble IA" : "✓ Verificado"}${d.duracion_seg != null ? ` · ${d.duracion_seg}s` : ""}`) : "Listo")}</span>
+            <h3>🤖 Agente Analista · ${esc(ligaLbl)}</h3>
+            <span class="tag ${AGENTE_LOADING ? "warn" : (ligaYaAnalizada ? "ok" : "info")}">${AGENTE_LOADING ? "⏳ Analizando..." : (ligaYaAnalizada ? (d.from_cache ? "✓ Listo" : `✓ Listo${d.duracion_seg != null ? ` · ${d.duracion_seg}s` : ""}`) : "Listo")}</span>
           </div>
           <div class="card-pad" style="display:flex;flex-direction:column;gap:10px">
-            ${Object.keys(provs).length ? `
+            ${ligasDisp.length > 1 ? `
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-                <span class="mut" style="font-size:11px;font-weight:700">CEREBROS:</span>
-                ${Object.entries(provs).map(([k, v]) => `
-                  <span class="tag ${v.disponible ? "ok" : "mut"}" style="font-size:10.5px">${v.disponible ? "●" : "○"} ${esc(v.etiqueta)}</span>
+                <button class="btn btn-xs ${LIGA_FILTRO==="TODAS" ? "btn-ok" : "btn-ghost"}" onclick="seleccionarLiga('TODAS')">🌍 Todas (${cardsHoy.length})</button>
+                ${ligasDisp.map(l => `
+                  <button class="btn btn-xs ${LIGA_FILTRO===l.slug ? "btn-ok" : "btn-ghost"}" onclick="seleccionarLiga('${l.slug}')">${ligaImg(l.slug, 13)} ${esc(l.nombre)} (${l.cnt})</button>
                 `).join("")}
               </div>
             ` : ""}
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-              <span class="mut" style="font-size:11px;font-weight:700">MODO:</span>
-              ${modos.map(([id, lbl]) => `
-                <button class="btn btn-xs ${AGENTE_MODO===id ? "btn-acc" : "btn-ghost"}" onclick="AGENTE_MODO='${id}';consultarAgenteIA(false)">${lbl}</button>
-              `).join("")}
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-              <span class="mut" style="font-size:11px;font-weight:700">PERFIL:</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
               ${perfiles.map(([id, lbl]) => `
                 <button class="btn btn-xs ${AGENTE_PERFIL===id ? "btn-ok" : "btn-ghost"}" onclick="AGENTE_PERFIL='${id}';consultarAgenteIA(false)">${lbl}</button>
               `).join("")}
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <input type="text" style="flex:1;min-width:220px" value="${esc(AGENTE_PROMPT)}"
-                     placeholder="Petición opcional (ej: Ármame una triple segura sin hándicaps o solo Más de 2.5)..."
+                     placeholder="Petición opcional (ej: prioriza Más de 2.5 o córners en esta liga)..."
                      oninput="AGENTE_PROMPT=this.value"
                      onkeydown="if(event.key==='Enter')consultarAgenteIA(true)">
-              <button class="btn btn-ok" ${AGENTE_LOADING ? "disabled" : ""} onclick="consultarAgenteIA(true)">✨ Generar Picks</button>
+              <button class="btn btn-ok" ${AGENTE_LOADING ? "disabled" : ""} onclick="consultarAgenteIA(true)">✨ Analizar ${esc(ligaLbl)}</button>
             </div>
-            ${rend && (rend.total > 0) ? `
-              <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;padding-top:4px;border-top:1px solid rgba(31,43,64,.55)">
-                <span class="mut">Historial Agente: <b style="color:#fff">${rend.ganadas}G - ${rend.perdidas}P</b> (${rend.pendientes} pend.${rend.acierto_pct != null ? ` · <b class="pos">${rend.acierto_pct}%</b>` : ""})</span>
-                ${rendCons && rendCons.total > 0 ? `<span class="mut">Consenso Doble IA: <b style="color:#6ee7b7">${rendCons.ganadas}G - ${rendCons.perdidas}P</b>${rendCons.acierto_pct != null ? ` (${rendCons.acierto_pct}%)` : ""}</span>` : ""}
-              </div>
-            ` : ""}
           </div>
         </div>
 
@@ -2133,10 +2492,10 @@
           <div class="card card-pad" style="padding:24px 20px;display:flex;flex-direction:column;gap:14px">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
               <div style="display:flex;align-items:center;gap:10px">
-                <span style="font-size:24px">🧠</span>
+                <span style="font-size:24px">🤖</span>
                 <div>
-                  <b id="ag-stage" style="font-size:14px;color:#fff">${esc(AGENTE_PROG?.etapa || "Preparando análisis...")}</b>
-                  <div id="ag-det" class="mut" style="font-size:12px;margin-top:2px">${esc(AGENTE_PROG?.detalle || "Verificando cuotas directas reales y radar de bajas")}</div>
+                  <b id="ag-stage" style="font-size:14px;color:#fff">${esc(AGENTE_PROG?.etapa || "Preparando análisis completo...")}</b>
+                  <div id="ag-det" class="mut" style="font-size:12px;margin-top:2px">${esc(AGENTE_PROG?.detalle || "Revisando partidos, cuotas reales, bajas y todos los tipos de apuesta")}</div>
                 </div>
               </div>
               <div style="text-align:right">
@@ -2144,131 +2503,102 @@
                 <div id="ag-eta" class="mut" style="font-size:11.5px">Calculando estimado...</div>
               </div>
             </div>
-
-            <div style="background:rgba(15,23,42,.9);border:1px solid var(--brd);border-radius:999px;height:10px;overflow:hidden;position:relative">
+            <div style="background:rgba(15,23,42,.9);border:1px solid var(--brd);border-radius:999px;height:10px;overflow:hidden">
               <div id="ag-bar" style="height:100%;width:12%;background:linear-gradient(90deg,#10b981,#38bdf8);transition:width .35s ease;border-radius:999px"></div>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px">
               <span class="mut">Progreso en vivo</span>
               <b id="ag-pct" style="color:#6ee7b7">12%</b>
             </div>
-
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;padding-top:4px;border-top:1px solid rgba(31,43,64,.55)">
               <div id="ag-step-1" style="font-size:12px;color:#38bdf8"><span class="st-ico">⏳</span> 1. Partidos, cuotas y bajas</div>
-              <div id="ag-step-2" style="font-size:12px;color:var(--mut)"><span class="st-ico">○</span> 2. Agente 1 (Analista IA)</div>
-              ${AGENTE_MODO !== "auto" ? `<div id="ag-step-3" style="font-size:12px;color:var(--mut)"><span class="st-ico">○</span> 3. Agente 2 (Auditor Escéptico)</div>` : ""}
-              <div id="ag-step-4" style="font-size:12px;color:var(--mut)"><span class="st-ico">○</span> ${AGENTE_MODO !== "auto" ? "4" : "3"}. Guardrail y validación final</div>
+              <div id="ag-step-2" style="font-size:12px;color:var(--mut)"><span class="st-ico">○</span> 2. Análisis por partido y mercado</div>
+              <div id="ag-step-3" style="font-size:12px;color:var(--mut)"><span class="st-ico">○</span> 3. Verificación de riesgos y trampas</div>
+              <div id="ag-step-4" style="font-size:12px;color:var(--mut)"><span class="st-ico">○</span> 4. Bloque final sin contradicciones</div>
             </div>
           </div>
         ` : (!d ? "" : (!d.ok ? `
           <div class="alert alert-warn">${esc(d.motivo || "No se pudo generar el análisis.")}</div>
+        ` : (!ligaYaAnalizada ? `
+          <div class="card card-pad" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <div>
+              <b style="color:#fff">${esc(ligaLbl)} aún no ha sido analizada hoy.</b>
+              <div class="mut" style="font-size:12px;margin-top:2px">Analízala en un clic y sus resultados se enlazarán automáticamente con Predicciones, Mejores Picks y cada partido.</div>
+            </div>
+            <button class="btn btn-ok" onclick="consultarAgenteIA(false)">✨ Analizar ${esc(ligaLbl)}</button>
+          </div>
         ` : `
-          ${aud?.activa ? `
-            <div class="card card-pad" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;border-left:3px solid var(--ok);background:rgba(16,185,129,.06)">
-              <div style="font-size:12px">
-                <b style="color:#6ee7b7">🧠 Doble Verificación IA Activa</b>
-                <span class="mut"> · Analista: <b style="color:#fff">${esc(aud.modelo_analista)}</b> · Auditor: <b style="color:#fff">${esc(aud.modelo_auditor)}</b></span>
-              </div>
-            </div>
-          ` : ""}
-
-          ${d.resumen_jornada ? `
-            <div class="card card-pad" style="border-left:3px solid var(--acc);background:rgba(56,189,248,.06)">
-              <div style="font-size:11px;font-weight:700;color:var(--acc);text-transform:uppercase;margin-bottom:4px">Lectura de la Jornada</div>
-              <div style="color:var(--txt);line-height:1.5">${esc(fmtEs(d.resumen_jornada))}</div>
-            </div>
-          ` : ""}
-
-          <div class="split-2">
-            <div class="prop-card featured">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-                  <span class="tag ok">⭐ PICK ESTRELLA IA</span>
-                </div>
-                ${pe ? `<span class="odds-pill">@${fmtCuota(pe.cuota_ejecutable)}</span>` : ""}
-              </div>
-              ${pe ? `
-                <div>
-                  <div class="mut" style="font-size:11px">${esc(pe.liga_nombre || "")} · ${esc(pe.hora || "")}</div>
-                  <b style="font-size:15px;color:#fff">${esc(nombrePartido(pe))} — ${esc(fmtEs(pe.seleccion))}</b>
-                  <div class="mut" style="font-size:12px;margin-top:3px">${esc(fmtEs(pe.mercado))} · Prob. <b class="pos">${fmtPct(pe.probabilidad)}</b></div>
-                  <p style="margin:8px 0 4px;font-size:12.5px;color:var(--txt2)">${esc(fmtEs(pe.razon || ""))}</p>
-                  ${pe.auditoria_nota ? `<div style="font-size:11.5px;color:#93c5fd;margin-top:3px">🛡️ Auditor: ${esc(fmtEs(pe.auditoria_nota))}</div>` : ""}
-                  ${pe.riesgo ? `<div class="mut" style="font-size:11.5px;margin-top:2px">⚠️ ${esc(fmtEs(pe.riesgo))}</div>` : ""}
-                </div>
-                <div style="display:flex;gap:6px;margin-top:auto">
-                  <button class="btn btn-sm btn-ghost" onclick="abrirPartido('${esc(pe.game_id)}')">Ver partido</button>
-                  <button class="btn btn-sm btn-ok" style="flex:1;justify-content:center" onclick="toggleCarrito('${esc(pe.partido)}','${esc(pe.mercado)}','${esc(pe.seleccion)}')">${estaEnCarrito(pe.partido, pe.mercado, pe.seleccion) ? "✓ En Boleta" : "+ Agregar a Boleta"}</button>
-                </div>
-              ` : `<div class="mut">Sin selección destacada para este filtro.</div>`}
-            </div>
-
-            <div class="prop-card">
-              <div style="display:flex;justify-content:space-between;align-items:center">
-                <span class="tag info">🎟️ ${esc(fmtEs(comb?.titulo || "COMBINADA IA"))}</span>
-                ${comb ? `<span class="odds-pill">@${Number(comb.cuota_total).toFixed(2)}</span>` : ""}
-              </div>
-              ${comb ? `
-                <div style="display:flex;flex-direction:column;gap:5px">
-                  ${comb.piernas.map(pt => `
-                    <div class="leg-row">
-                      <div><b>${esc(nombrePartido(pt))}</b> · <span style="color:#6ee7b7">${esc(fmtEs(pt.seleccion))}</span> <span class="mut">(${esc(fmtEs(pt.mercado))})</span></div>
-                      <b>@${fmtCuota(pt.cuota_ejecutable)}</b>
-                    </div>`).join("")}
-                </div>
-                <div class="mut" style="font-size:12px">Prob. conjunta: <b style="color:#fff">${fmtPct(comb.probabilidad_conjunta)}</b></div>
-                ${comb.razon ? `<div style="font-size:12px;color:var(--txt2)">${esc(fmtEs(comb.razon))}</div>` : ""}
-                ${comb.auditoria_nota ? `<div style="font-size:11.5px;color:#93c5fd">🛡️ Auditor: ${esc(fmtEs(comb.auditoria_nota))}</div>` : ""}
-                <button class="btn btn-sm btn-ok" style="justify-content:center;margin-top:auto" onclick="cargarCombinadaIAEnBoleta()">+ Cargar Combinada en Boleta</button>
-              ` : `<div class="mut">No se formó una combinada válida para este filtro.</div>`}
-            </div>
+          <div class="mkt-bar">
+            ${mktTabsAg.map(([id, lbl]) => `
+              <button class="mkt-tab ${AGENTE_MKT_TAB===id?"on":""}" onclick="AGENTE_MKT_TAB='${id}';renderAgenteIA()">${lbl}</button>
+            `).join("")}
           </div>
 
-          ${sels.length ? `
-            <div class="card">
-              <div class="card-hdr">
-                <h3>🎯 Selecciones Recomendadas por el Agente (${sels.length})</h3>
-                <span class="mut" style="font-size:11px">100% cuotas reales verificadas</span>
+          ${AGENTE_MKT_TAB === "RESUMEN" ? `
+            ${d.resumen_jornada ? `
+              <div class="card card-pad" style="border-left:3px solid var(--acc);background:rgba(56,189,248,.06)">
+                <div style="font-size:11px;font-weight:700;color:var(--acc);text-transform:uppercase;margin-bottom:4px">Lectura de ${esc(ligaLbl)}</div>
+                <div style="color:var(--txt);line-height:1.5">${esc(fmtEs(d.resumen_jornada))}</div>
               </div>
-              <div class="card-pad" style="display:flex;flex-direction:column;gap:10px">
-                ${sels.map(m => {
-                  const inCar = estaEnCarrito(m.partido, m.mercado, m.seleccion);
-                  return `
-                    <div style="background:var(--bg-elev);border:1px solid var(--brd);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px">
-                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                        <div style="cursor:pointer" onclick="abrirPartido('${esc(m.game_id)}')">
-                          ${ligaImg(m.liga, 15)} <b style="color:#fff">${esc(nombrePartido(m))}</b>
-                          <span class="tag info" style="margin-left:6px">${esc(fmtEs(m.mercado))}</span>
-                          <b style="color:#6ee7b7;margin-left:6px">${esc(fmtEs(m.seleccion))}</b>
-                        </div>
-                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                          <span class="mut" style="font-size:12px">Prob. <b class="pos">${fmtPct(m.probabilidad)}</b></span>
-                          <span class="odds-pill">@${fmtCuota(m.cuota_ejecutable)}</span>
-                          <button class="btn btn-xs ${inCar ? "btn-acc" : "btn-ok"}" onclick="toggleCarrito('${esc(m.partido)}','${esc(m.mercado)}','${esc(m.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Agregar"}</button>
-                        </div>
-                      </div>
-                      <div style="font-size:12.5px;color:var(--txt2)">${esc(fmtEs(m.razon || ""))}</div>
-                      ${m.auditoria_nota ? `<div style="font-size:11.5px;color:#93c5fd">🛡️ Auditor: ${esc(fmtEs(m.auditoria_nota))}</div>` : ""}
-                      ${m.riesgo ? `<div class="mut" style="font-size:11.5px">⚠️ Riesgo: ${esc(fmtEs(m.riesgo))}</div>` : ""}
-                    </div>`;
-                }).join("")}
-              </div>
-            </div>
-          ` : ""}
+            ` : ""}
 
-          ${trampas.length ? `
-            <div class="card">
-              <div class="card-hdr"><h3>⚠️ Partidos Trampa a Evitar Hoy</h3></div>
-              <div class="card-pad" style="display:flex;flex-direction:column;gap:8px">
-                ${trampas.map(t => `
-                  <div class="alert alert-warn" style="justify-content:flex-start;gap:10px">
-                    <b>${esc(nombrePartido(t))}</b>
-                    <span>${esc(fmtEs(t.motivo))}</span>
-                  </div>`).join("")}
+            <div class="split-2">
+              <div class="prop-card featured">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+                  <span class="tag ok">⭐ PICK ESTRELLA</span>
+                  ${pe ? `<span class="odds-pill">@${fmtCuota(pe.cuota_ejecutable)}</span>` : ""}
+                </div>
+                ${pe ? `
+                  <div>
+                    <div class="mut" style="font-size:11px">${esc(pe.liga_nombre || "")} · ${esc(pe.hora || "")}</div>
+                    <b style="font-size:15px;color:#fff">${esc(nombrePartido(pe))} — ${esc(fmtEs(pe.seleccion))}</b>
+                    <div class="mut" style="font-size:12px;margin-top:3px">${esc(fmtEs(pe.mercado))} · Prob. <b class="pos">${fmtPct(pe.probabilidad)}</b></div>
+                    <p style="margin:8px 0 4px;font-size:12.5px;color:var(--txt2)">${esc(fmtEs(pe.razon || ""))}</p>
+                    ${pe.riesgo ? `<div class="mut" style="font-size:11.5px;margin-top:2px">⚠️ ${esc(fmtEs(pe.riesgo))}</div>` : ""}
+                  </div>
+                  <div style="display:flex;gap:6px;margin-top:auto">
+                    <button class="btn btn-sm btn-ghost" onclick="abrirPartido('${esc(pe.game_id)}')">Ver partido</button>
+                    <button class="btn btn-sm btn-ok" style="flex:1;justify-content:center" onclick="toggleCarrito('${esc(pe.partido)}','${esc(pe.mercado)}','${esc(pe.seleccion)}')">${estaEnCarrito(pe.partido, pe.mercado, pe.seleccion) ? "✓ En Boleta" : "+ Agregar a Boleta"}</button>
+                  </div>
+                ` : `<div class="mut">Sin selección destacada para ${esc(ligaLbl)}.</div>`}
+              </div>
+
+              <div class="prop-card">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                  <span class="tag info">🎟️ ${esc(fmtEs(comb?.titulo || "COMBINADA RECOMENDADA"))}</span>
+                  ${comb ? `<span class="odds-pill">@${Number(comb.cuota_total).toFixed(2)}</span>` : ""}
+                </div>
+                ${comb ? `
+                  <div style="display:flex;flex-direction:column;gap:5px">
+                    ${(comb.piernas || []).map(pt => `
+                      <div class="leg-row">
+                        <div><b>${esc(nombrePartido(pt))}</b> · <span style="color:#6ee7b7">${esc(fmtEs(pt.seleccion))}</span> <span class="mut">(${esc(fmtEs(pt.mercado))})</span></div>
+                        <b>@${fmtCuota(pt.cuota_ejecutable)}</b>
+                      </div>`).join("")}
+                  </div>
+                  <div class="mut" style="font-size:12px">Prob. conjunta: <b style="color:#fff">${fmtPct(comb.probabilidad_conjunta)}</b></div>
+                  ${comb.razon ? `<div style="font-size:12px;color:var(--txt2)">${esc(fmtEs(comb.razon))}</div>` : ""}
+                  <button class="btn btn-sm btn-ok" style="justify-content:center;margin-top:auto" onclick="cargarCombinadaIAEnBoleta()">+ Cargar Combinada en Boleta</button>
+                ` : `<div class="mut">Se requieren al menos 2 partidos aprobados para armar combinada en ${esc(ligaLbl)}.</div>`}
               </div>
             </div>
-          ` : ""}
-        `))}
+
+            ${renderTarjetasAgrupadasPorLiga(sels, "1 selección principal por partido")}
+
+            ${trampas.length ? `
+              <div class="card">
+                <div class="card-hdr"><h3>⚠️ Partidos a Evitar Hoy (${trampas.length})</h3></div>
+                <div class="card-pad" style="display:flex;flex-direction:column;gap:8px">
+                  ${trampas.map(t => `
+                    <div class="alert alert-warn" style="justify-content:flex-start;gap:10px">
+                      <b>${esc(nombrePartido(t))}</b>
+                      <span>${esc(fmtEs(t.motivo))}</span>
+                    </div>`).join("")}
+                </div>
+              </div>
+            ` : ""}
+          ` : renderTarjetasAgrupadasPorLiga(itemsMktTab, "Filtro conjunto por tipo de apuesta")}
+        `)))}
       `;
     }
 
