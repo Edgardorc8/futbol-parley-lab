@@ -532,11 +532,156 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             fecha TEXT,
             created_at TEXT NOT NULL
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS auditoria_banca (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            banca_anterior REAL NOT NULL,
+            banca_nueva REAL NOT NULL,
+            motivo TEXT NOT NULL,
+            origen TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )""")
+        cols_ab = {r[1] for r in c.execute("PRAGMA table_info(auditoria_banca)").fetchall()}
+        if "user_id" not in cols_ab:
+            c.execute("ALTER TABLE auditoria_banca ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+
+        # --- Tablas Multi-Tenant SaaS (Fase 1-3) ---
+        c.execute("""CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL UNIQUE,
+            nombre TEXT NOT NULL,
+            telefono TEXT DEFAULT '',
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'user',
+            status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_login_at TEXT
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS plans (
+            code TEXT PRIMARY KEY,
+            nombre TEXT NOT NULL,
+            precio_mensual_usd REAL NOT NULL DEFAULT 0.0,
+            ai_monthly_limit INTEGER NOT NULL DEFAULT 0,
+            max_tickets_diarios INTEGER NOT NULL DEFAULT 20,
+            features_json TEXT NOT NULL DEFAULT '{}',
+            activo INTEGER NOT NULL DEFAULT 1
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS subscriptions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL UNIQUE,
+            plan_code TEXT NOT NULL DEFAULT 'basico',
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            starts_at TEXT,
+            expires_at TEXT,
+            extra_ai_credits INTEGER NOT NULL DEFAULT 0,
+            addons_json TEXT NOT NULL DEFAULT '[]',
+            approved_by INTEGER,
+            notes TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS user_risk_config (
+            user_id INTEGER PRIMARY KEY,
+            bankroll REAL NOT NULL DEFAULT 100.0,
+            cap_diario_pct REAL NOT NULL DEFAULT 0.05,
+            kelly_fraction REAL NOT NULL DEFAULT 0.25,
+            updated_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS payment_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            plan_code TEXT NOT NULL,
+            monto_usd REAL NOT NULL,
+            metodo TEXT NOT NULL,
+            referencia TEXT NOT NULL,
+            comprobante_nota TEXT DEFAULT '',
+            dias_solicitados INTEGER NOT NULL DEFAULT 30,
+            addons_solicitados_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            reviewed_by INTEGER,
+            reviewed_at TEXT,
+            rejection_reason TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS refresh_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            expires_at TEXT NOT NULL,
+            revoked_at TEXT,
+            created_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS ai_chat_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            titulo TEXT NOT NULL DEFAULT 'Consulta de jornada',
+            fecha_jornada TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS ai_chat_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            contenido TEXT NOT NULL,
+            picks_json TEXT,
+            combinada_json TEXT,
+            modelo_usado TEXT,
+            tokens_est INTEGER DEFAULT 0,
+            created_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS ai_usage_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            periodo_ym TEXT NOT NULL,
+            fecha TEXT NOT NULL,
+            session_id INTEGER,
+            costo_creditos INTEGER NOT NULL DEFAULT 1,
+            origen TEXT NOT NULL DEFAULT 'plan_quota',
+            created_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS audit_admin_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            admin_user_id INTEGER NOT NULL,
+            target_user_id INTEGER,
+            accion TEXT NOT NULL,
+            detalle_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        )""")
+
+        for p_code, p_nom, p_usd, p_ai, p_tks, p_feat in (
+            ("basico", "Plan Básico", 15.0, 15, 10, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":false,"excel":false,"combinadas_ia":false}'),
+            ("pro", "Plan Pro", 29.0, 60, 30, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":true,"excel":true,"combinadas_ia":true}'),
+            ("vip", "Plan VIP Syndicate", 59.0, 300, 100, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":true,"excel":true,"combinadas_ia":true,"alertas":true}'),
+        ):
+            c.execute(
+                """INSERT OR IGNORE INTO plans
+                   (code, nombre, precio_mensual_usd, ai_monthly_limit, max_tickets_diarios, features_json, activo)
+                   VALUES (?,?,?,?,?,?,1)""",
+                (p_code, p_nom, p_usd, p_ai, p_tks, p_feat),
+            )
+
+        # Aislamiento user_id en tablas operativas existentes
+        cols_tk2 = {r[1] for r in c.execute("PRAGMA table_info(tickets)").fetchall()}
+        if "user_id" not in cols_tk2:
+            c.execute("ALTER TABLE tickets ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+        cols_re = {r[1] for r in c.execute("PRAGMA table_info(reservas_exposicion)").fetchall()}
+        if "user_id" not in cols_re:
+            c.execute("ALTER TABLE reservas_exposicion ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+        cols_ag = {r[1] for r in c.execute("PRAGMA table_info(agente_picks)").fetchall()}
+        if "user_id" not in cols_ag:
+            c.execute("ALTER TABLE agente_picks ADD COLUMN user_id INTEGER")
+
         c.execute("CREATE INDEX IF NOT EXISTS idx_odds_game ON odds_snapshots(game_id)")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_capture_id ON odds_snapshots(capture_id) WHERE capture_id IS NOT NULL")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_snap_dedup ON odds_snapshots(game_id, mercado, seleccion, COALESCE(linea, -999.0), bookmaker, captured_at_utc) WHERE mercado IS NOT NULL")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_idemp ON tickets(idempotency_key) WHERE idempotency_key IS NOT NULL")
         c.execute("CREATE INDEX IF NOT EXISTS idx_res_exp_fecha ON reservas_exposicion(fecha, estado_reserva)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_tickets_user_fecha ON tickets(user_id, fecha)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_res_exp_user_fecha ON reservas_exposicion(user_id, fecha, estado_reserva)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_payments_user_status ON payment_records(user_id, status)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_ai_usage_user_ym ON ai_usage_ledger(user_id, periodo_ym)")
 
         # Evaluar filas de picks de manera determinista e idempotente (sin tocar resultado, cuota ni marcador)
         rows = c.execute(
@@ -711,34 +856,57 @@ def _normalizar_utc_iso(ts: str | dt.datetime | None) -> str | None:
         return None
 
 
-def _exposicion_diaria_en_conn(c: sqlite3.Connection, f_str: str) -> float:
-    """Suma exposición comprometida activa de reservas y tickets activos sin reserva duplicada."""
+def _exposicion_diaria_en_conn(c: sqlite3.Connection, f_str: str, user_id: int | None = 1) -> float:
+    """Suma exposición comprometida activa de reservas y tickets activos del usuario (sin reserva duplicada)."""
+    if user_id is None:
+        r_res = float(
+            c.execute(
+                "SELECT COALESCE(SUM(stake_reservado), 0) FROM reservas_exposicion WHERE fecha=? AND estado_reserva='ACTIVA'",
+                (f_str,),
+            ).fetchone()[0]
+            or 0.0
+        )
+        r_tk_legacy = float(
+            c.execute(
+                """SELECT COALESCE(SUM(t.stake), 0) FROM tickets t
+                   WHERE t.fecha=? AND COALESCE(t.es_activo, 1)=1 AND t.resultado='PENDIENTE'
+                     AND NOT EXISTS (
+                       SELECT 1 FROM reservas_exposicion re
+                       WHERE re.tipo_apuesta='TICKET' AND re.ref_id=t.id AND re.estado_reserva='ACTIVA'
+                     )""",
+                (f_str,),
+            ).fetchone()[0]
+            or 0.0
+        )
+        return round(r_res + r_tk_legacy, 2)
+
+    uid = int(user_id)
     r_res = float(
         c.execute(
-            "SELECT COALESCE(SUM(stake_reservado), 0) FROM reservas_exposicion WHERE fecha=? AND estado_reserva='ACTIVA'",
-            (f_str,),
+            "SELECT COALESCE(SUM(stake_reservado), 0) FROM reservas_exposicion WHERE fecha=? AND estado_reserva='ACTIVA' AND COALESCE(user_id, 1)=?",
+            (f_str, uid),
         ).fetchone()[0]
         or 0.0
     )
     r_tk_legacy = float(
         c.execute(
             """SELECT COALESCE(SUM(t.stake), 0) FROM tickets t
-               WHERE t.fecha=? AND COALESCE(t.es_activo, 1)=1 AND t.resultado='PENDIENTE'
+               WHERE t.fecha=? AND COALESCE(t.user_id, 1)=? AND COALESCE(t.es_activo, 1)=1 AND t.resultado='PENDIENTE'
                  AND NOT EXISTS (
                    SELECT 1 FROM reservas_exposicion re
                    WHERE re.tipo_apuesta='TICKET' AND re.ref_id=t.id AND re.estado_reserva='ACTIVA'
                  )""",
-            (f_str,),
+            (f_str, uid),
         ).fetchone()[0]
         or 0.0
     )
     return round(r_res + r_tk_legacy, 2)
 
 
-def exposicion_diaria(fecha: str) -> float:
+def exposicion_diaria(fecha: str, user_id: int = 1) -> float:
     f_str = str(dt.date.fromisoformat(str(fecha)))
     with _conn() as c:
-        return _exposicion_diaria_en_conn(c, f_str)
+        return _exposicion_diaria_en_conn(c, f_str, user_id=user_id)
 
 
 def reservar_exposicion_atomica(
@@ -752,8 +920,10 @@ def reservar_exposicion_atomica(
     game_id: str | None = None,
     ref_id: int | None = None,
     permitir_reduccion: bool = False,
+    user_id: int = 1,
 ) -> dict:
-    """Reserva exposición de forma atómica e idempotente en SQLite respetando el cap diario del 5%."""
+    """Reserva exposición de forma atómica e idempotente en SQLite respetando el cap diario del 5% por usuario."""
+    uid = int(user_id)
     f_str = str(dt.date.fromisoformat(str(fecha)))
     stk = GR.truncar_a_centavos(float(stake))
     if stk <= 0:
@@ -775,24 +945,24 @@ def reservar_exposicion_atomica(
                 "estado_reserva": prev["estado_reserva"],
             }
 
-        # Prevenir exposición duplicada sobre el mismo partido en apuestas simples activas o tickets activos
+        # Prevenir exposición duplicada sobre el mismo partido en apuestas simples activas o tickets activos del mismo usuario
         if tipo_apuesta == "SIMPLE" and partido_key:
             dup = c.execute(
-                "SELECT id FROM reservas_exposicion WHERE fecha=? AND partido_key=? AND tipo_apuesta='SIMPLE' AND estado_reserva='ACTIVA'",
-                (f_str, partido_key),
+                "SELECT id FROM reservas_exposicion WHERE fecha=? AND COALESCE(user_id, 1)=? AND partido_key=? AND tipo_apuesta='SIMPLE' AND estado_reserva='ACTIVA'",
+                (f_str, uid, partido_key),
             ).fetchone()
             if dup is not None:
                 return {"ok": False, "motivo": "EXPOSICION_DUPLICADA_PARTIDO", "stake_reservado": 0.0}
             tks_act = c.execute(
-                "SELECT patas_json FROM tickets WHERE fecha=? AND COALESCE(es_activo, 1)=1 AND resultado='PENDIENTE'",
-                (f_str,),
+                "SELECT patas_json FROM tickets WHERE fecha=? AND COALESCE(user_id, 1)=? AND COALESCE(es_activo, 1)=1 AND resultado='PENDIENTE'",
+                (f_str, uid),
             ).fetchall()
             for r_tk in tks_act:
                 for pt in json.loads(r_tk["patas_json"] or "[]"):
                     if str(pt.get("partido") or "") == str(partido_key) or (game_id and str(pt.get("game_id") or "") == str(game_id)):
                         return {"ok": False, "motivo": "EXPOSICION_DUPLICADA_CON_TICKET_ACTIVO", "stake_reservado": 0.0}
 
-        exp_act = _exposicion_diaria_en_conn(c, f_str)
+        exp_act = _exposicion_diaria_en_conn(c, f_str, user_id=uid)
         info_cap = GR.calcular_exposicion_disponible(bankroll, exp_act)
         disp = info_cap["exposicion_disponible"]
 
@@ -810,9 +980,9 @@ def reservar_exposicion_atomica(
 
         cur = c.execute(
             """INSERT INTO reservas_exposicion
-               (idempotency_key, fecha, partido_key, game_id, tipo_apuesta, ref_id, stake_reservado, estado_reserva, created_at)
-               VALUES (?,?,?,?,?,?,?,'ACTIVA',?)""",
-            (idempotency_key, f_str, partido_key, game_id, tipo_apuesta, ref_id, stk, ahora_utc),
+               (user_id, idempotency_key, fecha, partido_key, game_id, tipo_apuesta, ref_id, stake_reservado, estado_reserva, created_at)
+               VALUES (?,?,?,?,?,?,?,?,'ACTIVA',?)""",
+            (uid, idempotency_key, f_str, partido_key, game_id, tipo_apuesta, ref_id, stk, ahora_utc),
         )
         return {
             "ok": True,
@@ -824,7 +994,8 @@ def reservar_exposicion_atomica(
         }
 
 
-def guardar_ticket(data: dict) -> int:
+def guardar_ticket(data: dict, user_id: int | None = None) -> int:
+    uid = int(user_id if user_id is not None else (data.get("user_id") or 1))
     f_str = str(dt.date.fromisoformat(str(data["fecha"])))
     stake = GR.truncar_a_centavos(float(data.get("stake") if data.get("stake") is not None else 10.0))
     if stake <= 0:
@@ -857,7 +1028,7 @@ def guardar_ticket(data: dict) -> int:
                 return int(prev_tk["id"])
 
         if bankroll > 0 and es_activo == 1:
-            exp_actual = _exposicion_diaria_en_conn(c, f_str)
+            exp_actual = _exposicion_diaria_en_conn(c, f_str, user_id=uid)
             info_cap = GR.calcular_exposicion_disponible(bankroll, exp_actual)
             if stake > info_cap["exposicion_disponible"] + 1e-9:
                 raise ValueError(
@@ -866,11 +1037,11 @@ def guardar_ticket(data: dict) -> int:
 
         cur = c.execute(
             """INSERT INTO tickets
-               (fecha, stake, cuota_total, prob_conjunta, patas_json, resultado, beneficio, notas,
+               (user_id, fecha, stake, cuota_total, prob_conjunta, patas_json, resultado, beneficio, notas,
                 importe_devuelto, liquidado_at, regla_liquidacion_version, idempotency_key, es_activo)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
-                f_str, stake, cuota, prob, patas_str, res, ben, notas,
+                uid, f_str, stake, cuota, prob, patas_str, res, ben, notas,
                 imp_dev, ahora_utc if es_activo == 0 else None,
                 GR.REGLA_LIQUIDACION_VERSION if es_activo == 0 else None,
                 idemp_key, es_activo,
@@ -878,20 +1049,29 @@ def guardar_ticket(data: dict) -> int:
         )
         tid = int(cur.lastrowid)
         if es_activo == 1:
-            rk = idemp_key or f"ticket:{tid}"
+            rk = idemp_key or f"u{uid}:ticket:{tid}"
             p_key = "|".join(str(p.get("partido") or "") for p in patas) or f"ticket_{tid}"
             c.execute(
                 """INSERT OR IGNORE INTO reservas_exposicion
-                   (idempotency_key, fecha, partido_key, game_id, tipo_apuesta, ref_id, stake_reservado, estado_reserva, created_at)
-                   VALUES (?,?,?,NULL,'TICKET',?,?,'ACTIVA',?)""",
-                (rk, f_str, p_key, tid, stake, ahora_utc),
+                   (user_id, idempotency_key, fecha, partido_key, game_id, tipo_apuesta, ref_id, stake_reservado, estado_reserva, created_at)
+                   VALUES (?,?,?,?,NULL,'TICKET',?,?,'ACTIVA',?)""",
+                (uid, rk, f_str, p_key, tid, stake, ahora_utc),
             )
         return tid
 
 
-def listar_tickets() -> dict:
+def listar_tickets(user_id: int | None = 1) -> dict:
     with _conn() as c:
-        rows = [dict(r) for r in c.execute("SELECT * FROM tickets ORDER BY fecha DESC, id DESC").fetchall()]
+        if user_id is None:
+            rows = [dict(r) for r in c.execute("SELECT * FROM tickets ORDER BY fecha DESC, id DESC").fetchall()]
+        else:
+            rows = [
+                dict(r)
+                for r in c.execute(
+                    "SELECT * FROM tickets WHERE COALESCE(user_id, 1)=? ORDER BY fecha DESC, id DESC",
+                    (int(user_id),),
+                ).fetchall()
+            ]
     for r in rows:
         r["patas"] = json.loads(r.pop("patas_json", "[]"))
         if r.get("piernas_estado_json"):
@@ -903,14 +1083,20 @@ def listar_tickets() -> dict:
     return dict(total=len(rows), ganadas=gan, perdidas=per, pendientes=pen, beneficio=ben, tickets=rows)
 
 
-def estado_ticket(tid: int, resultado: str, notas: str = None) -> bool:
+def estado_ticket(tid: int, resultado: str, notas: str = None, user_id: int | None = None) -> bool:
     res = str(resultado or "").strip().upper()
     if res not in RESULTADOS_VALIDOS:
         raise ValueError(f"Estado de ticket inválido: {res}")
     ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
-        r = c.execute("SELECT stake, cuota_total, notas FROM tickets WHERE id=?", (int(tid),)).fetchone()
+        if user_id is None:
+            r = c.execute("SELECT stake, cuota_total, notas FROM tickets WHERE id=?", (int(tid),)).fetchone()
+        else:
+            r = c.execute(
+                "SELECT stake, cuota_total, notas FROM tickets WHERE id=? AND COALESCE(user_id, 1)=?",
+                (int(tid), int(user_id)),
+            ).fetchone()
         if not r:
             return False
         if res in GR.ESTADOS_TERMINALES:
@@ -935,10 +1121,14 @@ def estado_ticket(tid: int, resultado: str, notas: str = None) -> bool:
     return True
 
 
-def borrar_ticket(tid: int) -> bool:
+def borrar_ticket(tid: int, user_id: int | None = None) -> bool:
     ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
+        if user_id is not None:
+            own = c.execute("SELECT id FROM tickets WHERE id=? AND COALESCE(user_id, 1)=?", (int(tid), int(user_id))).fetchone()
+            if not own:
+                return False
         c.execute(
             "UPDATE reservas_exposicion SET estado_reserva='LIBERADA', released_at=? WHERE tipo_apuesta='TICKET' AND ref_id=? AND estado_reserva='ACTIVA'",
             (ahora_utc, int(tid)),

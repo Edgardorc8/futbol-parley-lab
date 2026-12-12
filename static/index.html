@@ -503,9 +503,20 @@
         <input type="text" id="busq-global" class="search-box" placeholder="🔍 Buscar equipo o liga..." oninput="BUSQ_TXT=this.value.trim().toLowerCase();renderVistaActual()">
         <button id="btn-refrescar" class="btn btn-ghost" title="Recargar jornada" onclick="cargarTodo(true)">⟳</button>
         <button class="btn btn-ghost" onclick="descargarExcel()" title="Exportar jornada a Excel">⬇ Excel</button>
+        <div id="user-pill" style="display:flex;align-items:center;gap:6px"></div>
       </div>
     </div>
   </header>
+
+  <!-- AUTH GATE / PAYWALL OVERLAY -->
+  <div id="auth-gate" class="hide" style="position:fixed;inset:0;z-index:80;background:rgba(9,14,26,.94);backdrop-filter:blur(8px);overflow:auto;padding:24px 14px;display:flex;align-items:center;justify-content:center">
+    <div id="auth-gate-card" class="card card-pad" style="max-width:560px;width:100%;border:1px solid var(--brd-hi);box-shadow:var(--shadow)"></div>
+  </div>
+
+  <!-- MODAL MI CUENTA / BANCA PRIVADA -->
+  <div id="account-modal" class="hide" style="position:fixed;inset:0;z-index:75;background:rgba(9,14,26,.82);backdrop-filter:blur(4px);overflow:auto;padding:24px 14px;display:flex;align-items:center;justify-content:center">
+    <div id="account-modal-card" class="card card-pad" style="max-width:480px;width:100%;border:1px solid var(--brd-hi)"></div>
+  </div>
 
   <!-- MAIN 3-COLUMN FOREBET DARK SHELL -->
   <div id="fb-shell" class="fb-shell">
@@ -536,6 +547,9 @@
         </button>
         <button id="nav-hist" class="side-item" onclick="irVista('hist')">
           <span class="side-item-l">📜 <span>Historial y Mis Picks</span></span>
+        </button>
+        <button id="nav-admin" class="side-item hide" onclick="irVista('admin')">
+          <span class="side-item-l">🛡️ <span>Panel Admin</span></span>
         </button>
       </div>
 
@@ -752,11 +766,67 @@
       b.innerHTML = `<span>${esc(msg)}</span><button class="btn btn-xs btn-ghost" onclick="mostrarBanner('','')">✕</button>`;
     }
 
-    async function apiJson(url, opts = {}) {
-      const r = await fetch(url, opts);
+    // =========================================================================
+    // AUTH & MULTI-TENANT SESSION STATE
+    // =========================================================================
+    let CURRENT_USER = null, AUTH_TAB = "login", BILLING_PLANS = null, MY_PAYMENTS = [];
+    let ADMIN_METRICS = null, ADMIN_USERS = [], ADMIN_PAYMENTS = [], ADMIN_AUDIT = [], ADMIN_TAB = "pagos";
+    let ADMIN_USER_FILTRO = "TODOS", ADMIN_USER_BUSQ = "", ADMIN_PAY_FILTRO = "PENDING";
+
+    function getAccessToken() { return localStorage.getItem("fpl_access_token") || ""; }
+    function getRefreshToken() { return localStorage.getItem("fpl_refresh_token") || ""; }
+    function setAuthTokens(acc, ref) {
+      if (acc) localStorage.setItem("fpl_access_token", acc);
+      else localStorage.removeItem("fpl_access_token");
+      if (ref) localStorage.setItem("fpl_refresh_token", ref);
+      else localStorage.removeItem("fpl_refresh_token");
+    }
+
+    async function _intentarRefreshToken() {
+      const ref = getRefreshToken();
+      if (!ref) return false;
+      try {
+        const r = await fetch("/api/auth/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: ref }),
+        });
+        if (!r.ok) return false;
+        const d = await r.json();
+        setAuthTokens(d.access_token, d.refresh_token);
+        CURRENT_USER = d.user || CURRENT_USER;
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function _extraerErrorMsg(d, status) {
+      if (!d) return `HTTP ${status}`;
+      if (typeof d.detail === "string") return d.detail;
+      if (d.detail && typeof d.detail === "object") return d.detail.message || d.detail.code || `HTTP ${status}`;
+      return d.motivo || `HTTP ${status}`;
+    }
+
+    async function apiJson(url, opts = {}, _retried = false) {
+      const headers = new Headers(opts.headers || {});
+      const tok = getAccessToken();
+      if (tok && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${tok}`);
+      const r = await fetch(url, { ...opts, headers });
       let d = null;
       try { d = await r.json(); } catch (_) {}
-      if (!r.ok) throw new Error(d?.detail || d?.motivo || `HTTP ${r.status}`);
+      if (r.status === 401 && !_retried && !url.startsWith("/api/auth/")) {
+        const okRef = await _intentarRefreshToken();
+        if (okRef) return apiJson(url, opts, true);
+        setAuthTokens("", "");
+        CURRENT_USER = null;
+        mostrarAuthGate();
+      }
+      if (r.status === 403 && d?.detail?.code && ["ACCOUNT_PENDING_APPROVAL", "SUBSCRIPTION_EXPIRED", "ACCOUNT_SUSPENDED"].includes(d.detail.code)) {
+        await verificarSesionInicial(false);
+        mostrarAuthGate();
+      }
+      if (!r.ok) throw new Error(_extraerErrorMsg(d, r.status));
       return d;
     }
 
@@ -842,6 +912,9 @@
       } else if (v === "hist" || v === "apos" || v === "liq") {
         renderVistaActual();
         sincronizarHistorialAuto();
+      } else if (v === "admin") {
+        renderAdminPanel();
+        cargarDatosAdmin();
       } else {
         renderVistaActual();
       }
@@ -1683,6 +1756,7 @@
       else if (VISTA === "diag") renderDiagnostico();
       else if (VISTA === "obs") renderObservacion();
       else if (VISTA === "csv") renderCsvEditor();
+      else if (VISTA === "admin") renderAdminPanel();
     }
 
     // =========================================================================
@@ -3232,9 +3306,559 @@
       `;
     }
 
-    function descargarExcel() {
+    async function descargarExcel() {
       const f = $("fecha-sel").value || JORNADA?.fecha || "";
-      window.open(`/api/excel` + (f ? `?fecha=${encodeURIComponent(f)}` : ""), "_blank");
+      const url = `/api/excel` + (f ? `?fecha=${encodeURIComponent(f)}` : "");
+      try {
+        const r = await fetch(url, { headers: { Authorization: `Bearer ${getAccessToken()}` } });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const blob = await r.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `futbol_${(f || "jornada").replace(/-/g, "")}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } catch (err) {
+        mostrarBanner("alert-bad", `No se pudo descargar el Excel: ${err.message}`);
+      }
+    }
+
+    // =========================================================================
+    // UI MULTI-TENANT: AUTH, ESPERA DE APROBACIÓN, REPORTAR PAGO Y PANEL ADMIN
+    // =========================================================================
+    function renderHeaderUsuario() {
+      const pill = $("user-pill");
+      const navAdm = $("nav-admin");
+      if (!pill) return;
+      if (!CURRENT_USER) {
+        pill.innerHTML = `<button class="btn btn-xs btn-ok" onclick="mostrarAuthGate()">Entrar</button>`;
+        if (navAdm) navAdm.classList.add("hide");
+        return;
+      }
+      const esAdm = CURRENT_USER.role === "admin";
+      if (navAdm) navAdm.classList.toggle("hide", !esAdm);
+      const planLbl = esAdm ? "ADMIN" : String(CURRENT_USER.subscription?.plan_code || "BASICO").toUpperCase();
+      pill.innerHTML = `
+        <span class="tag ${esAdm ? "purp" : "ok"}" style="font-size:11px">${esc(planLbl)}</span>
+        <button class="btn btn-xs btn-ghost" onclick="abrirModalCuenta()" title="Mi cuenta, suscripción y banca">${esc(CURRENT_USER.nombre)} · ${fmtUsd(CURRENT_USER.bankroll)}</button>
+        ${esAdm ? `<button class="btn btn-xs btn-acc" onclick="irVista('admin')">🛡️ Admin</button>` : ""}
+        <button class="btn btn-xs btn-ghost" onclick="cerrarSesion()" title="Cerrar sesión">Salir</button>
+      `;
+    }
+
+    function mostrarAuthGate() {
+      const g = $("auth-gate");
+      if (!g) return;
+      g.classList.remove("hide");
+      g.style.display = "flex";
+      renderAuthGate();
+    }
+
+    function ocultarAuthGate() {
+      const g = $("auth-gate");
+      if (!g) return;
+      g.classList.add("hide");
+      g.style.display = "none";
+    }
+
+    async function cargarPlanesYMisPagos() {
+      try { BILLING_PLANS = await fetch("/api/billing/plans").then(r => r.json()); } catch (_) {}
+      if (getAccessToken()) {
+        try {
+          const mp = await apiJson("/api/billing/my_payments");
+          MY_PAYMENTS = mp.payments || [];
+        } catch (_) {}
+      }
+      renderAuthGate();
+    }
+
+    function renderAuthGate() {
+      const box = $("auth-gate-card");
+      if (!box) return;
+      if (!CURRENT_USER) {
+        const planes = BILLING_PLANS?.planes || [
+          { code: "basico", nombre: "Plan Básico", precio_mensual_usd: 15 },
+          { code: "pro", nombre: "Plan Pro", precio_mensual_usd: 29 },
+          { code: "vip", nombre: "Plan VIP Syndicate", precio_mensual_usd: 59 },
+        ];
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <div>
+              <h2 style="margin:0;font-size:18px">⚽ Fútbol Parley Lab V3</h2>
+              <div class="mut" style="font-size:12px">Plataforma de análisis cuantitativo · Acceso por suscripción</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;margin-bottom:14px">
+            <button class="btn ${AUTH_TAB === "login" ? "btn-ok" : "btn-ghost"}" style="flex:1;justify-content:center" onclick="AUTH_TAB='login';renderAuthGate()">Iniciar Sesión</button>
+            <button class="btn ${AUTH_TAB === "register" ? "btn-ok" : "btn-ghost"}" style="flex:1;justify-content:center" onclick="AUTH_TAB='register';renderAuthGate()">Crear Cuenta</button>
+          </div>
+          <div id="auth-msg" class="hide" style="margin-bottom:10px"></div>
+          ${AUTH_TAB === "login" ? `
+            <form onsubmit="event.preventDefault();enviarLogin()" style="display:flex;flex-direction:column;gap:10px">
+              <label style="font-size:12px">Correo electrónico<input id="in-login-email" type="email" required class="search-box" style="width:100%;margin-top:4px" placeholder="tu@correo.com"></label>
+              <label style="font-size:12px">Contraseña<input id="in-login-pass" type="password" required class="search-box" style="width:100%;margin-top:4px" placeholder="••••••••"></label>
+              <button id="btn-login-sub" type="submit" class="btn btn-ok" style="justify-content:center;padding:9px">Entrar al sistema</button>
+            </form>
+          ` : `
+            <form onsubmit="event.preventDefault();enviarRegistro()" style="display:flex;flex-direction:column;gap:9px">
+              <label style="font-size:12px">Nombre completo<input id="in-reg-nom" type="text" required minlength="2" class="search-box" style="width:100%;margin-top:4px" placeholder="Ej. Juan Pérez"></label>
+              <div class="split-2">
+                <label style="font-size:12px">Correo<input id="in-reg-email" type="email" required class="search-box" style="width:100%;margin-top:4px" placeholder="tu@correo.com"></label>
+                <label style="font-size:12px">Teléfono / WhatsApp<input id="in-reg-tel" type="text" class="search-box" style="width:100%;margin-top:4px" placeholder="0414..."></label>
+              </div>
+              <div class="split-2">
+                <label style="font-size:12px">Contraseña (mín. 8)<input id="in-reg-pass" type="password" required minlength="8" class="search-box" style="width:100%;margin-top:4px"></label>
+                <label style="font-size:12px">Banca inicial ($)<input id="in-reg-banca" type="number" min="1" step="0.01" value="100" class="search-box" style="width:100%;margin-top:4px"></label>
+              </div>
+              <label style="font-size:12px">Plan solicitado
+                <select id="in-reg-plan" class="search-box" style="width:100%;margin-top:4px">
+                  ${planes.map(p => `<option value="${esc(p.code)}">${esc(p.nombre)} — $${Number(p.precio_mensual_usd).toFixed(2)}/mes</option>`).join("")}
+                </select>
+              </label>
+              <div class="alert warn" style="font-size:11.5px">ℹ️ Al registrarte tu cuenta quedará <b>en espera de aprobación</b> hasta que reportes tu pago y el administrador la active.</div>
+              <button id="btn-reg-sub" type="submit" class="btn btn-ok" style="justify-content:center;padding:9px">Registrarme y continuar</button>
+            </form>
+          `}
+        `;
+        return;
+      }
+
+      // Usuario autenticado pero sin acceso activo (PENDING_APPROVAL o EXPIRED)
+      const st = CURRENT_USER.status;
+      const planes = BILLING_PLANS?.planes || [];
+      const addons = BILLING_PLANS?.addons || [];
+      const metodos = BILLING_PLANS?.metodos_pago || ["PAGO_MOVIL", "BINANCE", "ZELLE", "TRANSFERENCIA"];
+      const titulo = st === "PENDING_APPROVAL" ? "⏳ Cuenta en Espera de Aprobación" : "⚠️ Suscripción Vencida / Inactiva";
+      const desc = st === "PENDING_APPROVAL"
+        ? "Tu cuenta fue creada correctamente. Reporta tu comprobante de pago para que el administrador active tu acceso."
+        : "Tu período de suscripción expiró. Reporta tu renovación abajo para reactivar el acceso inmediato.";
+
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px">
+          <div>
+            <h2 style="margin:0;font-size:17px">${titulo}</h2>
+            <div class="mut" style="font-size:12px">${esc(CURRENT_USER.nombre)} (${esc(CURRENT_USER.email)})</div>
+          </div>
+          <button class="btn btn-xs btn-ghost" onclick="cerrarSesion()">Cerrar sesión</button>
+        </div>
+        <div class="alert ${st === "PENDING_APPROVAL" ? "warn" : "bad"}" style="margin-bottom:12px;font-size:12px">${desc}</div>
+        <div id="pay-msg" class="hide" style="margin-bottom:10px"></div>
+
+        <form onsubmit="event.preventDefault();enviarReportePago()" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
+          <div class="split-2">
+            <label style="font-size:12px">Plan
+              <select id="pay-plan" class="search-box" style="width:100%;margin-top:3px" onchange="actualizarMontoPlanDefault()">
+                ${planes.map(p => `<option value="${esc(p.code)}" data-precio="${p.precio_mensual_usd}" ${CURRENT_USER.subscription?.plan_code === p.code ? "selected" : ""}>${esc(p.nombre)} ($${Number(p.precio_mensual_usd).toFixed(2)})</option>`).join("")}
+              </select>
+            </label>
+            <label style="font-size:12px">Método de pago
+              <select id="pay-metodo" class="search-box" style="width:100%;margin-top:3px">
+                ${metodos.map(m => `<option value="${esc(m)}">${esc(m.replace("_", " "))}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          <div class="split-2">
+            <label style="font-size:12px">Monto pagado (USD)<input id="pay-monto" type="number" min="1" step="0.01" required value="${planes.find(p => p.code === CURRENT_USER.subscription?.plan_code)?.precio_mensual_usd || 15}" class="search-box" style="width:100%;margin-top:3px"></label>
+            <label style="font-size:12px">N° Referencia / Hash<input id="pay-ref" type="text" required minlength="3" class="search-box" style="width:100%;margin-top:3px" placeholder="Ej. 00482910"></label>
+          </div>
+          ${addons.length ? `
+            <div style="font-size:11.5px">
+              <div class="mut" style="margin-bottom:4px">Add-ons adicionales solicitados (opcional):</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px">
+                ${addons.map(a => `<label style="display:inline-flex;align-items:center;gap:4px;background:var(--panel2);padding:3px 7px;border-radius:6px;border:1px solid var(--brd)"><input type="checkbox" class="pay-addon-chk" value="${esc(a.code)}"> ${esc(a.nombre)}</label>`).join("")}
+              </div>
+            </div>` : ""}
+          <label style="font-size:12px">Nota / Banco origen<input id="pay-nota" type="text" class="search-box" style="width:100%;margin-top:3px" placeholder="Ej. Banco Mercantil / USDT TRC20"></label>
+          <div style="display:flex;gap:8px;margin-top:4px">
+            <button type="submit" class="btn btn-ok" style="flex:1;justify-content:center">📤 Enviar Reporte de Pago</button>
+            <button type="button" class="btn btn-acc" onclick="recheckAcceso()">↻ Verificar Aprobación</button>
+          </div>
+        </form>
+
+        ${MY_PAYMENTS.length ? `
+          <div style="border-top:1px solid var(--brd);padding-top:10px">
+            <div class="side-sec-lbl" style="margin-bottom:6px">Mis Pagos Reportados</div>
+            <div style="max-height:130px;overflow:auto;display:flex;flex-direction:column;gap:4px">
+              ${MY_PAYMENTS.map(p => `
+                <div style="display:flex;justify-content:space-between;font-size:11.5px;background:var(--bg-elev);padding:6px 8px;border-radius:6px">
+                  <span><b>${esc(p.plan_code.toUpperCase())}</b> · ${esc(p.metodo)} · Ref ${esc(p.referencia)}</span>
+                  <span>$${Number(p.monto_usd).toFixed(2)} · <span class="tag ${p.status === "APPROVED" ? "ok" : p.status === "REJECTED" ? "bad" : "warn"}">${esc(p.status)}</span></span>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        ` : ""}
+      `;
+    }
+
+    function actualizarMontoPlanDefault() {
+      const sel = $("pay-plan"), inp = $("pay-monto");
+      if (!sel || !inp) return;
+      const opt = sel.options[sel.selectedIndex];
+      if (opt?.dataset?.precio) inp.value = opt.dataset.precio;
+    }
+
+    async function enviarLogin() {
+      const msg = $("auth-msg");
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: $("in-login-email").value, password: $("in-login-pass").value }),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(_extraerErrorMsg(d, res.status));
+        setAuthTokens(d.access_token, d.refresh_token);
+        CURRENT_USER = d.user;
+        renderHeaderUsuario();
+        if (CURRENT_USER.acceso_activo) {
+          ocultarAuthGate();
+          await cargarTodo(false);
+        } else {
+          await cargarPlanesYMisPagos();
+          mostrarAuthGate();
+        }
+      } catch (e) {
+        if (msg) { msg.className = "alert bad"; msg.textContent = e.message; }
+      }
+    }
+
+    async function enviarRegistro() {
+      const msg = $("auth-msg");
+      try {
+        const res = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            nombre: $("in-reg-nom").value,
+            email: $("in-reg-email").value,
+            telefono: $("in-reg-tel").value,
+            password: $("in-reg-pass").value,
+            bankroll: parseFloat($("in-reg-banca").value || "100"),
+            plan_solicitado: $("in-reg-plan").value,
+          }),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(_extraerErrorMsg(d, res.status));
+        // Auto-login para mostrar inmediatamente la pantalla de reporte de pago
+        const r2 = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: $("in-reg-email").value, password: $("in-reg-pass").value }),
+        });
+        const d2 = await r2.json();
+        if (r2.ok) {
+          setAuthTokens(d2.access_token, d2.refresh_token);
+          CURRENT_USER = d2.user;
+          renderHeaderUsuario();
+          await cargarPlanesYMisPagos();
+          renderAuthGate();
+        } else if (msg) {
+          msg.className = "alert ok";
+          msg.textContent = d.message || "Registro exitoso.";
+        }
+      } catch (e) {
+        if (msg) { msg.className = "alert bad"; msg.textContent = e.message; }
+      }
+    }
+
+    async function enviarReportePago() {
+      const msg = $("pay-msg");
+      const addons = Array.from(document.querySelectorAll(".pay-addon-chk:checked")).map(x => x.value);
+      try {
+        await apiJson("/api/billing/report_payment", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            plan_code: $("pay-plan").value,
+            metodo: $("pay-metodo").value,
+            monto_usd: parseFloat($("pay-monto").value),
+            referencia: $("pay-ref").value,
+            comprobante_nota: $("pay-nota").value,
+            dias_solicitados: 30,
+            addons_solicitados: addons,
+          }),
+        });
+        await cargarPlanesYMisPagos();
+        const m2 = $("pay-msg");
+        if (m2) { m2.className = "alert ok"; m2.textContent = "✅ Pago reportado. El administrador lo revisará para activar tu cuenta."; }
+      } catch (e) {
+        if (msg) { msg.className = "alert bad"; msg.textContent = e.message; }
+      }
+    }
+
+    async function recheckAcceso() {
+      await verificarSesionInicial(false);
+      if (CURRENT_USER?.acceso_activo) {
+        ocultarAuthGate();
+        await cargarTodo(false);
+      } else {
+        await cargarPlanesYMisPagos();
+      }
+    }
+
+    async function cerrarSesion() {
+      const ref = getRefreshToken();
+      if (ref) fetch("/api/auth/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: ref }) }).catch(() => {});
+      setAuthTokens("", "");
+      CURRENT_USER = null;
+      JORNADA = null; HIST = null; CENTRO = null;
+      renderHeaderUsuario();
+      await cargarPlanesYMisPagos();
+      mostrarAuthGate();
+    }
+
+    function abrirModalCuenta() {
+      if (!CURRENT_USER) return;
+      const m = $("account-modal"), card = $("account-modal-card");
+      m.classList.remove("hide");
+      m.style.display = "flex";
+      const sub = CURRENT_USER.subscription || {};
+      const exp = sub.expires_at ? sub.expires_at.slice(0, 10) : "Sin vencimiento";
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+          <h3 style="margin:0">👤 Mi Cuenta y Banca Privada</h3>
+          <button class="btn btn-xs btn-ghost" onclick="$('account-modal').classList.add('hide');$('account-modal').style.display='none'">✕</button>
+        </div>
+        <div class="kpi-row" style="margin-bottom:12px">
+          <div class="kpi-box"><div class="k-l">Plan</div><div class="k-v" style="font-size:15px">${esc((sub.plan_nombre || sub.plan_code || "Básico").toUpperCase())}</div></div>
+          <div class="kpi-box"><div class="k-l">Vence</div><div class="k-v" style="font-size:14px">${esc(exp)}</div></div>
+          <div class="kpi-box"><div class="k-l">Créditos IA Extra</div><div class="k-v" style="font-size:15px">${sub.extra_ai_credits ?? 0}</div></div>
+        </div>
+        <form onsubmit="event.preventDefault();guardarMiBanca()" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
+          <label style="font-size:12px">Mi Banca Personal ($ USD) — Solo afecta tu cálculo Kelly y tu límite diario del 5%
+            <input id="inp-mi-banca" type="number" min="1" max="1000000" step="0.01" value="${Number(CURRENT_USER.bankroll || 100).toFixed(2)}" class="search-box" style="width:100%;margin-top:4px">
+          </label>
+          <button type="submit" class="btn btn-ok" style="justify-content:center">💾 Actualizar mi banca</button>
+        </form>
+        <div class="mut" style="font-size:11.5px">Add-ons activos: ${(sub.addons || []).length ? esc(sub.addons.join(", ")) : "Ninguno"}</div>
+      `;
+    }
+
+    async function guardarMiBanca() {
+      const val = parseFloat($("inp-mi-banca").value);
+      try {
+        await apiJson("/api/user/banca", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bankroll: val, confirmado: true }),
+        });
+        CURRENT_USER.bankroll = val;
+        $("account-modal").classList.add("hide");
+        $("account-modal").style.display = "none";
+        renderHeaderUsuario();
+        await cargarTodo(false);
+        mostrarBanner("alert-ok", `Tu banca personal se actualizó a ${fmtUsd(val)}.`);
+      } catch (e) {
+        mostrarBanner("alert-bad", e.message);
+      }
+    }
+
+    async function cargarDatosAdmin() {
+      if (CURRENT_USER?.role !== "admin") return;
+      try {
+        const [met, usrs, pays, aud] = await Promise.all([
+          apiJson("/api/admin/metrics"),
+          apiJson(`/api/admin/users?status=${encodeURIComponent(ADMIN_USER_FILTRO)}&q=${encodeURIComponent(ADMIN_USER_BUSQ)}`),
+          apiJson(`/api/admin/payments?status=${encodeURIComponent(ADMIN_PAY_FILTRO)}`),
+          apiJson("/api/admin/audit?limit=40"),
+        ]);
+        ADMIN_METRICS = met;
+        ADMIN_USERS = usrs.users || [];
+        ADMIN_PAYMENTS = pays.payments || [];
+        ADMIN_AUDIT = aud.logs || [];
+      } catch (e) {
+        mostrarBanner("alert-bad", `Error cargando panel admin: ${e.message}`);
+      }
+      renderAdminPanel();
+    }
+
+    function renderAdminPanel() {
+      if (CURRENT_USER?.role !== "admin") {
+        $("main-stage").innerHTML = `<div class="card card-pad">Acceso restringido a administradores.</div>`;
+        return;
+      }
+      const m = ADMIN_METRICS || { usuarios: {} };
+      const u = m.usuarios || {};
+      $("main-stage").innerHTML = `
+        <div class="card card-pad" style="display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <h3 style="margin:0">🛡️ Panel Administrativo — Suscripciones y Cobros</h3>
+            <button class="btn btn-xs btn-ghost" onclick="cargarDatosAdmin()">⟳ Actualizar</button>
+          </div>
+          <div class="kpi-row">
+            <div class="kpi-box"><div class="k-l">Suscriptores Activos</div><div class="k-v pos">${u.activos ?? 0}</div><div class="k-s">Por vencer (3d): ${u.por_vencer_3d ?? 0}</div></div>
+            <div class="kpi-box"><div class="k-l">En Espera Aprobación</div><div class="k-v" style="color:var(--warn)">${u.pendientes ?? 0}</div><div class="k-s">Pagos pendientes: ${m.pagos_pendientes ?? 0}</div></div>
+            <div class="kpi-box"><div class="k-l">Vencidos / Mora</div><div class="k-v neg">${u.vencidos ?? 0}</div><div class="k-s">Suspendidos: ${u.suspendidos ?? 0}</div></div>
+            <div class="kpi-box"><div class="k-l">Ingresos Mes / Total</div><div class="k-v pos">${fmtUsd(m.ingresos_usd_mes ?? 0)}</div><div class="k-s">Total: ${fmtUsd(m.ingresos_usd_total ?? 0)} · IA mes: ${m.consultas_ia_mes ?? 0}</div></div>
+          </div>
+
+          <div class="pill-tabs">
+            <button class="pill-tab ${ADMIN_TAB === "pagos" ? "on" : ""}" onclick="ADMIN_TAB='pagos';renderAdminPanel()">💳 Pagos por Revisar (${ADMIN_PAYMENTS.length})</button>
+            <button class="pill-tab ${ADMIN_TAB === "usuarios" ? "on" : ""}" onclick="ADMIN_TAB='usuarios';renderAdminPanel()">👥 Suscriptores (${ADMIN_USERS.length})</button>
+            <button class="pill-tab ${ADMIN_TAB === "auditoria" ? "on" : ""}" onclick="ADMIN_TAB='auditoria';renderAdminPanel()">📋 Auditoría</button>
+          </div>
+
+          ${ADMIN_TAB === "pagos" ? `
+            <div style="display:flex;gap:8px;align-items:center">
+              <select class="search-box" onchange="ADMIN_PAY_FILTRO=this.value;cargarDatosAdmin()">
+                <option value="PENDING" ${ADMIN_PAY_FILTRO==="PENDING"?"selected":""}>Pendientes</option>
+                <option value="TODOS" ${ADMIN_PAY_FILTRO==="TODOS"?"selected":""}>Todos</option>
+                <option value="APPROVED" ${ADMIN_PAY_FILTRO==="APPROVED"?"selected":""}>Aprobados</option>
+                <option value="REJECTED" ${ADMIN_PAY_FILTRO==="REJECTED"?"selected":""}>Rechazados</option>
+              </select>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px">
+              ${ADMIN_PAYMENTS.length ? ADMIN_PAYMENTS.map(p => `
+                <div class="card card-pad" style="background:var(--bg-elev);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+                  <div>
+                    <div><b>${esc(p.user_nombre)}</b> (${esc(p.user_email)}) · <span class="tag info">${esc(p.plan_code.toUpperCase())}</span></div>
+                    <div class="mut" style="font-size:11.5px">$${Number(p.monto_usd).toFixed(2)} · ${esc(p.metodo)} · Ref: <b>${esc(p.referencia)}</b> · ${p.dias_solicitados} días ${p.comprobante_nota ? `· "${esc(p.comprobante_nota)}"` : ""}</div>
+                  </div>
+                  <div style="display:flex;gap:6px;align-items:center">
+                    <span class="tag ${p.status==="APPROVED"?"ok":p.status==="REJECTED"?"bad":"warn"}">${esc(p.status)}</span>
+                    ${p.status === "PENDING" ? `
+                      <button class="btn btn-xs btn-ok" onclick="adminRevisarPago(${p.id}, true)">✓ Aprobar y Activar</button>
+                      <button class="btn btn-xs btn-ghost" style="border-color:var(--bad);color:var(--bad)" onclick="adminRevisarPago(${p.id}, false)">✕ Rechazar</button>
+                    ` : ""}
+                  </div>
+                </div>
+              `).join("") : `<div class="mut">No hay pagos en este filtro.</div>`}
+            </div>
+          ` : ADMIN_TAB === "usuarios" ? `
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <select class="search-box" onchange="ADMIN_USER_FILTRO=this.value;cargarDatosAdmin()">
+                <option value="TODOS" ${ADMIN_USER_FILTRO==="TODOS"?"selected":""}>Todos</option>
+                <option value="PENDING_APPROVAL" ${ADMIN_USER_FILTRO==="PENDING_APPROVAL"?"selected":""}>Pendientes de aprobación</option>
+                <option value="ACTIVE" ${ADMIN_USER_FILTRO==="ACTIVE"?"selected":""}>Activos</option>
+                <option value="EXPIRED" ${ADMIN_USER_FILTRO==="EXPIRED"?"selected":""}>Vencidos / Mora</option>
+                <option value="SUSPENDED" ${ADMIN_USER_FILTRO==="SUSPENDED"?"selected":""}>Suspendidos</option>
+              </select>
+              <input class="search-box" placeholder="Buscar correo o nombre..." value="${esc(ADMIN_USER_BUSQ)}" onchange="ADMIN_USER_BUSQ=this.value;cargarDatosAdmin()">
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px">
+              ${ADMIN_USERS.map(usr => `
+                <div class="card card-pad" style="background:var(--bg-elev);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+                  <div>
+                    <div><b>${esc(usr.nombre)}</b> (${esc(usr.email)}) <span class="tag ${usr.status==="ACTIVE"?"ok":usr.status==="PENDING_APPROVAL"?"warn":"bad"}">${esc(usr.status)}</span> <span class="tag mut">${esc((usr.plan_code||"basico").toUpperCase())}</span></div>
+                    <div class="mut" style="font-size:11.5px">Vence: ${usr.expires_at ? esc(usr.expires_at.slice(0,10)) : "—"} · Banca: ${fmtUsd(usr.bankroll)} · IA mes: ${usr.ai_usado_mes}/${usr.ai_monthly_limit} (+${usr.extra_ai_credits} extra) · Tickets: ${usr.total_tickets}</div>
+                  </div>
+                  ${usr.role !== "admin" ? `
+                    <div style="display:flex;gap:5px;flex-wrap:wrap">
+                      <button class="btn btn-xs btn-ok" onclick="adminActivarUsuario(${usr.id}, '${esc(usr.plan_code||"pro")}')">✓ +30d / Activar</button>
+                      <button class="btn btn-xs btn-acc" onclick="adminCreditosUsuario(${usr.id})">+Créditos IA</button>
+                      <button class="btn btn-xs btn-ghost" style="border-color:var(--warn);color:var(--warn)" onclick="adminExpirarUsuario(${usr.id})">⏱ Mora</button>
+                      <button class="btn btn-xs btn-ghost" style="border-color:var(--bad);color:var(--bad)" onclick="adminSuspenderUsuario(${usr.id})">⛔ Suspender</button>
+                    </div>
+                  ` : `<span class="tag purp">ADMIN</span>`}
+                </div>
+              `).join("")}
+            </div>
+          ` : `
+            <div style="display:flex;flex-direction:column;gap:6px;max-height:420px;overflow:auto">
+              ${ADMIN_AUDIT.map(a => `
+                <div style="font-size:11.5px;background:var(--bg-elev);padding:6px 10px;border-radius:6px;display:flex;justify-content:space-between;gap:8px">
+                  <span><b>${esc(a.accion)}</b> · ${esc(a.admin_email || a.admin_user_id)} → ${esc(a.target_email || a.target_user_id || "—")}</span>
+                  <span class="mut">${esc((a.created_at || "").replace("T", " ").slice(0, 19))}</span>
+                </div>
+              `).join("")}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    async function adminRevisarPago(pid, aprobar) {
+      let reason = "";
+      if (!aprobar) {
+        reason = prompt("Motivo del rechazo del pago:", "Referencia no encontrada") || "Rechazado por administración";
+      }
+      try {
+        await apiJson(`/api/admin/payments/${pid}/review`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ aprobar, rejection_reason: reason }),
+        });
+        mostrarBanner("alert-ok", aprobar ? "Pago aprobado y suscripción activada." : "Pago rechazado.");
+        await cargarDatosAdmin();
+      } catch (e) { mostrarBanner("alert-bad", e.message); }
+    }
+
+    async function adminActivarUsuario(uid, planActual) {
+      const plan = prompt("Plan a activar (basico / pro / vip):", planActual || "pro");
+      if (!plan) return;
+      const dias = parseInt(prompt("Días de acceso a sumar:", "30") || "30", 10);
+      try {
+        await apiJson(`/api/admin/users/${uid}/approve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ plan_code: plan.trim().toLowerCase(), dias: Number.isFinite(dias) ? dias : 30 }),
+        });
+        mostrarBanner("alert-ok", "Suscripción activada/renovada.");
+        await cargarDatosAdmin();
+      } catch (e) { mostrarBanner("alert-bad", e.message); }
+    }
+
+    async function adminCreditosUsuario(uid) {
+      const delta = parseInt(prompt("Créditos IA adicionales a sumar:", "20") || "0", 10);
+      if (!delta) return;
+      try {
+        await apiJson(`/api/admin/users/${uid}/credits`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ delta_creditos: delta }),
+        });
+        mostrarBanner("alert-ok", "Créditos IA actualizados.");
+        await cargarDatosAdmin();
+      } catch (e) { mostrarBanner("alert-bad", e.message); }
+    }
+
+    async function adminExpirarUsuario(uid) {
+      if (!confirm("¿Marcar esta cuenta como VENCIDA / EN MORA y quitarle el acceso inmediato?")) return;
+      try {
+        await apiJson(`/api/admin/users/${uid}/expire`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+        mostrarBanner("alert-ok", "Acceso retirado por atraso/mora.");
+        await cargarDatosAdmin();
+      } catch (e) { mostrarBanner("alert-bad", e.message); }
+    }
+
+    async function adminSuspenderUsuario(uid) {
+      if (!confirm("¿Suspender permanentemente esta cuenta y cerrar sus sesiones?")) return;
+      try {
+        await apiJson(`/api/admin/users/${uid}/suspend`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+        mostrarBanner("alert-ok", "Cuenta suspendida.");
+        await cargarDatosAdmin();
+      } catch (e) { mostrarBanner("alert-bad", e.message); }
+    }
+
+    async function verificarSesionInicial(cargarAppSiOk = true) {
+      if (!getAccessToken()) {
+        CURRENT_USER = null;
+        renderHeaderUsuario();
+        await cargarPlanesYMisPagos();
+        mostrarAuthGate();
+        return false;
+      }
+      try {
+        const me = await apiJson("/api/auth/me");
+        CURRENT_USER = me.user;
+        renderHeaderUsuario();
+        if (CURRENT_USER?.acceso_activo) {
+          ocultarAuthGate();
+          if (cargarAppSiOk) await cargarTodo(false);
+          return true;
+        }
+        await cargarPlanesYMisPagos();
+        mostrarAuthGate();
+        return false;
+      } catch (_) {
+        CURRENT_USER = null;
+        renderHeaderUsuario();
+        await cargarPlanesYMisPagos();
+        mostrarAuthGate();
+        return false;
+      }
     }
 
     async function verificarVersionSync() {
@@ -3252,26 +3876,27 @@
       } catch (_) {}
     }
 
-    // INICIALIZACIÓN Y SINCRONIZACIÓN ASÍNCRONA EN VIVO (PLAN V10)
+    // INICIALIZACIÓN Y SINCRONIZACIÓN ASÍNCRONA EN VIVO (PLAN V10 + MULTI-TENANT AUTH)
     window.addEventListener("DOMContentLoaded", () => {
       $("fecha-sel").value = isoLocalDate(0);
       actualizarPillsFecha();
-      cargarTodo(false).then(() => {
+      verificarSesionInicial(true).then((ok) => {
+        if (!ok) return;
         verificarVersionSync();
         const m = location.hash.match(/^#partido\/(.+)$/);
         if (m) abrirPartido(decodeURIComponent(m[1]), false);
       });
       // Escucha ultra-ligera cada 45s: recarga silenciosamente SOLO si cambiaron cuotas, bajas, agente o resultados
-      setInterval(verificarVersionSync, 45 * 1000);
+      setInterval(() => { if (CURRENT_USER?.acceso_activo) verificarVersionSync(); }, 45 * 1000);
       // Respaldo silencioso cada 3 minutos si la pestaña sigue abierta
       setInterval(() => {
-        if (!document.hidden && !BUSY && !AGENTE_LOADING && (Date.now() - LAST_SYNC_TS) > 3 * 60 * 1000) {
+        if (CURRENT_USER?.acceso_activo && !document.hidden && !BUSY && !AGENTE_LOADING && (Date.now() - LAST_SYNC_TS) > 3 * 60 * 1000) {
           cargarTodo(false, true);
         }
       }, 3 * 60 * 1000);
       // Al volver a la pestaña, consultar versión al instante
       document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) verificarVersionSync();
+        if (!document.hidden && CURRENT_USER?.acceso_activo) verificarVersionSync();
       });
     });
   </script>

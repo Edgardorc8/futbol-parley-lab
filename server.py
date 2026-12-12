@@ -1,4 +1,5 @@
 """Web local: python server.py  ->  http://localhost:8001 (V3 — Bloque 5: API Operativa Completa)."""
+import copy
 import csv
 import datetime as dt
 import hmac
@@ -19,10 +20,12 @@ from infrastructure.db_guard import verificar_aislamiento_entorno
 verificar_aislamiento_entorno()
 
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
 import agente_ia as AI
+import auth_service as AUTH
+import billing_admin_service as BILL
 import centro_pronosticos as CP
 import diagnostico as D
 import excel as EX
@@ -114,15 +117,15 @@ def _correr(fecha, bankroll: float | None = None):
         return CACHE[f_str]
 
 
-def _construir_resumen_riesgo(fecha: dt.date, bankroll: float, analisis_partidos: list[dict]) -> dict:
-    """Agrega indicadores de riesgo y banca calculados íntegramente en backend."""
+def _construir_resumen_riesgo(fecha: dt.date, bankroll: float, analisis_partidos: list[dict], *, user_id: int = 1) -> dict:
+    """Agrega indicadores de riesgo y banca calculados íntegramente en backend por usuario."""
     f_str = str(fecha)
-    exp_comp = H.exposicion_diaria(f_str)
+    exp_comp = H.exposicion_diaria(f_str, user_id=user_id)
     disp_info = GR.calcular_exposicion_disponible(bankroll, exp_comp)
     cap_max = disp_info["riesgo_maximo_diario"]
     util_pct = round((exp_comp / cap_max) * 100.0, 2) if cap_max > 0 else 0.0
 
-    tks = H.listar_tickets()
+    tks = H.listar_tickets(user_id=user_id)
     tks_activos = [t for t in tks["tickets"] if t.get("resultado") == "PENDIENTE" and t.get("es_activo", 1) == 1]
 
     aut_sels = [
@@ -135,6 +138,7 @@ def _construir_resumen_riesgo(fecha: dt.date, bankroll: float, analisis_partidos
 
     return {
         **disp_info,
+        "user_id": int(user_id),
         "fecha_operativa": str(GR.fecha_operativa_hoy()),
         "fecha_consultada": f_str,
         "utilizacion_pct": util_pct,
@@ -142,6 +146,123 @@ def _construir_resumen_riesgo(fecha: dt.date, bankroll: float, analisis_partidos
         "autorizados_count": len(aut_sels),
         "stakes_aprobados_total": stakes_aprob,
     }
+
+
+def _personalizar_res_para_usuario(
+    base_res: dict,
+    fecha: dt.date,
+    user_id: int,
+    bankroll: float,
+    *,
+    cache_bankroll: float = 100.0,
+) -> dict:
+    """Adapta stakes, exposición y combinadas al bankroll y exposición del usuario sin recalcular el motor."""
+    res = copy.deepcopy(base_res or {})
+    partidos = res.get("partidos") or []
+    f_str = str(fecha)
+    exp_acum = H.exposicion_diaria(f_str, user_id=user_id)
+    exp_inicial = exp_acum
+    partidos_comp: set[str] = set()
+    eleg: list[dict] = []
+
+    for a in partidos:
+        g = a.get("g") or {}
+        partido_nom = g.get("partido") or ""
+        game_id = g.get("id")
+        liga_slug = g.get("liga")
+        liga_nombre = g.get("liga_nombre")
+        hora = g.get("hora")
+        ya_empezo = bool(a.get("ya_empezo"))
+        sels = a.get("sel") or []
+        sels_ord = sorted(sels, key=lambda x: (-(x.get("ev_real") or -999.0), -(x.get("probabilidad_final") or x.get("prob") or 0.0)))
+
+        for s in sels_ord:
+            s["partido"] = s.get("partido") or partido_nom
+            s["game_id"] = s.get("game_id") or game_id
+            s["liga_slug"] = s.get("liga_slug") or liga_slug
+
+            tiene_campos_completos = ("autorizado" in s and "cuota_fresca" in s and "cuota_directa" in s)
+            if tiene_campos_completos:
+                op = GR.evaluar_elegibilidad_operativa(
+                    s,
+                    contexto={
+                        "bankroll": bankroll,
+                        "partidos_comprometidos": partidos_comp,
+                        "fecha_operativa": f_str,
+                        "game_id": game_id,
+                    },
+                    exposicion_actual=exp_acum,
+                )
+                s.update(op)
+            elif s.get("autorizado_operativamente") is True:
+                # Compatibilidad con fixtures mínimos de pruebas que omiten campos de trazabilidad
+                disp_info = GR.calcular_exposicion_disponible(bankroll, exp_acum)
+                ratio = float(bankroll) / max(1.0, float(cache_bankroll or 100.0))
+                stk_t = GR.truncar_a_centavos(float(s.get("stake_teorico") or s.get("stake_aprobado") or 0.0) * ratio)
+                disp = disp_info["exposicion_disponible"]
+                stk_a = min(stk_t, disp) if disp > 0 else 0.0
+                s["stake_teorico"] = stk_t
+                s["stake_aprobado"] = GR.truncar_a_centavos(stk_a)
+                s["autorizado_operativamente"] = bool(s["stake_aprobado"] > 0)
+                s["porcentaje_banca"] = round((s["stake_aprobado"] / bankroll) * 100.0, 2) if (bankroll > 0 and s["stake_aprobado"] > 0) else 0.0
+
+            if ya_empezo:
+                continue
+            if s.get("autorizado_operativamente") is True and s.get("mejor_cuota_ejecutable") is not None:
+                exp_acum = round(exp_acum + float(s.get("stake_aprobado") or 0.0), 2)
+                if partido_nom:
+                    partidos_comp.add(partido_nom)
+                eleg.append({
+                    "id": f"{game_id}|{s.get('tipo')}",
+                    "liga_slug": liga_slug,
+                    "partido": partido_nom,
+                    "liga": liga_nombre,
+                    "hora": hora,
+                    "mercado": s.get("tipo"),
+                    "seleccion": s.get("seleccion"),
+                    "cuota": s.get("mejor_cuota_ejecutable"),
+                    "prob": s.get("probabilidad_final") or s.get("prob"),
+                    "ventaja": s.get("ev_real"),
+                    "ev_real": s.get("ev_real"),
+                    "ev_ajustado": s.get("ev_ajustado") if s.get("ev_ajustado") is not None else s.get("ev_real"),
+                    "cuota_est": False,
+                    "autorizado": True,
+                    "autorizado_operativamente": True,
+                    "motivos_bloqueo": s.get("motivos_bloqueo") or [],
+                    "motivo_rechazo": None,
+                    "tipo_cuota": s.get("tipo_cuota"),
+                    "cuota_directa": s.get("cuota_directa"),
+                    "cuota_fresca": s.get("cuota_fresca"),
+                    "fuente_cuota": s.get("fuente_cuota"),
+                    "bookmaker_referencia": s.get("bookmaker_referencia"),
+                    "bookmaker_ejecutable": s.get("bookmaker_ejecutable"),
+                    "mejor_cuota_ejecutable": s.get("mejor_cuota_ejecutable"),
+                    "kelly_completo": s.get("kelly_completo"),
+                    "kelly_fraccionado": s.get("kelly_fraccionado"),
+                    "stake_teorico": s.get("stake_teorico"),
+                    "stake_aprobado": s.get("stake_aprobado"),
+                    "porcentaje_banca": s.get("porcentaje_banca"),
+                    "estado": s.get("estado"),
+                })
+
+    if "fijas" in res and eleg:
+        eleg.sort(key=lambda x: (-(x["ev_ajustado"] or 0.0), -(x["ev_real"] or 0.0)))
+        vistos, unicos = set(), []
+        for x in eleg:
+            if x["partido"] not in vistos:
+                vistos.add(x["partido"])
+                unicos.append(x)
+        res["fijas"] = unicos[:4]
+        if "combinadas" in res and isinstance(res["combinadas"], dict):
+            dob_p = unicos[2:4] if len(unicos) >= 4 else (unicos[:2] if len(unicos) >= 2 else [])
+            tri_p = unicos[2:5] if len(unicos) >= 5 else (unicos[:3] if len(unicos) >= 3 else [])
+            cua_p = unicos[:4] if len(unicos) >= 4 else []
+            res["combinadas"] = {
+                "doble": GR.evaluar_combinada(dob_p, contexto={"bankroll": bankroll}, exposicion_actual=exp_inicial) if dob_p else None,
+                "triple": GR.evaluar_combinada(tri_p, contexto={"bankroll": bankroll}, exposicion_actual=exp_inicial) if tri_p else None,
+                "cuadruple": GR.evaluar_combinada(cua_p, contexto={"bankroll": bankroll}, exposicion_actual=exp_inicial) if cua_p else None,
+            }
+    return res
 
 
 def _construir_clv_resumen(picks: list[dict]) -> dict:
@@ -369,12 +490,12 @@ def _disparar_verificacion_bg_si_corresponde() -> None:
         threading.Thread(target=_bg_verificar_resultados, daemon=True).start()
 
 
-def _obtener_cache_vigente(f_str: str, banca: float, refrescar: bool = False, *, allow_bg_refresh: bool = True):
-    """Devuelve caché vigente (<=15 min). Si supera 5 min, responde inmediato y refresca en segundo plano."""
+def _obtener_cache_vigente(f_str: str, banca: float | None = None, refrescar: bool = False, *, allow_bg_refresh: bool = True):
+    """Devuelve caché compartida vigente (<=15 min) desacoplada de la banca individual del usuario."""
     if refrescar:
         return None
     d = CACHE.get(f_str)
-    if not d or d.get("bankroll") != banca:
+    if not d:
         return None
     ult = ULTIMA_EJECUCION_FECHA.get(f_str)
     if ult is not None:
@@ -383,26 +504,310 @@ def _obtener_cache_vigente(f_str: str, banca: float, refrescar: bool = False, *,
             return None
         if allow_bg_refresh and edad > _CACHE_SOFT_TTL_SEG and not _es_entorno_test():
             try:
-                _bg_refrescar_fecha(dt.date.fromisoformat(f_str), banca)
+                _bg_refrescar_fecha(dt.date.fromisoformat(f_str), _obtener_banca_canonica())
             except Exception:
                 pass
     return d
 
 
+def _extraer_bearer_token(request: Request) -> str | None:
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        tok = auth_hdr[7:].strip()
+        if tok:
+            return tok
+    ck = (request.cookies.get("fpl_access_token") or "").strip()
+    return ck or None
+
+
+def get_current_user(request: Request) -> dict:
+    tok = _extraer_bearer_token(request)
+    if not tok:
+        raise HTTPException(401, {"code": "AUTH_REQUIRED", "message": "Debes iniciar sesión para continuar."})
+    payload = AUTH.decodificar_access_token(tok)
+    if not payload or not payload.get("uid"):
+        raise HTTPException(401, {"code": "TOKEN_INVALID", "message": "Tu sesión expiró o es inválida."})
+    usr = AUTH.obtener_usuario_completo(int(payload["uid"]))
+    if not usr:
+        raise HTTPException(401, {"code": "USER_NOT_FOUND", "message": "Usuario no encontrado."})
+    if usr["status"] == "SUSPENDED":
+        raise HTTPException(403, {"code": "ACCOUNT_SUSPENDED", "message": "Tu cuenta está suspendida. Contacta al administrador."})
+    return usr
+
+
+def require_active_subscription(user: dict = Depends(get_current_user)) -> dict:
+    if user["role"] == "admin":
+        return user
+    if user["status"] == "PENDING_APPROVAL" or user["subscription"]["status"] == "PENDING":
+        raise HTTPException(
+            403,
+            {
+                "code": "ACCOUNT_PENDING_APPROVAL",
+                "message": "Tu cuenta está en espera de aprobación administrativa. Reporta tu pago para activar el acceso.",
+            },
+        )
+    if not user["acceso_activo"]:
+        raise HTTPException(
+            403,
+            {
+                "code": "SUBSCRIPTION_EXPIRED",
+                "message": "Tu suscripción ha vencido o no se encuentra activa. Renueva tu plan para recuperar el acceso.",
+            },
+        )
+    return user
+
+
+def require_admin(user: dict = Depends(get_current_user)) -> dict:
+    if user["role"] != "admin":
+        raise HTTPException(403, {"code": "ADMIN_REQUIRED", "message": "Acceso restringido a administradores."})
+    return user
+
+
+@app.post("/api/auth/register")
+def api_auth_register(payload: dict = Body(...)):
+    try:
+        usr = AUTH.registrar_usuario(
+            email=payload.get("email") or "",
+            nombre=payload.get("nombre") or "",
+            password=payload.get("password") or "",
+            telefono=payload.get("telefono") or "",
+            plan_solicitado=str(payload.get("plan_solicitado") or "basico").strip().lower(),
+            bankroll_inicial=float(payload.get("bankroll") or 100.0),
+        )
+        return {
+            "ok": True,
+            "user": usr,
+            "message": "Registro exitoso. Tu cuenta quedó en espera de aprobación administrativa.",
+        }
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/auth/login")
+def api_auth_login(payload: dict = Body(...)):
+    try:
+        return {"ok": True, **AUTH.autenticar_usuario(payload.get("email") or "", payload.get("password") or "")}
+    except ValueError:
+        raise HTTPException(401, {"code": "INVALID_CREDENTIALS", "message": "Correo o contraseña incorrectos."})
+    except PermissionError:
+        raise HTTPException(403, {"code": "ACCOUNT_SUSPENDED", "message": "Tu cuenta ha sido suspendida por el administrador."})
+
+
+@app.post("/api/auth/refresh")
+def api_auth_refresh(payload: dict = Body(...)):
+    raw_ref = str(payload.get("refresh_token") or "").strip()
+    if not raw_ref:
+        raise HTTPException(400, "refresh_token requerido.")
+    res = AUTH.rotar_refresh_token(raw_ref)
+    if not res:
+        raise HTTPException(401, {"code": "REFRESH_INVALID", "message": "Refresh token inválido o revocado."})
+    usr, nuevo_ref = res
+    return {
+        "ok": True,
+        "access_token": AUTH.crear_access_token(usr),
+        "refresh_token": nuevo_ref,
+        "token_type": "bearer",
+        "user": usr,
+    }
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout(payload: dict = Body(default={})):
+    AUTH.revocar_refresh_token(str((payload or {}).get("refresh_token") or "").strip())
+    return {"ok": True}
+
+
+@app.post("/api/auth/bootstrap_admin")
+def api_auth_bootstrap_admin(request: Request, payload: dict = Body(...)):
+    """Crea el primer usuario administrador únicamente si aún no existe ninguno en la base de datos."""
+    if AUTH.contar_admins() > 0:
+        raise HTTPException(403, "Ya existe al menos un administrador configurado.")
+    token_cfg = os.environ.get("FPL_ADMIN_TOKEN", "").strip()
+    if token_cfg:
+        _verificar_autorizacion_admin(request)
+    else:
+        origin_raw = request.headers.get("origin")
+        if origin_raw is not None and not _es_origen_local_permitido(origin_raw):
+            raise HTTPException(403, "Origen rechazado.")
+    try:
+        usr = AUTH.registrar_usuario(
+            email=payload.get("email") or "",
+            nombre=payload.get("nombre") or "Administrador",
+            password=payload.get("password") or "",
+            role="admin",
+            status="ACTIVE",
+            plan_solicitado="vip",
+        )
+        return {"ok": True, "user": usr}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/auth/me")
+def api_auth_me(user: dict = Depends(get_current_user)):
+    return {"ok": True, "user": user}
+
+
+@app.post("/api/user/banca")
+def api_user_banca(payload: dict = Body(...), user: dict = Depends(require_active_subscription)):
+    """Actualiza la banca privada del suscriptor autenticado sin afectar a los demás usuarios."""
+    if payload.get("confirmado") is not True:
+        raise HTTPException(400, "Cambio de banca rechazado: requiere confirmación explícita.")
+    try:
+        nueva = float(payload.get("bankroll"))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Banca inválida: debe ser un número finito.")
+    try:
+        return AUTH.actualizar_banca_usuario(
+            user["id"],
+            nueva,
+            motivo=str(payload.get("motivo") or "Ajuste de banca del suscriptor").strip()[:200],
+            origen="usuario_autenticado",
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/billing/plans")
+def api_billing_plans():
+    return BILL.listar_planes()
+
+
+@app.post("/api/billing/report_payment")
+def api_billing_report_payment(payload: dict = Body(...), user: dict = Depends(get_current_user)):
+    """Permite a cualquier usuario autenticado (incluso PENDING_APPROVAL o EXPIRED) reportar un pago semiautomático."""
+    try:
+        pr = BILL.reportar_pago_usuario(
+            user["id"],
+            plan_code=str(payload.get("plan_code") or "basico"),
+            monto_usd=float(payload.get("monto_usd") or 0.0),
+            metodo=str(payload.get("metodo") or ""),
+            referencia=str(payload.get("referencia") or ""),
+            comprobante_nota=str(payload.get("comprobante_nota") or ""),
+            dias_solicitados=int(payload.get("dias_solicitados") or 30),
+            addons_solicitados=payload.get("addons_solicitados") or [],
+        )
+        return {"ok": True, "payment": pr}
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/billing/my_payments")
+def api_billing_my_payments(user: dict = Depends(get_current_user)):
+    return {"ok": True, "payments": BILL.listar_pagos_usuario(user["id"])}
+
+
+@app.get("/api/admin/metrics")
+def api_admin_metrics(admin: dict = Depends(require_admin)):
+    return {"ok": True, **BILL.obtener_metricas_admin()}
+
+
+@app.get("/api/admin/users")
+def api_admin_users(status: str = None, q: str = None, admin: dict = Depends(require_admin)):
+    return {"ok": True, "users": BILL.listar_usuarios_admin(status=status, q=q)}
+
+
+@app.post("/api/admin/users/{uid}/approve")
+def api_admin_approve_user(uid: int, payload: dict = Body(default={}), admin: dict = Depends(require_admin)):
+    try:
+        usr = BILL.aprobar_o_renovar_usuario(
+            admin["id"],
+            uid,
+            plan_code=payload.get("plan_code"),
+            dias=int(payload.get("dias") or 30),
+            addons=payload.get("addons"),
+            extra_ai_credits=int(payload.get("extra_ai_credits") or 0),
+            notes=str(payload.get("notes") or ""),
+        )
+        return {"ok": True, "user": usr}
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/admin/users/{uid}/suspend")
+def api_admin_suspend_user(uid: int, payload: dict = Body(default={}), admin: dict = Depends(require_admin)):
+    try:
+        usr = BILL.suspender_usuario(
+            admin["id"],
+            uid,
+            motivo=str((payload or {}).get("motivo") or "Suspendido por administración"),
+        )
+        return {"ok": True, "user": usr}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/admin/users/{uid}/expire")
+def api_admin_expire_user(uid: int, payload: dict = Body(default={}), admin: dict = Depends(require_admin)):
+    try:
+        usr = BILL.quitar_acceso_por_atraso(
+            admin["id"],
+            uid,
+            motivo=str((payload or {}).get("motivo") or "Atraso / mora en suscripción"),
+        )
+        return {"ok": True, "user": usr}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/admin/users/{uid}/credits")
+def api_admin_credits_user(uid: int, payload: dict = Body(...), admin: dict = Depends(require_admin)):
+    try:
+        usr = BILL.otorgar_creditos_ia(
+            admin["id"],
+            uid,
+            int(payload.get("delta_creditos") or 0),
+            motivo=str(payload.get("motivo") or "Ajuste manual de créditos IA"),
+        )
+        return {"ok": True, "user": usr}
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/admin/payments")
+def api_admin_payments(status: str = None, admin: dict = Depends(require_admin)):
+    return {"ok": True, "payments": BILL.listar_pagos_admin(status=status)}
+
+
+@app.post("/api/admin/payments/{pid}/review")
+def api_admin_review_payment(pid: int, payload: dict = Body(...), admin: dict = Depends(require_admin)):
+    try:
+        return BILL.revisar_pago_admin(
+            admin["id"],
+            pid,
+            aprobar=bool(payload.get("aprobar")),
+            dias_otorgados=payload.get("dias_otorgados"),
+            plan_code=payload.get("plan_code"),
+            addons=payload.get("addons"),
+            extra_ai_credits=int(payload.get("extra_ai_credits") or 0),
+            rejection_reason=str(payload.get("rejection_reason") or ""),
+        )
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/admin/audit")
+def api_admin_audit(limit: int = 100, admin: dict = Depends(require_admin)):
+    return {"ok": True, "logs": BILL.listar_auditoria_admin(limit=limit)}
+
+
 @app.get("/api/jornada")
-def jornada(fecha: str = None, refrescar: bool = False):
+def jornada(fecha: str = None, refrescar: bool = False, user: dict = Depends(require_active_subscription)):
     f = _fecha(fecha)
-    banca = _obtener_banca_canonica()
+    banca = float(user.get("bankroll") or 100.0)
     _disparar_verificacion_bg_si_corresponde()
-    d = _obtener_cache_vigente(str(f), banca, refrescar=refrescar)
-    d = d or _correr(f, bankroll=banca)
-    riesgo = _construir_resumen_riesgo(f, banca, d["res"].get("partidos") or [])
+    d = _obtener_cache_vigente(str(f), refrescar=refrescar)
+    d = d or _correr(f, bankroll=_obtener_banca_canonica())
+    res_user = _personalizar_res_para_usuario(
+        d["res"], f, user["id"], banca, cache_bankroll=float(d.get("bankroll") or 100.0)
+    )
+    riesgo = _construir_resumen_riesgo(f, banca, res_user.get("partidos") or [], user_id=user["id"])
     return dict(
         actualizado=d["hora"],
         fecha_operativa=str(GR.fecha_operativa_hoy()),
         servidor_estado="ONLINE",
         riesgo=riesgo,
-        **d["res"],
+        **res_user,
     )
 
 
@@ -488,7 +893,7 @@ def api_config_banca(request: Request, payload: dict = Body(...)):
 
 
 @app.get("/api/cuotas")
-def get_cuotas(fecha: str = None):
+def get_cuotas(fecha: str = None, user: dict = Depends(require_active_subscription)):
     f = _fecha(fecha)
     cat, errs = P.leer_cuotas_detalladas(f)
     plano = {p: F.extraer_mapa_plano(c) for p, c in cat.items()}
@@ -496,7 +901,7 @@ def get_cuotas(fecha: str = None):
 
 
 @app.post("/api/cuotas")
-def post_cuotas(fecha: str = None, datos: dict = Body(...)):
+def post_cuotas(fecha: str = None, datos: dict = Body(...), admin: dict = Depends(require_admin)):
     f = _fecha(fecha)
     banca = _obtener_banca_canonica()
     # Validar tipos numéricos > 1.0 y columnas válidas sin inventar datos
@@ -526,13 +931,13 @@ def post_cuotas(fecha: str = None, datos: dict = Body(...)):
 
 
 @app.post("/api/cuotas/validar_csv")
-def api_validar_csv(fecha: str = None, payload: dict = Body(...)):
+def api_validar_csv(fecha: str = None, payload: dict = Body(...), admin: dict = Depends(require_admin)):
     f = _fecha(fecha)
     return _validar_csv_texto(str(payload.get("csv_texto") or ""), f)
 
 
 @app.post("/api/cuotas/importar_csv")
-def api_importar_csv(fecha: str = None, payload: dict = Body(...)):
+def api_importar_csv(fecha: str = None, payload: dict = Body(...), admin: dict = Depends(require_admin)):
     if payload.get("confirmado") is not True:
         raise HTTPException(400, "Importación rechazada: requiere confirmación explícita del usuario.")
     f = _fecha(fecha)
@@ -546,7 +951,7 @@ def api_importar_csv(fecha: str = None, payload: dict = Body(...)):
 
 
 @app.get("/api/cuotas/exportar")
-def api_exportar_csv(fecha: str = None):
+def api_exportar_csv(fecha: str = None, user: dict = Depends(require_active_subscription)):
     f = _fecha(fecha)
     path = P.archivo_cuotas(f)
     if not path.exists():
@@ -577,7 +982,13 @@ _bg_verificar_espn = _bg_verificar_resultados
 
 
 @app.get("/api/historial")
-def api_historial(verificar: bool = False, solo_limpios: bool = False, solo_recomendados: bool = False, incluir_bloqueados: bool = True):
+def api_historial(
+    verificar: bool = False,
+    solo_limpios: bool = False,
+    solo_recomendados: bool = False,
+    incluir_bloqueados: bool = True,
+    user: dict = Depends(require_active_subscription),
+):
     global _LAST_VERIFY_TS
     ahora = time.time()
     if verificar and (ahora - _LAST_VERIFY_TS > 45):
@@ -589,9 +1000,16 @@ def api_historial(verificar: bool = False, solo_limpios: bool = False, solo_reco
     else:
         _disparar_verificacion_bg_si_corresponde()
     res = H.resumen(solo_limpios=solo_limpios, solo_recomendados=solo_recomendados, incluir_bloqueados=incluir_bloqueados)
-    tks = H.listar_tickets()
+    uid = int(user["id"])
+    tks = H.listar_tickets(user_id=uid)
     with H._conn() as c:
-        reservas = [dict(r) for r in c.execute("SELECT * FROM reservas_exposicion ORDER BY fecha DESC, id DESC LIMIT 200").fetchall()]
+        reservas = [
+            dict(r)
+            for r in c.execute(
+                "SELECT * FROM reservas_exposicion WHERE COALESCE(user_id, 1)=? ORDER BY fecha DESC, id DESC LIMIT 200",
+                (uid,),
+            ).fetchall()
+        ]
     res["clv_resumen"] = _construir_clv_resumen(res.get("picks") or [])
     res["tickets_resumen"] = tks
     res["reservas"] = reservas
@@ -603,17 +1021,18 @@ def api_historial(verificar: bool = False, solo_limpios: bool = False, solo_reco
 
 
 @app.post("/api/apuestas/simple")
-def api_registrar_simple(datos: dict = Body(...)):
-    """Registra una reserva atómica de apuesta simple usando exclusivamente banca y cálculos del backend."""
+def api_registrar_simple(datos: dict = Body(...), user: dict = Depends(require_active_subscription)):
+    """Registra una reserva atómica de apuesta simple usando exclusivamente la banca privada del suscriptor."""
     f = _fecha(datos.get("fecha"))
-    banca = _obtener_banca_canonica()
+    uid = int(user["id"])
+    banca = float(user.get("bankroll") or 100.0)
     partido = str(datos.get("partido") or "").strip()
     mercado = str(datos.get("mercado") or "").strip()
     if not partido or not mercado:
         raise HTTPException(400, "Partido y mercado son obligatorios.")
 
-    d = CACHE.get(str(f)) if (CACHE.get(str(f)) or {}).get("bankroll") == banca else None
-    d = d or _correr(f, bankroll=banca)
+    d = _obtener_cache_vigente(str(f), allow_bg_refresh=False)
+    d = d or _correr(f, bankroll=_obtener_banca_canonica())
     sel_match = None
     game_id = None
     for a in d["res"].get("partidos") or []:
@@ -626,7 +1045,7 @@ def api_registrar_simple(datos: dict = Body(...)):
     if sel_match is None:
         raise HTTPException(404, "Selección no encontrada para esa fecha.")
 
-    exp_act = H.exposicion_diaria(str(f))
+    exp_act = H.exposicion_diaria(str(f), user_id=uid)
     op = GR.evaluar_elegibilidad_operativa(
         dict(sel_match, partido=partido, game_id=game_id),
         contexto={"bankroll": banca, "fecha_operativa": str(f), "game_id": game_id},
@@ -635,10 +1054,12 @@ def api_registrar_simple(datos: dict = Body(...)):
     if not op["autorizado_operativamente"] or op["stake_aprobado"] <= 0:
         raise HTTPException(400, f"No autorizada operativamente: {', '.join(op['motivos_bloqueo'])}")
 
-    idemp = str(datos.get("idempotency_key") or f"simple:{f}:{game_id}:{mercado}")
+    raw_idemp = str(datos.get("idempotency_key") or f"simple:{f}:{game_id}:{mercado}")
+    idemp = raw_idemp if raw_idemp.startswith(f"u{uid}:") else f"u{uid}:{raw_idemp}"
     res = H.reservar_exposicion_atomica(
         idempotency_key=idemp, fecha=str(f), partido_key=partido,
         stake=op["stake_aprobado"], bankroll=banca, tipo_apuesta="SIMPLE", game_id=str(game_id),
+        user_id=uid,
     )
     if not res["ok"]:
         raise HTTPException(400, res["motivo"])
@@ -646,8 +1067,8 @@ def api_registrar_simple(datos: dict = Body(...)):
 
 
 @app.get("/api/tickets")
-def api_get_tickets():
-    return H.listar_tickets()
+def api_get_tickets(user: dict = Depends(require_active_subscription)):
+    return H.listar_tickets(user_id=int(user["id"]))
 
 
 def _resolver_pierna_backend(partidos_res: list[dict], partido_p: str, mercado_p: str, sel_p: str = ""):
@@ -697,12 +1118,13 @@ def _resolver_pierna_backend(partidos_res: list[dict], partido_p: str, mercado_p
 
 
 @app.post("/api/tickets")
-def api_post_ticket(datos: dict = Body(...)):
-    """Registra una jugada simple (1 pata) o combinada (2+ patas) validando banca, cuotas reales y exposición."""
+def api_post_ticket(datos: dict = Body(...), user: dict = Depends(require_active_subscription)):
+    """Registra una jugada simple (1 pata) o combinada (2+ patas) aislada al usuario autenticado."""
     f = _fecha(datos.get("fecha"))
-    banca = _obtener_banca_canonica()
-    d = _obtener_cache_vigente(str(f), banca, allow_bg_refresh=False)
-    d = d or _correr(f, bankroll=banca)
+    uid = int(user["id"])
+    banca = float(user.get("bankroll") or 100.0)
+    d = _obtener_cache_vigente(str(f), allow_bg_refresh=False)
+    d = d or _correr(f, bankroll=_obtener_banca_canonica())
 
     patas_in = datos.get("patas") or []
     if not isinstance(patas_in, list) or len(patas_in) < 1:
@@ -752,18 +1174,21 @@ def api_post_ticket(datos: dict = Body(...)):
             "odds_event_id": s_bk.get("event_id_cuota"),
         })
 
+    raw_idemp_tk = datos.get("idempotency_key")
+    idemp_tk = (f"u{uid}:{raw_idemp_tk}" if raw_idemp_tk and not str(raw_idemp_tk).startswith(f"u{uid}:") else raw_idemp_tk)
     payload_seguro = {
+        "user_id": uid,
         "fecha": str(f),
         "bankroll": banca,
         "stake": datos.get("stake"),
         "cuota_total": round(cuota_total_backend, 4),
         "prob_conjunta": round(prob_conj_backend, 4),
         "notas": str(datos.get("notas") or ""),
-        "idempotency_key": datos.get("idempotency_key"),
+        "idempotency_key": idemp_tk,
         "patas": patas_verificadas,
     }
     try:
-        tid = H.guardar_ticket(payload_seguro)
+        tid = H.guardar_ticket(payload_seguro, user_id=uid)
         return dict(
             ok=True,
             id=tid,
@@ -821,14 +1246,18 @@ def _adjuntar_picks_liquidados(centro: dict, f: dt.date) -> None:
 
 
 @app.get("/api/partido/{game_id}")
-def api_detalle_partido(game_id: str, fecha: str = None):
+def api_detalle_partido(game_id: str, fecha: str = None, user: dict = Depends(require_active_subscription)):
     """Vista dedicada completa de un partido: últimos 6 global/casa/fuera, tabla de liga, mercados, H2H y clima."""
     f = _fecha(fecha)
-    banca = _obtener_banca_canonica()
-    d = _obtener_cache_vigente(str(f), banca, allow_bg_refresh=False)
-    d = d or _correr(f, bankroll=banca)
-    partidos = d["res"].get("partidos") or []
-    riesgo = _construir_resumen_riesgo(f, banca, partidos)
+    uid = int(user["id"])
+    banca = float(user.get("bankroll") or 100.0)
+    d = _obtener_cache_vigente(str(f), allow_bg_refresh=False)
+    d = d or _correr(f, bankroll=_obtener_banca_canonica())
+    res_user = _personalizar_res_para_usuario(
+        d["res"], f, uid, banca, cache_bankroll=float(d.get("bankroll") or 100.0)
+    )
+    partidos = res_user.get("partidos") or []
+    riesgo = _construir_resumen_riesgo(f, banca, partidos, user_id=uid)
     mem_v9 = _obtener_memoria_jornada(f, partidos)
     centro = CP.construir_centro_pronosticos(partidos, riesgo, memoria_sistema=mem_v9)
     _adjuntar_picks_liquidados(centro, f)
@@ -857,7 +1286,7 @@ def api_detalle_partido(game_id: str, fecha: str = None):
 
 
 @app.get("/api/liga/{slug}/clasificacion")
-def api_clasificacion_liga(slug: str):
+def api_clasificacion_liga(slug: str, user: dict = Depends(require_active_subscription)):
     """Tabla de clasificación oficial desde ESPN standings."""
     if slug not in F.LIGAS:
         raise HTTPException(404, f"Liga no soportada: {slug}")
@@ -865,7 +1294,7 @@ def api_clasificacion_liga(slug: str):
 
 
 @app.get("/api/resultados")
-def api_resultados(fecha: str = None, liga: str = None, dias: int = 5):
+def api_resultados(fecha: str = None, liga: str = None, dias: int = 5, user: dict = Depends(require_active_subscription)):
     """Resultados recientes finalizados de las 7 competiciones cruzados con predicciones registradas."""
     _disparar_verificacion_bg_si_corresponde()
     f = _fecha(fecha) if fecha else dt.datetime.now(F.VET).date()
@@ -897,16 +1326,20 @@ def api_resultados(fecha: str = None, liga: str = None, dias: int = 5):
 
 
 @app.patch("/api/tickets/{tid}")
-def api_patch_ticket(tid: int, datos: dict = Body(...)):
-    ok = H.estado_ticket(tid, datos.get("resultado", "PENDIENTE"), datos.get("notas"))
+def api_patch_ticket(tid: int, datos: dict = Body(...), user: dict = Depends(require_active_subscription)):
+    uid = None if user["role"] == "admin" else int(user["id"])
+    ok = H.estado_ticket(tid, datos.get("resultado", "PENDIENTE"), datos.get("notas"), user_id=uid)
     if not ok:
         raise HTTPException(404, "Ticket no encontrado")
     return dict(ok=True)
 
 
 @app.delete("/api/tickets/{tid}")
-def api_del_ticket(tid: int):
-    H.borrar_ticket(tid)
+def api_del_ticket(tid: int, user: dict = Depends(require_active_subscription)):
+    uid = None if user["role"] == "admin" else int(user["id"])
+    ok = H.borrar_ticket(tid, user_id=uid)
+    if not ok:
+        raise HTTPException(404, "Ticket no encontrado")
     return dict(ok=True)
 
 
@@ -960,7 +1393,7 @@ def _actualizar_progreso_agente(
 
 
 @app.get("/api/agente/progreso")
-def api_agente_progreso():
+def api_agente_progreso(user: dict = Depends(require_active_subscription)):
     """Devuelve en <1ms la etapa actual, porcentaje y tiempo aproximado restante del Agente IA."""
     with _AGENTE_PROGRESO_LOCK:
         st = dict(_AGENTE_PROGRESO)
@@ -974,7 +1407,7 @@ def api_agente_progreso():
 
 
 @app.get("/api/agente/estado")
-def api_agente_estado():
+def api_agente_estado(user: dict = Depends(require_active_subscription)):
     """Detecta proveedores IA disponibles (Nube Gratis y Ollama/LM Studio local) y rendimiento real del agente."""
     estado = AI.detectar_proveedores_disponibles(check_local=True)
     try:
@@ -993,10 +1426,12 @@ def api_agente_estado():
 
 
 @app.post("/api/agente/picks")
-def api_agente_picks(datos: dict = Body(default={})):
+def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(require_active_subscription)):
     """Agente Analista IA V2: LLMRouter + Consejo de 2 Agentes + bajas/lesiones + post-mortem histórico."""
     t_total_ini = time.perf_counter()
     f = _fecha(datos.get("fecha"))
+    uid = int(user["id"])
+    banca = float(user.get("bankroll") or 100.0)
     modo_req = str(datos.get("modo") or "consenso").lower().strip()
     _actualizar_progreso_agente(
         activo=True,
@@ -1008,11 +1443,13 @@ def api_agente_picks(datos: dict = Body(default={})):
         reiniciar_reloj=True,
     )
     try:
-        banca = _obtener_banca_canonica()
-        d = _obtener_cache_vigente(str(f), banca, allow_bg_refresh=False)
-        d = d or _correr(f, bankroll=banca)
-        partidos = d["res"].get("partidos") or []
-        riesgo = _construir_resumen_riesgo(f, banca, partidos)
+        d = _obtener_cache_vigente(str(f), allow_bg_refresh=False)
+        d = d or _correr(f, bankroll=_obtener_banca_canonica())
+        res_user = _personalizar_res_para_usuario(
+            d["res"], f, uid, banca, cache_bankroll=float(d.get("bankroll") or 100.0)
+        )
+        partidos = res_user.get("partidos") or []
+        riesgo = _construir_resumen_riesgo(f, banca, partidos, user_id=uid)
         mem_v9 = _obtener_memoria_jornada(f, partidos)
         centro = CP.construir_centro_pronosticos(partidos, riesgo, memoria_sistema=mem_v9)
         centro["fecha"] = str(f)
@@ -1084,15 +1521,19 @@ def api_agente_picks(datos: dict = Body(default={})):
 
 
 @app.get("/api/centro_pronosticos")
-def api_centro_pronosticos(fecha: str = None, refrescar: bool = False):
-    """Centro de Pronósticos: tarjetas de partidos, coherencia, clasificaciones y tickets sugeridos."""
+def api_centro_pronosticos(fecha: str = None, refrescar: bool = False, user: dict = Depends(require_active_subscription)):
+    """Centro de Pronósticos: tarjetas de partidos, coherencia, clasificaciones y tickets sugeridos por usuario."""
     f = _fecha(fecha)
-    banca = _obtener_banca_canonica()
+    uid = int(user["id"])
+    banca = float(user.get("bankroll") or 100.0)
     _disparar_verificacion_bg_si_corresponde()
-    d = _obtener_cache_vigente(str(f), banca, refrescar=refrescar)
-    d = d or _correr(f, bankroll=banca)
-    partidos = d["res"].get("partidos") or []
-    riesgo = _construir_resumen_riesgo(f, banca, partidos)
+    d = _obtener_cache_vigente(str(f), refrescar=refrescar)
+    d = d or _correr(f, bankroll=_obtener_banca_canonica())
+    res_user = _personalizar_res_para_usuario(
+        d["res"], f, uid, banca, cache_bankroll=float(d.get("bankroll") or 100.0)
+    )
+    partidos = res_user.get("partidos") or []
+    riesgo = _construir_resumen_riesgo(f, banca, partidos, user_id=uid)
     mem_v9 = _obtener_memoria_jornada(f, partidos)
     centro = CP.construir_centro_pronosticos(partidos, riesgo, memoria_sistema=mem_v9)
     _adjuntar_picks_liquidados(centro, f)
@@ -1109,14 +1550,18 @@ def api_centro_pronosticos(fecha: str = None, refrescar: bool = False):
 
 
 @app.post("/api/tickets/evaluar")
-def api_evaluar_ticket(datos: dict = Body(...)):
+def api_evaluar_ticket(datos: dict = Body(...), user: dict = Depends(require_active_subscription)):
     """Evalúa en backend un ticket manual en construcción (sin persistir ni apostar)."""
     f = _fecha(datos.get("fecha"))
-    banca = _obtener_banca_canonica()
-    d = _obtener_cache_vigente(str(f), banca, allow_bg_refresh=False)
-    d = d or _correr(f, bankroll=banca)
-    partidos = d["res"].get("partidos") or []
-    riesgo = _construir_resumen_riesgo(f, banca, partidos)
+    uid = int(user["id"])
+    banca = float(user.get("bankroll") or 100.0)
+    d = _obtener_cache_vigente(str(f), allow_bg_refresh=False)
+    d = d or _correr(f, bankroll=_obtener_banca_canonica())
+    res_user = _personalizar_res_para_usuario(
+        d["res"], f, uid, banca, cache_bankroll=float(d.get("bankroll") or 100.0)
+    )
+    partidos = res_user.get("partidos") or []
+    riesgo = _construir_resumen_riesgo(f, banca, partidos, user_id=uid)
     try:
         stake = float(datos.get("stake") or 0.0)
     except (TypeError, ValueError):
@@ -1125,7 +1570,7 @@ def api_evaluar_ticket(datos: dict = Body(...)):
 
 
 @app.get("/api/diagnostico")
-def api_diagnostico(fecha: str = None):
+def api_diagnostico(fecha: str = None, admin: dict = Depends(require_admin)):
     banca = _obtener_banca_canonica()
     diag = D.generar_diagnostico(_fecha(fecha), bankroll=banca)
     for p in diag.get("picks") or []:
@@ -1139,7 +1584,7 @@ def api_diagnostico(fecha: str = None):
 
 
 @app.get("/api/observacion/resumen")
-def api_observacion_resumen():
+def api_observacion_resumen(admin: dict = Depends(require_admin)):
     """Informe operativo de solo lectura (sin modificar datos, sin liquidar ni capturar)."""
     try:
         return OO.generar_informe_observacion(persistir=False)
@@ -1148,7 +1593,7 @@ def api_observacion_resumen():
 
 
 @app.get("/api/observacion/capturas")
-def api_observacion_capturas(game_id: str = None, fecha: str = None):
+def api_observacion_capturas(game_id: str = None, fecha: str = None, admin: dict = Depends(require_admin)):
     """Resumen y listado de solo lectura de capturas inmutables."""
     try:
         return {
@@ -1160,7 +1605,7 @@ def api_observacion_capturas(game_id: str = None, fecha: str = None):
 
 
 @app.get("/api/observacion/exclusiones")
-def api_observacion_exclusiones():
+def api_observacion_exclusiones(admin: dict = Depends(require_admin)):
     """Conteo de motivos de exclusión y cobertura estadística de solo lectura."""
     try:
         cob = OO.obtener_cobertura_evaluable()
@@ -1173,7 +1618,7 @@ def api_observacion_exclusiones():
 
 
 @app.get("/api/observacion/madurez")
-def api_observacion_madurez():
+def api_observacion_madurez(admin: dict = Depends(require_admin)):
     """Indicadores de volumen muestral y temporalidad de solo lectura."""
     try:
         cob = OO.obtener_cobertura_evaluable()
@@ -1203,7 +1648,7 @@ def api_activar_capturas(request: Request, payload: dict = Body(...)):
 
 
 @app.get("/api/observacion/monitor")
-def api_observacion_monitor():
+def api_observacion_monitor(admin: dict = Depends(require_admin)):
     """Indicadores de monitorización operativa de solo lectura."""
     try:
         return OO.obtener_monitorizacion_operativa()
@@ -1226,7 +1671,7 @@ def api_health():
 
 
 @app.get("/api/excel")
-def excel(fecha: str = None):
+def excel(fecha: str = None, user: dict = Depends(require_active_subscription)):
     f = _fecha(fecha)
     d = CACHE.get(str(f)) or _correr(f)
     if not Path(d["path"]).exists():
@@ -1345,6 +1790,10 @@ def programador():
                 _reanalizar_agente_bg_si_cambio(hoy, banca)
             except Exception as e_ag:
                 print("Aviso en sincronización de agente:", F._sanitizar_texto(e_ag))
+            try:
+                AUTH.sincronizar_expiraciones_mora()
+            except Exception as e_exp:
+                print("Aviso en sincronización de expiraciones:", F._sanitizar_texto(e_exp))
         except Exception as e:
             print("Error en actualización automática:", F._sanitizar_texto(e))
         finally:
@@ -1356,6 +1805,11 @@ def _iniciar_auto_sync_si_corresponde():
     if _AUTO_SYNC_STARTED or _es_entorno_test():
         return
     _AUTO_SYNC_STARTED = True
+    try:
+        AUTH.asegurar_admin_env()
+        AUTH.sincronizar_expiraciones_mora()
+    except Exception as e_adm:
+        print("Aviso inicializando auth multi-tenant:", F._sanitizar_texto(e_adm))
     threading.Thread(target=programador, daemon=True).start()
 
     def _warmup_inicial():

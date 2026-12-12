@@ -1656,6 +1656,156 @@ DATOS REALES DE LA JORNADA:
     return resultado
 
 
+def responder_chat_usuario(
+    centro: dict,
+    pregunta: str,
+    *,
+    historial_chat: list[dict] | None = None,
+    riesgo_usuario: dict | None = None,
+    bajas_por_partido: dict[str, dict] | None = None,
+    memoria_sistema: dict | None = None,
+    liga: str = "TODAS",
+    modo: str = "auto",
+) -> dict:
+    """Chatbot IA Grounded: responde preguntas del usuario usando EXCLUSIVAMENTE el catálogo real del motor."""
+    q = str(pregunta or "").strip()
+    if len(q) < 2:
+        raise ValueError("Escribe una pregunta válida para el analista IA.")
+    q = q[:600]
+
+    modo_norm = str(modo or _leer_env("AGENTE_MODO", "auto")).lower().strip()
+    if modo_norm not in MODOS_AGENTE:
+        modo_norm = "auto"
+
+    estado_provs = detectar_proveedores_disponibles(check_local=(modo_norm in ("consenso", "auto", "local", "ollama", "lmstudio")))
+    if not estado_provs["activos"]:
+        raise ValueError("No hay ningún proveedor IA configurado en el servidor (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY u Ollama/LM Studio).")
+
+    dossier, catalogo = _construir_dossier_jornada(
+        centro,
+        None,
+        liga=liga,
+        perfil="equilibrado",
+        bajas_por_partido=bajas_por_partido,
+        memoria_sistema=memoria_sistema,
+    )
+    if not catalogo:
+        return {
+            "ok": True,
+            "respuesta": "No hay partidos pre-partido con cuotas directas disponibles para esa fecha o liga en este momento.",
+            "picks": [],
+            "combinada": None,
+            "modelo_ia": "motor_sin_catalogo",
+        }
+
+    ctx_riesgo = {
+        "bankroll": (riesgo_usuario or {}).get("bankroll"),
+        "exposicion_disponible": (riesgo_usuario or {}).get("exposicion_disponible"),
+        "riesgo_maximo_diario": (riesgo_usuario or {}).get("riesgo_maximo_diario"),
+    }
+    hist_corto = [
+        {"rol": str(m.get("role") or "user"), "texto": str(m.get("contenido") or "")[:300]}
+        for m in (historial_chat or [])[-6:]
+    ]
+
+    prompt = (
+        "Eres el Analista Cuantitativo Asistente de Fútbol Parley Lab. "
+        "Responde la consulta del usuario en español basándote ÚNICAMENTE en los hechos reales del DOSSIER "
+        "y en el CATÁLOGO cerrado (IDs M1..Mn). "
+        "REGLAS INVIOLABLES:\n"
+        "1. JAMÁS inventes partidos, equipos, lesiones, cuotas ni probabilidades fuera del DOSSIER.\n"
+        "2. Toda selección o combinada debe devolverse EXCLUSIVAMENTE mediante sus IDs exactos (ej. 'M1', 'M4').\n"
+        "3. En 'combinada_ids', NUNCA incluyas dos IDs del mismo partido ni más de 4 selecciones.\n"
+        "4. Ten en cuenta la banca y exposición disponible del usuario si pregunta cuánto apostar.\n"
+        "Devuelve SOLO un objeto JSON con esta estructura exacta:\n"
+        "{\n"
+        '  "respuesta": "Explicación clara, directa y fundamentada con los datos del dossier.",\n'
+        '  "picks_ids": ["M1", "M2"],\n'
+        '  "combinada_ids": ["M1", "M3", "M5"],\n'
+        '  "nota_combinada": "Breve explicación de riesgo/correlación de la combinada o vacío si no aplica."\n'
+        "}\n\n"
+        f"BANCA_Y_RIESGO_USUARIO: {json.dumps(ctx_riesgo, ensure_ascii=False)}\n"
+        f"HISTORIAL_RECIENTE: {json.dumps(hist_corto, ensure_ascii=False)}\n"
+        f"PREGUNTA_USUARIO: {q}\n"
+        f"DOSSIER_Y_CATALOGO_REAL: {json.dumps(dossier, ensure_ascii=False)}"
+    )
+
+    cadena, _ = _resolver_cadenas_router(modo_norm, estado_provs)
+    raw, modelo_usado, prov_usado = _llamar_router_json(
+        prompt,
+        cadena=cadena,
+        rol="analista",
+        temperatura=0.25,
+    )
+
+    def _hidratar_item(mid: str) -> dict | None:
+        it = catalogo.get(str(mid or "").strip())
+        if not it:
+            return None
+        return {
+            "id": mid,
+            "game_id": it.get("game_id"),
+            "liga": it.get("liga"),
+            "partido": it.get("partido"),
+            "partido_completo": it.get("partido_completo") or it.get("partido"),
+            "mercado": it.get("mercado"),
+            "seleccion": it.get("seleccion"),
+            "linea": it.get("linea"),
+            "cuota_ejecutable": float(it.get("cuota_ejecutable") or 1.0),
+            "probabilidad": float(it.get("probabilidad") or 0.0),
+            "ev_real": it.get("ev_real"),
+            "bookmaker": it.get("bookmaker"),
+        }
+
+    picks_ok: list[dict] = []
+    vistos_pk: set[str] = set()
+    for mid in (raw.get("picks_ids") or [])[:8]:
+        it = _hidratar_item(str(mid))
+        if it and it["id"] not in vistos_pk:
+            vistos_pk.add(it["id"])
+            picks_ok.append(it)
+
+    piernas_comb: list[dict] = []
+    partidos_comb: set[str] = set()
+    for mid in (raw.get("combinada_ids") or [])[:4]:
+        it = _hidratar_item(str(mid))
+        if not it:
+            continue
+        p_key = str(it.get("partido") or "")
+        if p_key in partidos_comb:
+            continue
+        partidos_comb.add(p_key)
+        piernas_comb.append(it)
+
+    combinada = None
+    if len(piernas_comb) >= 2:
+        ct = 1.0
+        pc = 1.0
+        for p in piernas_comb:
+            ct *= float(p["cuota_ejecutable"])
+            pc *= float(p["probabilidad"] or 0.5)
+        combinada = {
+            "num_piernas": len(piernas_comb),
+            "cuota_total": round(ct, 2),
+            "probabilidad_conjunta": round(pc, 4),
+            "ev_estimado": round(pc * ct - 1.0, 4),
+            "nota": str(raw.get("nota_combinada") or "").strip(),
+            "piernas": piernas_comb,
+        }
+
+    resp_txt = str(raw.get("respuesta") or "").strip()
+    if not resp_txt:
+        resp_txt = "Aquí tienes las selecciones respaldadas por las estadísticas y cuotas directas del motor."
+
+    return {
+        "ok": True,
+        "respuesta": resp_txt,
+        "picks": picks_ok,
+        "combinada": combinada,
+        "modelo_ia": f"{prov_usado}:{modelo_usado}",
+    }
+
+
 def fusionar_resultados_agente(resultados: list[dict]) -> dict | None:
     """Fusiona análisis V8 de distintas ligas (o de TODAS) de la misma fecha en un único bloque coherente."""
     validos = [r for r in (resultados or []) if isinstance(r, dict) and r.get("ok")]

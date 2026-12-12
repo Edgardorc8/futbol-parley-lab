@@ -8,9 +8,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient
 
+import auth_service as AUTH
 import centro_pronosticos as CP
 import historial as H
 import server as S
+
+
+def _auth_client_b7() -> TestClient:
+    H.migrar_esquema(H.DB)
+    try:
+        usr = AUTH.registrar_usuario(
+            email="adm_b7@parley.local", nombre="Admin B7", password="Password123", role="admin", status="ACTIVE"
+        )
+    except ValueError:
+        with H._conn() as c:
+            r = c.execute("SELECT id FROM users WHERE email='adm_b7@parley.local'").fetchone()
+            usr = AUTH.obtener_usuario_completo(int(r["id"]))
+    return TestClient(S.app, headers={"Authorization": f"Bearer {AUTH.crear_access_token(usr)}"})
 
 
 def _analisis_b7(con_autorizados: bool = True) -> dict:
@@ -102,7 +116,7 @@ def test_02_centro_pronosticos_coherencia_contradicciones_y_exclusiones():
             S.CACHE.clear()
             S.CACHE["2026-11-24"] = {"res": _analisis_b7(True), "path": "", "hora": "04:00 PM", "bankroll": 100.0}
             S._correr = lambda f, bankroll=None: S.CACHE["2026-11-24"]
-            client = TestClient(S.app)
+            client = _auth_client_b7()
 
             d = client.get("/api/centro_pronosticos?fecha=2026-11-24").json()
             assert d["sin_oportunidades"] is False
@@ -146,7 +160,7 @@ def test_03_constructor_manual_tickets_sugeridos_correlacion_y_exposicion():
             S.CACHE.clear()
             S.CACHE["2026-11-24"] = {"res": _analisis_b7(True), "path": "", "hora": "04:00 PM", "bankroll": 100.0}
             S._correr = lambda f, bankroll=None: S.CACHE["2026-11-24"]
-            client = TestClient(S.app)
+            client = _auth_client_b7()
 
             # 1. Sugeridos: Conservador (2) disponible; Equilibrado/Agresivo marcan limitación al haber solo 2 partidos distintos
             cp = client.get("/api/centro_pronosticos?fecha=2026-11-24").json()

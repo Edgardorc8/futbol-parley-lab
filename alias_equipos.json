@@ -66,5 +66,141 @@
       }
     ],
     "mapear_a": ""
+  },
+  "Hamburg SV": {
+    "sugerencias": [
+      {
+        "equipo": "Augsburg",
+        "score": 0.6667
+      },
+      {
+        "equipo": "SC Freiburg",
+        "score": 0.5333
+      },
+      {
+        "equipo": "SC Paderborn",
+        "score": 0.375
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Udinese": {
+    "sugerencias": [
+      {
+        "equipo": "Juventus",
+        "score": 0.4
+      },
+      {
+        "equipo": "Frosinone",
+        "score": 0.375
+      },
+      {
+        "equipo": "Inter Milan",
+        "score": 0.3333
+      }
+    ],
+    "mapear_a": ""
+  },
+  "AJ Auxerre": {
+    "sugerencias": [
+      {
+        "equipo": "Angers",
+        "score": 0.4615
+      },
+      {
+        "equipo": "Le Havre",
+        "score": 0.4
+      },
+      {
+        "equipo": "Paris Saint Germain",
+        "score": 0.3448
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Elche": {
+    "sugerencias": [
+      {
+        "equipo": "Real Sociedad",
+        "score": 0.4444
+      },
+      {
+        "equipo": "Real Betis",
+        "score": 0.4
+      },
+      {
+        "equipo": "Getafe",
+        "score": 0.3636
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Real Betis": {
+    "sugerencias": [
+      {
+        "equipo": "Real Betis",
+        "score": 1.0
+      },
+      {
+        "equipo": "Real Madrid",
+        "score": 0.5714
+      },
+      {
+        "equipo": "Real Sociedad",
+        "score": 0.5217
+      }
+    ],
+    "mapear_a": ""
+  },
+  "FC Cologne": {
+    "sugerencias": [
+      {
+        "equipo": "1. FC Köln",
+        "score": 0.5455
+      },
+      {
+        "equipo": "TSG Hoffenheim",
+        "score": 0.3529
+      },
+      {
+        "equipo": "FC Schalke 04",
+        "score": 0.3529
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Mainz": {
+    "sugerencias": [
+      {
+        "equipo": "FSV Mainz 05",
+        "score": 0.7692
+      },
+      {
+        "equipo": "RB Leipzig",
+        "score": 0.3333
+      },
+      {
+        "equipo": "SC Paderborn",
+        "score": 0.2857
+      }
+    ],
+    "mapear_a": ""
+  },
+  "Deportivo": {
+    "sugerencias": [
+      {
+        "equipo": "Deportivo La Coruña",
+        "score": 0.6429
+      },
+      {
+        "equipo": "Espanyol",
+        "score": 0.3529
+      },
+      {
+        "equipo": "Athletic Bilbao",
+        "score": 0.3333
+      }
+    ],
+    "mapear_a": ""
   }
 }

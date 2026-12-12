@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient
 
+import auth_service as AUTH
 import fuentes as F
 import historial as H
 import main as P
@@ -73,7 +74,10 @@ def test_01_activacion_reactivacion_permisos_y_reinicio():
             assert r_re.json()["activacion_anterior"] == "2026-11-24T15:00:00+00:00"
 
             # Reinicio simulado (nuevo TestClient) conserva estado en SQLite
-            client2 = TestClient(S.app)
+            adm = AUTH.registrar_usuario(
+                email="adm_b63@parley.local", nombre="Admin B63", password="Password123", role="admin", status="ACTIVE"
+            )
+            client2 = TestClient(S.app, headers={"Authorization": f"Bearer {AUTH.crear_access_token(adm)}"})
             mon = client2.get("/api/observacion/monitor").json()
             assert mon["activacion"]["activa"] is True
             assert mon["activacion"]["activacion_capturas_at"] == "2026-11-24T15:30:00+00:00"

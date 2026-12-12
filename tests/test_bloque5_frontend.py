@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
 
 from fastapi.testclient import TestClient
 
+import auth_service as AUTH
 import fuentes as F
 import historial as H
 import main as P
@@ -22,6 +23,24 @@ import motor as M
 import server as S
 
 HTML_PATH = ROOT / "static" / "index.html"
+
+
+def _auth_client() -> TestClient:
+    H.migrar_esquema(H.DB)
+    try:
+        usr = AUTH.registrar_usuario(
+            email="test_admin_b5@parley.local",
+            nombre="Admin Test",
+            password="TestPassword123",
+            role="admin",
+            status="ACTIVE",
+        )
+    except ValueError:
+        with H._conn() as c:
+            r = c.execute("SELECT id FROM users WHERE email='test_admin_b5@parley.local'").fetchone()
+            usr = AUTH.obtener_usuario_completo(int(r["id"]))
+    tok = AUTH.crear_access_token(usr)
+    return TestClient(S.app, headers={"Authorization": f"Bearer {tok}"})
 
 
 def _mock_analisis_jornada(fecha):
@@ -101,7 +120,7 @@ def test_02_api_jornada_datos_vacios_y_completos():
             H.DB = Path(tmp) / "web.db"
             H.BACKUPS = Path(tmp) / "backups"
             S.CACHE.clear()
-            client = TestClient(S.app)
+            client = _auth_client()
 
             # 1. Respuesta vacía sin errores
             S._correr = lambda f, bankroll=100.0: {"res": {"fecha": str(f), "partidos": [], "ingesta_meta": {}}, "path": "", "hora": "12:00 PM", "bankroll": bankroll}
@@ -136,7 +155,7 @@ def test_03_api_historial_clv_resumen_y_liquidacion_estados():
                        VALUES ('2026-11-24','1','eng.1','ARS vs CHE','Total OVER 2.25','Over 2.25',1.95,0.55,
                        'MEDIA_PERDIDA','1-1 (2)',4.5,0.015,'CALCULADO')"""
                 )
-            client = TestClient(S.app)
+            client = _auth_client()
             r = client.get("/api/historial?verificar=false&incluir_bloqueados=true")
             assert r.status_code == 200
             d = r.json()
@@ -157,7 +176,7 @@ def test_04_editor_csv_validaciones_completas_y_confirmacion():
             S.CACHE.clear()
             S.CACHE["2026-11-24"] = {"res": _mock_analisis_jornada(dt.date(2026, 11, 24)), "path": "", "hora": "12:00 PM", "bankroll": 100.0}
             S._correr = lambda f, bankroll=100.0: S.CACHE["2026-11-24"]
-            client = TestClient(S.app)
+            client = _auth_client()
 
             # 1. CSV correcto con coma decimal y ah_*
             r_ok = client.post("/api/cuotas/validar_csv?fecha=2026-11-24", json={
@@ -225,7 +244,7 @@ def test_05_comprobacion_tickets_multipartido_seccion_15():
             S.CACHE["2026-11-24"] = {"res": an, "path": "", "hora": "12:00 PM", "bankroll": 100.0}
             S._correr = lambda f, bankroll=100.0: S.CACHE["2026-11-24"]
 
-            client = TestClient(S.app)
+            client = _auth_client()
             # 1. Registrar ticket con 2 partidos diferentes (ARS vs CHE y RMA vs BAR)
             r_tk = client.post("/api/tickets", json={
                 "fecha": "2026-11-24", "bankroll": 100.0, "stake": 2.0, "cuota_total": 3.04, "prob_conjunta": 0.40,
