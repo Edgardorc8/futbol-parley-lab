@@ -7,7 +7,9 @@ import re
 import threading
 import time
 import unicodedata
+import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 CACHE = Path(__file__).parent / "cache"
@@ -75,6 +77,8 @@ MAX_EDAD_FRESCURA = {
 
 CREDITOS_UMBRAL_MINIMO = 50
 CREDITOS_UMBRAL_BTTS_EVENTO = 80
+BZZOIRO_API_BASE = "https://sports.bzzoiro.com/api/v2"
+BZZOIRO_PAGE_LIMIT = 200
 BZZOIRO_MAX_PAGES_DEFAULT = 40
 BZZOIRO_MAX_EVENTS_DEFAULT = 5000
 
@@ -374,6 +378,9 @@ def partidos(fecha):
                 inicio_iso=e["date"],
                 partido=f"{teams['home']['team'].get('abbreviation', '?')} vs {teams['away']['team'].get('abbreviation', '?')}",
                 estado=c["status"]["type"]["description"],
+                completado=bool(c["status"]["type"].get("completed")),
+                marcador_home=teams["home"].get("score"),
+                marcador_away=teams["away"].get("score"),
             )
             for side in ("home", "away"):
                 t = teams[side]["team"]
@@ -558,6 +565,225 @@ def ultimos5(
     return out
 
 
+def _resumir_lista_partidos(items: list[dict]) -> dict:
+    n = len(items)
+    v = sum(1 for x in items if x["resultado"] == "G")
+    e = sum(1 for x in items if x["resultado"] == "E")
+    d = sum(1 for x in items if x["resultado"] == "P")
+    gf = sum(int(x["pf"]) for x in items)
+    gc = sum(int(x["pa"]) for x in items)
+    return {
+        "n": n,
+        "victorias": v,
+        "empates": e,
+        "derrotas": d,
+        "pct_v": round(v * 100 / n) if n else 0,
+        "pct_e": round(e * 100 / n) if n else 0,
+        "pct_d": round(d * 100 / n) if n else 0,
+        "gf": gf,
+        "gc": gc,
+    }
+
+
+def historial_equipo_detallado(
+    slug: str,
+    team_id: str,
+    *,
+    n: int = 6,
+    fecha_corte: dt.date | dt.datetime | str | None = None,
+) -> dict:
+    """Últimos N partidos globales, últimos N en casa y últimos N fuera usando el schedule cacheado de ESPN."""
+    corte_dt, solo_fecha = _resolver_corte_utc(fecha_corte)
+    try:
+        d = http(f"{ESPN}/{slug}/teams/{team_id}/schedule", ttl=3600)
+    except Exception:
+        vacio = _resumir_lista_partidos([])
+        return {
+            "todos": [], "en_casa": [], "fuera": [],
+            "resumen_todos": vacio, "resumen_casa": vacio, "resumen_fuera": vacio,
+        }
+
+    hechos = []
+    for e in d.get("events", []):
+        comp = (e.get("competitions") or [{}])[0]
+        if not comp.get("status", {}).get("type", {}).get("completed"):
+            continue
+        ev_dt = _parse_iso_utc(e.get("date"))
+        if ev_dt is None or not _evento_terminado_antes_de_corte(ev_dt, corte_dt, solo_fecha=solo_fecha):
+            continue
+        hechos.append((ev_dt, e))
+    hechos.sort(key=lambda par: par[0], reverse=True)
+
+    todos: list[dict] = []
+    en_casa: list[dict] = []
+    fuera: list[dict] = []
+
+    for _, e in hechos:
+        c = e["competitions"][0]
+        me = next((x for x in c["competitors"] if str(x["team"]["id"]) == str(team_id)), None)
+        if not me:
+            continue
+        op = next((x for x in c["competitors"] if x is not me), None)
+        if not op:
+            continue
+        try:
+            pf = int(round(float(me["score"]["value"] if isinstance(me["score"], dict) else me["score"])))
+            pa = int(round(float(op["score"]["value"] if isinstance(op["score"], dict) else op["score"])))
+        except Exception:
+            continue
+        es_local = me.get("homeAway") == "home"
+        res = "G" if pf > pa else ("E" if pf == pa else "P")
+        liga_c = (e.get("league") or {}).get("abbreviation") or LIGAS.get(slug, (slug,))[0][:3].upper()
+        item = {
+            "fecha": e["date"][:10],
+            "rival": op["team"].get("abbreviation", op["team"]["displayName"][:3].upper()),
+            "rival_nombre": op["team"].get("displayName", "?"),
+            "cond": "Local" if es_local else "Visita",
+            "pf": pf,
+            "pa": pa,
+            "home_nombre": me["team"].get("displayName", "") if es_local else op["team"].get("displayName", ""),
+            "away_nombre": op["team"].get("displayName", "") if es_local else me["team"].get("displayName", ""),
+            "home_score": pf if es_local else pa,
+            "away_score": pa if es_local else pf,
+            "marcador": f"{pf}-{pa}" if es_local else f"{pa}-{pf}",
+            "resultado": res,
+            "comp": liga_c,
+        }
+        if len(todos) < n:
+            todos.append(item)
+        if es_local and len(en_casa) < n:
+            en_casa.append(item)
+        if (not es_local) and len(fuera) < n:
+            fuera.append(item)
+        if len(todos) >= n and len(en_casa) >= n and len(fuera) >= n:
+            break
+
+    return {
+        "todos": todos,
+        "en_casa": en_casa,
+        "fuera": fuera,
+        "resumen_todos": _resumir_lista_partidos(todos),
+        "resumen_casa": _resumir_lista_partidos(en_casa),
+        "resumen_fuera": _resumir_lista_partidos(fuera),
+    }
+
+
+def clasificacion_liga(slug: str) -> dict:
+    """Devuelve tabla de clasificación completa de una liga desde ESPN standings (cacheada 6h)."""
+    nombre_liga = LIGAS.get(slug, (slug,))[0]
+    try:
+        d = http(f"{ESPN_V2}/{slug}/standings", ttl=3600 * 6)
+    except Exception:
+        return {"liga": slug, "liga_nombre": nombre_liga, "grupos": [], "tabla": []}
+
+    grupos = []
+    tabla_completa = []
+    for child in d.get("children", [d]):
+        g_nom = child.get("name") or nombre_liga
+        filas = []
+        for idx, ent in enumerate(child.get("standings", {}).get("entries", []), start=1):
+            t = ent.get("team", {})
+            st = {s["name"]: s.get("value", 0) for s in ent.get("stats", [])}
+            pj = int(float(st.get("gamesPlayed", 0) or 0))
+            g_w = int(float(st.get("wins", 0) or 0))
+            e_d = int(float(st.get("ties", 0) or 0))
+            p_l = int(float(st.get("losses", 0) or 0))
+            gf = int(float(st.get("pointsFor", 0) or 0))
+            gc = int(float(st.get("pointsAgainst", 0) or 0))
+            pts = int(float(st.get("points", 0) or 0))
+            rank = int(float(st.get("rank", idx) or idx))
+            logos = t.get("logos") or []
+            logo = logos[0].get("href", "") if logos else t.get("logo", "")
+            fila = {
+                "pos": rank,
+                "team_id": str(t.get("id", "")),
+                "equipo": t.get("displayName", "?"),
+                "abbr": t.get("abbreviation", ""),
+                "logo": logo,
+                "pts": pts,
+                "pj": pj,
+                "g": g_w,
+                "e": e_d,
+                "p": p_l,
+                "gf": gf,
+                "gc": gc,
+                "dg": gf - gc,
+            }
+            filas.append(fila)
+            tabla_completa.append(fila)
+        filas.sort(key=lambda x: (x["pos"], -x["pts"], -x["dg"]))
+        if filas:
+            grupos.append({"nombre": g_nom, "filas": filas})
+
+    tabla_completa.sort(key=lambda x: (x["pos"], -x["pts"], -x["dg"]))
+    return {"liga": slug, "liga_nombre": nombre_liga, "grupos": grupos, "tabla": tabla_completa}
+
+
+def resultados_recientes(
+    *,
+    liga: str | None = None,
+    fecha_ref: dt.date | None = None,
+    dias: int = 5,
+) -> list[dict]:
+    """Devuelve partidos finalizados recientes de las 7 ligas (o una liga específica) desde ESPN."""
+    ref = fecha_ref or dt.datetime.now(VET).date()
+    ligas_q = [liga] if (liga and liga in LIGAS) else list(LIGAS.keys())
+    salida: list[dict] = []
+    vistos: set[str] = set()
+
+    for delta in range(max(1, min(14, int(dias)))):
+        f = ref - dt.timedelta(days=delta)
+        f_iso = f.isoformat()
+        for slug in ligas_q:
+            nombre_liga = LIGAS[slug][0]
+            ttl_sb = 600 if delta == 0 else 3600 * 6
+            try:
+                sb = http(f"{ESPN}/{slug}/scoreboard?dates={f:%Y%m%d}", ttl=ttl_sb)
+            except Exception:
+                continue
+            for ev in sb.get("events", []):
+                gid = str(ev.get("id") or "")
+                if not gid or gid in vistos:
+                    continue
+                comp = (ev.get("competitions") or [{}])[0]
+                st_type = (comp.get("status") or {}).get("type") or {}
+                if not st_type.get("completed"):
+                    continue
+                comps = {x.get("homeAway"): x for x in comp.get("competitors") or []}
+                if "home" not in comps or "away" not in comps:
+                    continue
+                try:
+                    sh = int(float(comps["home"].get("score")))
+                    sa = int(float(comps["away"].get("score")))
+                except Exception:
+                    continue
+                vistos.add(gid)
+                hora_dt = _parse_iso_utc(ev.get("date"))
+                hora_str = hora_dt.astimezone(VET).strftime("%H:%M") if hora_dt else ""
+                th = comps["home"]["team"]
+                ta = comps["away"]["team"]
+                salida.append({
+                    "game_id": gid,
+                    "fecha": hora_dt.astimezone(VET).date().isoformat() if hora_dt else f_iso,
+                    "hora": hora_str,
+                    "liga": slug,
+                    "liga_nombre": nombre_liga,
+                    "home": th.get("displayName", "?"),
+                    "home_abbr": th.get("abbreviation", ""),
+                    "home_logo": th.get("logo", ""),
+                    "away": ta.get("displayName", "?"),
+                    "away_abbr": ta.get("abbreviation", ""),
+                    "away_logo": ta.get("logo", ""),
+                    "home_score": sh,
+                    "away_score": sa,
+                    "marcador": f"{sh} - {sa}",
+                    "ganador": "home" if sh > sa else ("away" if sa > sh else "draw"),
+                })
+
+    salida.sort(key=lambda x: (x["fecha"], x["hora"]), reverse=True)
+    return salida
+
+
 def plantilla(slug, team_id, *, fecha_corte: dt.date | dt.datetime | str | None = None):
     """Descarga estadísticas de remates y atajadas de porteros; devuelve [] si el corte es histórico."""
     corte_dt, _ = _resolver_corte_utc(fecha_corte)
@@ -599,8 +825,83 @@ _CHAR_MAP = str.maketrans({
     "đ": "d", "Đ": "d", "ł": "l", "Ł": "l",
 })
 _AFIJOS_CLUB = re.compile(
-    r"\b(fc|cf|sc|ac|as|sv|afc|rb|rc|ud|cd|ssc|ogc|vfb|vfl|tsg|fsv|losc|sk|fk|bk|bc|kv|if|ik)\b"
+    r"\b(fc|cf|sc|ac|as|sv|afc|rb|rc|ud|cd|ssc|ogc|vfb|vfl|tsg|fsv|losc|sk|fk|bk|bc|kv|if|ik|gnk|tc|jk)\b"
 )
+
+# Equivalencias canónicas verificadas ESPN <-> Bzzoiro / OddsAPI para clubes europeos
+_CLUB_CANONICO = {
+    "internazionale": "inter",
+    "inter milan": "inter",
+    "inter": "inter",
+    "olympique de marseille": "marseille",
+    "olympique marseille": "marseille",
+    "marseille": "marseille",
+    "olympique lyonnais": "lyon",
+    "lyon": "lyon",
+    "stade brestois 29": "brest",
+    "stade brestois": "brest",
+    "brest": "brest",
+    "stade rennais": "rennes",
+    "rennes": "rennes",
+    "paris saint germain": "paris saint germain",
+    "psg": "paris saint germain",
+    "cologne": "koln",
+    "koln": "koln",
+    "mainz 05": "mainz",
+    "mainz": "mainz",
+    "bayern munich": "bayern munchen",
+    "bayern munchen": "bayern munchen",
+    "bayer 04 leverkusen": "bayer leverkusen",
+    "bayer leverkusen": "bayer leverkusen",
+    "borussia monchengladbach": "borussia monchengladbach",
+    "m gladbach": "borussia monchengladbach",
+    "deportivo alaves": "alaves",
+    "alaves": "alaves",
+    "deportivo de a coruna": "deportivo la coruna",
+    "deportivo la coruna": "deportivo la coruna",
+    "deportivo": "deportivo la coruna",
+    "real racing club": "racing santander",
+    "racing santander": "racing santander",
+    "atletico de madrid": "atletico madrid",
+    "atletico madrid": "atletico madrid",
+    "athletic club": "athletic bilbao",
+    "athletic bilbao": "athletic bilbao",
+    "celta de vigo": "celta vigo",
+    "celta vigo": "celta vigo",
+    "wolverhampton wanderers": "wolves",
+    "wolves": "wolves",
+    "man united": "manchester united",
+    "manchester united": "manchester united",
+    "man city": "manchester city",
+    "manchester city": "manchester city",
+    "nottm forest": "nottingham forest",
+    "nottingham forest": "nottingham forest",
+    "tottenham hotspur": "tottenham",
+    "tottenham": "tottenham",
+    "spurs": "tottenham",
+    "red bull salzburg": "salzburg",
+    "salzburg": "salzburg",
+    "sparta praha": "sparta prague",
+    "sparta prague": "sparta prague",
+    "slavia praha": "slavia prague",
+    "slavia prague": "slavia prague",
+    "royale union saint gilloise": "union saint gilloise",
+    "union st gilloise": "union saint gilloise",
+    "union saint gilloise": "union saint gilloise",
+    "sporting cp": "sporting cp",
+    "sporting lisbon": "sporting cp",
+    "crvena zvezda": "red star belgrade",
+    "red star belgrade": "red star belgrade",
+    "kobenhavn": "copenhagen",
+    "copenhagen": "copenhagen",
+    "ferencvarosi": "ferencvaros",
+    "ferencvaros": "ferencvaros",
+    "olympiakos": "olympiacos",
+    "olympiacos piraeus": "olympiacos",
+    "olympiacos": "olympiacos",
+    "paok salonika": "paok",
+    "paok": "paok",
+}
 
 
 def normalizar_nombre(nombre: str | None) -> str:
@@ -611,7 +912,8 @@ def normalizar_nombre(nombre: str | None) -> str:
     s = re.sub(r"^\b(1|04|05|1899|1909|1860|1848)\b\.?", " ", s.strip())
     s = re.sub(r"[^a-z0-9 ]", " ", s)
     s = _AFIJOS_CLUB.sub(" ", s)
-    return re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\s+", " ", s).strip()
+    return _CLUB_CANONICO.get(s, s)
 
 
 def _cargar_alias(alias_path: Path | None = None) -> dict:
@@ -763,19 +1065,22 @@ def match_evento_detallado(
                 motivo_rechazo_global = "COMPETICION_DISTINTA"
                 continue
         elif fuente == "bzzoiro":
-            lg_obj = ev.get("league")
-            if isinstance(lg_obj, dict):
-                if lg_obj.get("is_women") is True:
-                    continue
-                bzz_id_esp = BZZOIRO_LEAGUE_ID.get(liga_slug)
-                if bzz_id_esp is not None and lg_obj.get("id") is not None and int(lg_obj["id"]) != bzz_id_esp:
-                    motivo_rechazo_global = "COMPETICION_DISTINTA"
-                    continue
+            lid, is_women = _bzzoiro_league_info(ev)
+            if is_women:
+                continue
+            bzz_id_esp = BZZOIRO_LEAGUE_ID.get(liga_slug)
+            if bzz_id_esp is not None and lid is not None and lid != bzz_id_esp:
+                motivo_rechazo_global = "COMPETICION_DISTINTA"
+                continue
 
         ev_home = ev.get("home_team")
         ev_away = ev.get("away_team")
-        ev_home_id = (ev.get("home_team_obj") or {}).get("id") if isinstance(ev.get("home_team_obj"), dict) else None
-        ev_away_id = (ev.get("away_team_obj") or {}).get("id") if isinstance(ev.get("away_team_obj"), dict) else None
+        ev_home_id = ev.get("home_team_id")
+        if ev_home_id is None and isinstance(ev.get("home_team_obj"), dict):
+            ev_home_id = ev["home_team_obj"].get("id")
+        ev_away_id = ev.get("away_team_id")
+        if ev_away_id is None and isinstance(ev.get("away_team_obj"), dict):
+            ev_away_id = ev["away_team_obj"].get("id")
 
         sc_h = _similitud_equipo(g["home"], ev_home, ev_home_id, alias_d, fuente, liga_slug)
         sc_a = _similitud_equipo(g["away"], ev_away, ev_away_id, alias_d, fuente, liga_slug)
@@ -1396,7 +1701,7 @@ def obtener_cuotas_reales(juegos):
     return {p: extraer_mapa_plano(c) for p, c in det.items() if extraer_mapa_plano(c)}
 
 
-# ---------------- Bzzoiro Sports Data (Paginación Completa y Validada — Tarea 1) ----------------
+# ---------------- Bzzoiro Sports Data (API v2 — Paginación Completa y Cuotas) ----------------
 
 def _bzzoiro_key():
     k = os.environ.get("BZZOIRO_API_KEY", "").strip()
@@ -1408,6 +1713,233 @@ def _bzzoiro_key():
             if ln.strip().startswith("BZZOIRO_API_KEY="):
                 return ln.split("=", 1)[1].strip().strip('"').strip("'")
     return ""
+
+
+def _bzzoiro_league_info(ev: dict) -> tuple[int | None, bool]:
+    """Extrae (league_id, is_women) soportando tanto v2 (league_id plano) como v1 (league dict)."""
+    lg_obj = ev.get("league")
+    if isinstance(lg_obj, dict):
+        lid = lg_obj.get("id")
+        try:
+            return (int(lid) if lid is not None else None), bool(lg_obj.get("is_women") is True)
+        except (TypeError, ValueError):
+            return None, bool(lg_obj.get("is_women") is True)
+    lid = ev.get("league_id")
+    try:
+        return (int(lid) if lid is not None else None), bool(ev.get("is_women") is True)
+    except (TypeError, ValueError):
+        return None, bool(ev.get("is_women") is True)
+
+
+def _filtrar_eventos_bzzoiro_por_ligas(evs: list[dict], ligas_objetivo: set[int] | None) -> list[dict]:
+    if not ligas_objetivo:
+        return list(evs or [])
+    out = []
+    for e in evs or []:
+        if not isinstance(e, dict):
+            continue
+        lid, is_women = _bzzoiro_league_info(e)
+        if is_women:
+            continue
+        if lid is None or lid in ligas_objetivo:
+            out.append(e)
+    return out
+
+
+def _parsear_cuotas_bzzoiro_v2(rows: list[dict]) -> dict[str, float]:
+    """Convierte filas de /api/v2/odds/ (preferencia consensus, pre-partido) al mapa plano odds_*."""
+    out: dict[str, float] = {}
+    if not rows:
+        return out
+
+    elegibles = [r for r in rows if isinstance(r, dict) and r.get("is_live") is not True]
+    cons = [r for r in elegibles if str(r.get("bookmaker_slug") or "").strip().lower() == "consensus"]
+    fuente_rows = cons if cons else elegibles
+
+    for r in fuente_rows:
+        try:
+            val = float(r.get("decimal_odds"))
+        except (TypeError, ValueError):
+            continue
+        if val <= 1.0:
+            continue
+        mkt = str(r.get("market") or "").strip().lower()
+        outcome = str(r.get("outcome") or "").strip().lower()
+        if mkt == "1x2":
+            if outcome == "home":
+                out["odds_home"] = val
+            elif outcome == "draw":
+                out["odds_draw"] = val
+            elif outcome == "away":
+                out["odds_away"] = val
+        elif mkt == "double_chance":
+            if outcome == "1x":
+                out["odds_dc_1x"] = val
+            elif outcome == "x2":
+                out["odds_dc_x2"] = val
+            elif outcome == "12":
+                out["odds_dc_12"] = val
+        elif mkt == "btts":
+            if outcome == "yes":
+                out["odds_btts_yes"] = val
+            elif outcome == "no":
+                out["odds_btts_no"] = val
+        elif mkt in ("over_under_05", "over_under_15", "over_under_25", "over_under_35"):
+            suf = mkt.rsplit("_", 1)[-1]
+            if outcome == "over":
+                out[f"odds_over_{suf}"] = val
+            elif outcome == "under":
+                out[f"odds_under_{suf}"] = val
+        elif mkt == "asian_handicap":
+            ln_raw = r.get("line")
+            try:
+                ln_f = float(ln_raw)
+            except (TypeError, ValueError):
+                continue
+            # En Bzzoiro v2, `line` siempre está expresada desde el equipo LOCAL.
+            # Para el visitante, la línea real del visitante es `-line`.
+            side = "home" if outcome == "home" else ("away" if outcome == "away" else "")
+            if side:
+                ln_eff = -ln_f if side == "away" else ln_f
+                if abs(ln_eff) in (0.5, 1.5):
+                    sign = "+" if ln_eff > 0 else ""
+                    out[f"ah_{side}_{sign}{ln_eff:g}"] = val
+        elif mkt == "draw_no_bet":
+            if outcome == "home":
+                out["odds_dnb_home"] = val
+            elif outcome == "away":
+                out["odds_dnb_away"] = val
+        elif mkt == "total_corners":
+            ln_raw = r.get("line")
+            try:
+                ln_f = float(ln_raw)
+            except (TypeError, ValueError):
+                continue
+            if ln_f in (7.5, 8.5, 9.5, 10.5, 11.5):
+                suf = str(int(round(ln_f * 10)))
+                if outcome == "over":
+                    out[f"odds_corners_over_{suf}"] = val
+                elif outcome == "under":
+                    out[f"odds_corners_under_{suf}"] = val
+        elif mkt == "corners_1x2":
+            if outcome == "home":
+                out["odds_corners_home"] = val
+            elif outcome == "draw":
+                out["odds_corners_draw"] = val
+            elif outcome == "away":
+                out["odds_corners_away"] = val
+        elif mkt in ("red_card", "total_red_cards"):
+            ln_raw = r.get("line")
+            ln_ok = (ln_raw is None) or (abs(float(ln_raw) - 0.5) < 1e-6)
+            if ln_ok:
+                if outcome in ("yes", "over"):
+                    out["odds_red_yes"] = val
+                elif outcome in ("no", "under"):
+                    out["odds_red_no"] = val
+
+    # Guardrail matemático anti-cuotas corruptas/en vivo en Hándicap Asiático:
+    # 1) Un par 2-way válido SIEMPRE tiene suma implícita (1/a + 1/b) en [0.95, 1.22].
+    # 2) +1.5 siempre es más fácil que 1X/X2; +0.5 equivale a 1X/X2 (no puede discrepar >25%).
+    dc_1x = out.get("odds_dc_1x")
+    dc_x2 = out.get("odds_dc_x2")
+    for k_a, k_b in (
+        ("ah_home_-1.5", "ah_away_+1.5"),
+        ("ah_home_+1.5", "ah_away_-1.5"),
+        ("ah_home_-0.5", "ah_away_+0.5"),
+        ("ah_home_+0.5", "ah_away_-0.5"),
+    ):
+        va, vb = out.get(k_a), out.get(k_b)
+        if va and vb:
+            ov = (1.0 / va) + (1.0 / vb)
+            if not (0.95 <= ov <= 1.22):
+                out.pop(k_a, None)
+                out.pop(k_b, None)
+    if dc_1x and dc_1x > 1.0:
+        if out.get("ah_home_+1.5") and out["ah_home_+1.5"] > dc_1x * 1.08:
+            out.pop("ah_home_+1.5", None)
+            out.pop("ah_away_-1.5", None)
+        if out.get("ah_home_+0.5") and (out["ah_home_+0.5"] > dc_1x * 1.25 or out["ah_home_+0.5"] < dc_1x * 0.75):
+            out.pop("ah_home_+0.5", None)
+            out.pop("ah_away_-0.5", None)
+    if dc_x2 and dc_x2 > 1.0:
+        if out.get("ah_away_+1.5") and out["ah_away_+1.5"] > dc_x2 * 1.08:
+            out.pop("ah_away_+1.5", None)
+            out.pop("ah_home_-1.5", None)
+        if out.get("ah_away_+0.5") and (out["ah_away_+0.5"] > dc_x2 * 1.25 or out["ah_away_+0.5"] < dc_x2 * 0.75):
+            out.pop("ah_away_+0.5", None)
+            out.pop("ah_home_-0.5", None)
+    return out
+
+
+def obtener_arbitro_bzzoiro(
+    referee_id: int | str | None,
+    *,
+    api_key: str | None = None,
+    cache_dir: Path | None = None,
+    opener=urllib.request.urlopen,
+) -> dict | None:
+    """Descarga y cachea (7 días) estadísticas reales de un árbitro desde Bzzoiro API v2."""
+    if referee_id is None or str(referee_id).strip() == "":
+        return None
+    rid = str(referee_id).strip()
+    cdir = Path(cache_dir or CACHE)
+    cdir.mkdir(parents=True, exist_ok=True)
+    cp = cdir / f"bzzoiro_ref_{rid}.json"
+    if cp.exists() and (time.time() - cp.stat().st_mtime) < 7 * 86400:
+        try:
+            return json.loads(cp.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    key = api_key if api_key is not None else _bzzoiro_key()
+    if not key:
+        return None
+    hdrs = {"Authorization": f"Token {key}", "User-Agent": UA["User-Agent"]}
+    try:
+        req = urllib.request.Request(f"{BZZOIRO_API_BASE}/referees/{rid}/", headers=hdrs)
+        with opener(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict) and data.get("name"):
+            cp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def obtener_estadisticas_evento_bzzoiro(
+    event_id: int | str | None,
+    *,
+    api_key: str | None = None,
+    ttl: int = 3600,
+    cache_dir: Path | None = None,
+    opener=urllib.request.urlopen,
+) -> dict | None:
+    """Descarga estadísticas reales (córners, tarjetas, xG, remates) de un evento desde Bzzoiro API v2."""
+    if event_id is None or str(event_id).strip() == "":
+        return None
+    eid = str(event_id).strip()
+    cdir = Path(cache_dir or CACHE)
+    cdir.mkdir(parents=True, exist_ok=True)
+    cp = cdir / f"bzzoiro_stats_{eid}.json"
+    if cp.exists() and (time.time() - cp.stat().st_mtime) < ttl:
+        try:
+            return json.loads(cp.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    key = api_key if api_key is not None else _bzzoiro_key()
+    if not key:
+        return None
+    hdrs = {"Authorization": f"Token {key}", "User-Agent": UA["User-Agent"]}
+    try:
+        req = urllib.request.Request(f"{BZZOIRO_API_BASE}/events/{eid}/stats/", headers=hdrs)
+        with opener(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict):
+            cp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            return data
+    except Exception:
+        return None
+    return None
 
 
 def descargar_eventos_bzzoiro(
@@ -1422,7 +1954,7 @@ def descargar_eventos_bzzoiro(
     cache_dir: Path | None = None,
     opener=urllib.request.urlopen,
 ) -> dict:
-    """Descarga TODAS las páginas de Bzzoiro deduplicando IDs, detectando bucles e informando truncamientos."""
+    """Descarga TODAS las páginas de Bzzoiro API v2 deduplicando IDs, detectando bucles e informando truncamientos."""
     key = api_key if api_key is not None else _bzzoiro_key()
     now = ahora_utc or _ahora_utc()
     max_edad = MAX_EDAD_FRESCURA["bzzoiro"]
@@ -1460,13 +1992,7 @@ def descargar_eventos_bzzoiro(
             cap_dt = _parse_iso_utc(prev.get("captured_at"))
             edad = (now - cap_dt).total_seconds() if cap_dt else 999999.0
             if edad < ttl:
-                evs_c = prev.get("results") or []
-                if ligas_objetivo:
-                    evs_c = [
-                        e for e in evs_c
-                        if not isinstance(e.get("league"), dict)
-                        or (not e["league"].get("is_women") and e["league"].get("id") in ligas_objetivo)
-                    ]
+                evs_c = _filtrar_eventos_bzzoiro_por_ligas(prev.get("results") or [], ligas_objetivo)
                 return {
                     "eventos": evs_c,
                     "captured_at": prev.get("captured_at"),
@@ -1483,7 +2009,7 @@ def descargar_eventos_bzzoiro(
                 cap_dt = _parse_iso_utc(prev.get("captured_at"))
                 edad = (now - cap_dt).total_seconds() if cap_dt else 999999.0
                 return {
-                    "eventos": prev.get("results") or [],
+                    "eventos": _filtrar_eventos_bzzoiro_por_ligas(prev.get("results") or [], ligas_objetivo),
                     "captured_at": prev.get("captured_at"),
                     "completo": bool(prev.get("completo")),
                     "truncado": bool(prev.get("truncado", True)),
@@ -1499,7 +2025,7 @@ def descargar_eventos_bzzoiro(
 
         f_prev = (fecha - dt.timedelta(days=1)).isoformat()
         f_next = (fecha + dt.timedelta(days=1)).isoformat()
-        next_url: str | None = f"https://sports.bzzoiro.com/api/events/?date_from={f_prev}&date_to={f_next}"
+        next_url: str | None = f"{BZZOIRO_API_BASE}/events/?date_from={f_prev}&date_to={f_next}&limit={BZZOIRO_PAGE_LIMIT}"
         hdrs = {"Authorization": f"Token {key}", "User-Agent": UA["User-Agent"]}
 
         urls_visitadas: set[str] = set()
@@ -1551,7 +2077,7 @@ def descargar_eventos_bzzoiro(
                     motivo_truncado = f"LIMITE_SEGURIDAD_EVENTOS ({max_events})"
                     print(f"[Bzzoiro API] AVISO: descarga truncada al alcanzar max_events={max_events}.")
                     break
-                next_url = siguiente
+                next_url = urllib.parse.urljoin(next_url, siguiente) if isinstance(siguiente, str) and siguiente else None
         except Exception as e:
             err_s = _sanitizar_texto(e)
             print(f"[Bzzoiro API] Error tras {paginas} páginas: {err_s}")
@@ -1562,7 +2088,7 @@ def descargar_eventos_bzzoiro(
                 cap_dt = _parse_iso_utc(prev.get("captured_at"))
                 edad = (now - cap_dt).total_seconds() if cap_dt else 999999.0
                 return {
-                    "eventos": prev.get("results") or [],
+                    "eventos": _filtrar_eventos_bzzoiro_por_ligas(prev.get("results") or [], ligas_objetivo),
                     "captured_at": prev.get("captured_at"),
                     "completo": False,
                     "truncado": True,
@@ -1589,13 +2115,7 @@ def descargar_eventos_bzzoiro(
             }
             cache_p.write_text(json.dumps(sobre, ensure_ascii=False), encoding="utf-8")
 
-        evs_out = recolectados
-        if ligas_objetivo:
-            evs_out = [
-                e for e in evs_out
-                if not isinstance(e.get("league"), dict)
-                or (not e["league"].get("is_women") and e["league"].get("id") in ligas_objetivo)
-            ]
+        evs_out = _filtrar_eventos_bzzoiro_por_ligas(recolectados, ligas_objetivo)
 
         return {
             "eventos": evs_out,
@@ -1609,24 +2129,286 @@ def descargar_eventos_bzzoiro(
         }
 
 
+def calcular_ttl_adaptativo_cuotas(
+    inicio_iso: str | None,
+    ahora_utc: dt.datetime | None = None,
+    *,
+    completado: bool = False,
+    ttl_default: int = 900,
+) -> tuple[int, bool]:
+    """Calcula (ttl_segundos, kickoff_locked) según el ciclo de vida real del partido (Plan V10).
+
+    - FINALIZADO o a <= 2 min del inicio (`ahora >= inicio - 120s`): `(0, True)` -> Kickoff Lock (prohibido descargar cuotas live).
+    - PRE-PARTIDO <= 1h: `180s` (3 min, ventana de alineaciones oficiales).
+    - PRE-PARTIDO <= 3h: `300s` (5 min, ventana de movimiento fuerte de cuotas).
+    - PRE-PARTIDO > 3h: `900s` (15 min).
+    """
+    if completado:
+        return 0, True
+    if not inicio_iso:
+        return min(int(ttl_default or 900), 900), False
+    kick_dt = _parse_iso_utc(inicio_iso)
+    if kick_dt is None:
+        return min(int(ttl_default or 900), 900), False
+    now = ahora_utc or _ahora_utc()
+    faltan_seg = (kick_dt - now).total_seconds()
+    if faltan_seg <= 120.0:
+        return 0, True
+    if faltan_seg <= 3600.0:
+        return 180, False
+    if faltan_seg <= 10800.0:
+        return 300, False
+    return 900, False
+
+
+def descargar_cuotas_evento_bzzoiro(
+    event_id: int | str,
+    *,
+    api_key: str | None = None,
+    ttl: int | None = None,
+    ahora_utc: dt.datetime | None = None,
+    cache_dir: Path | None = None,
+    opener=urllib.request.urlopen,
+    inicio_iso: str | None = None,
+    completado: bool = False,
+) -> dict:
+    """Descarga y cachea cuotas de mercado de un evento desde Bzzoiro API v2 con Kickoff Lock y TTL adaptativo."""
+    ev_id_s = str(event_id or "").strip()
+    now = ahora_utc or _ahora_utc()
+    max_edad = MAX_EDAD_FRESCURA["bzzoiro"]
+    if not ev_id_s:
+        return {"odds": {}, "captured_at": None, "es_fresca": False, "from_cache": False, "kickoff_locked": False}
+
+    ttl_adapt, kickoff_locked = calcular_ttl_adaptativo_cuotas(
+        inicio_iso, now, completado=completado, ttl_default=TTL_POR_MERCADO["bzzoiro"]
+    )
+    ttl_eff = int(ttl) if ttl is not None else ttl_adapt
+
+    cdir = Path(cache_dir or CACHE)
+    cdir.mkdir(parents=True, exist_ok=True)
+    cache_p = cdir / f"bzzoiro_odds_v3_{ev_id_s}.json"
+    snap_p = cdir / f"prekickoff_bzz_{ev_id_s}.json"
+
+    with _lock_para(f"bzzoiro_odds:{ev_id_s}"):
+        # KICKOFF LOCK (Plan V10): si el partido ya inició o terminó, JAMÁS descargar cuotas en vivo.
+        if kickoff_locked:
+            if snap_p.exists():
+                try:
+                    sp_pay, sp_cap = _leer_sobre_cache(snap_p)
+                    if isinstance(sp_pay, dict) and sp_pay:
+                        return {
+                            "odds": sp_pay,
+                            "captured_at": sp_cap,
+                            "es_fresca": True,
+                            "from_cache": True,
+                            "kickoff_locked": True,
+                        }
+                except Exception:
+                    pass
+            if cache_p.exists():
+                try:
+                    prev_pay, prev_cap = _leer_sobre_cache(cache_p)
+                    kick_dt = _parse_iso_utc(inicio_iso) if inicio_iso else None
+                    cap_dt = _parse_iso_utc(prev_cap)
+                    # Solo congelar el caché previo si fue capturado ANTES del inicio (nunca cuotas live)
+                    es_pre = (kick_dt is None) or (cap_dt is not None and cap_dt <= kick_dt)
+                    if isinstance(prev_pay, dict) and prev_pay and es_pre:
+                        _escribir_sobre_cache(snap_p, prev_pay, prev_cap or now.isoformat(timespec="seconds"), 86400 * 7)
+                        return {
+                            "odds": prev_pay,
+                            "captured_at": prev_cap,
+                            "es_fresca": True,
+                            "from_cache": True,
+                            "kickoff_locked": True,
+                        }
+                except Exception:
+                    pass
+            return {"odds": {}, "captured_at": None, "es_fresca": False, "from_cache": False, "kickoff_locked": True}
+
+        prev_payload = None
+        prev_cap = None
+        if cache_p.exists():
+            try:
+                prev_payload, prev_cap = _leer_sobre_cache(cache_p)
+                cap_dt = _parse_iso_utc(prev_cap)
+                edad = (now - cap_dt).total_seconds() if cap_dt else 999999.0
+                if isinstance(prev_payload, dict) and edad < ttl_eff:
+                    return {
+                        "odds": prev_payload,
+                        "captured_at": prev_cap,
+                        "es_fresca": edad <= max_edad,
+                        "from_cache": True,
+                        "kickoff_locked": False,
+                    }
+            except Exception:
+                prev_payload = None
+                prev_cap = None
+
+        key = api_key if api_key is not None else _bzzoiro_key()
+        if not key:
+            if isinstance(prev_payload, dict):
+                cap_dt = _parse_iso_utc(prev_cap)
+                edad = (now - cap_dt).total_seconds() if cap_dt else 999999.0
+                return {"odds": prev_payload, "captured_at": prev_cap, "es_fresca": edad <= max_edad, "from_cache": True, "kickoff_locked": False}
+            return {"odds": {}, "captured_at": None, "es_fresca": False, "from_cache": False, "kickoff_locked": False}
+
+        hdrs = {"Authorization": f"Token {key}", "User-Agent": UA["User-Agent"]}
+        next_url: str | None = (
+            f"{BZZOIRO_API_BASE}/odds/?event_id={ev_id_s}&bookmaker_slug=consensus&limit={BZZOIRO_PAGE_LIMIT}"
+        )
+        visitadas: set[str] = set()
+        filas: list[dict] = []
+        paginas = 0
+        try:
+            while next_url and paginas < 5:
+                if next_url in visitadas:
+                    break
+                visitadas.add(next_url)
+                req = urllib.request.Request(next_url, headers=hdrs)
+                with opener(req, timeout=20) as resp:
+                    d = json.loads(resp.read().decode("utf-8"))
+                paginas += 1
+                items = d.get("results") if isinstance(d, dict) else (d if isinstance(d, list) else [])
+                if not items:
+                    break
+                filas.extend(x for x in items if isinstance(x, dict))
+                sig = d.get("next") if isinstance(d, dict) else None
+                next_url = urllib.parse.urljoin(next_url, sig) if isinstance(sig, str) and sig else None
+        except Exception as e:
+            err_s = _sanitizar_texto(e)
+            print(f"[Bzzoiro API] Error al descargar cuotas del evento {ev_id_s}: {err_s}")
+            if isinstance(prev_payload, dict):
+                cap_dt = _parse_iso_utc(prev_cap)
+                edad = (now - cap_dt).total_seconds() if cap_dt else 999999.0
+                return {"odds": prev_payload, "captured_at": prev_cap, "es_fresca": edad <= max_edad, "from_cache": True, "kickoff_locked": False}
+            return {"odds": {}, "captured_at": None, "es_fresca": False, "from_cache": False, "kickoff_locked": False}
+
+        parsed = _parsear_cuotas_bzzoiro_v2(filas)
+        cap_now = now.isoformat(timespec="seconds")
+        _escribir_sobre_cache(cache_p, parsed, cap_now, ttl_eff)
+        # Guardar siempre el último snapshot pre-partido válido antes del pitazo inicial
+        if parsed:
+            _escribir_sobre_cache(snap_p, parsed, cap_now, 86400 * 7)
+        return {"odds": parsed, "captured_at": cap_now, "es_fresca": True, "from_cache": False, "kickoff_locked": False}
+
+
 def obtener_cuotas_bzzoiro_detalladas(
     fecha: dt.date,
     juegos: list[dict],
     *,
     ahora_utc: dt.datetime | None = None,
+    api_key: str | None = None,
+    cache_dir: Path | None = None,
+    opener=urllib.request.urlopen,
 ) -> tuple[dict[str, dict[str, dict]], dict]:
-    """Obtiene catálogo detallado de Bzzoiro validando pares 2-way/3-way completos y marcando DO como SINTÉTICA."""
+    """Obtiene catálogo detallado de Bzzoiro API v2 validando pares 2-way/3-way completos."""
     if not juegos:
         return {}, {"completo": True, "truncado": False, "paginas": 0}
     now = ahora_utc or _ahora_utc()
     ligas_req = {BZZOIRO_LEAGUE_ID[g["liga"]] for g in juegos if g.get("liga") in BZZOIRO_LEAGUE_ID}
-    desc = descargar_eventos_bzzoiro(fecha, ligas_objetivo=ligas_req, ahora_utc=now)
+    desc = descargar_eventos_bzzoiro(
+        fecha,
+        api_key=api_key,
+        ligas_objetivo=ligas_req,
+        ahora_utc=now,
+        cache_dir=cache_dir,
+        opener=opener,
+    )
     evs = desc["eventos"]
     cap_at = desc["captured_at"]
     if not evs:
         return {}, desc
 
     alias = _cargar_alias()
+    emparejados: list[tuple[dict, dict]] = []
+    contexto_bzz: dict[str, dict] = {}
+    ref_ids_unicos: set[str] = set()
+    for g in juegos:
+        m_res = match_evento_detallado(g, evs, alias, fuente="bzzoiro")
+        if m_res["ok"] and m_res["evento"]:
+            ev_m = m_res["evento"]
+            emparejados.append((g, ev_m))
+            rid = ev_m.get("referee_id")
+            if rid is not None:
+                ref_ids_unicos.add(str(rid))
+            contexto_bzz[str(g.get("id") or g.get("partido"))] = {
+                "bzzoiro_event_id": ev_m.get("id"),
+                "referee_id": rid,
+                "referee": None,
+                "weather": ev_m.get("weather"),
+                "travel_distance_km": ev_m.get("travel_distance_km"),
+                "round_label": ev_m.get("round_label") or ev_m.get("stage_name") or "",
+                "is_local_derby": ev_m.get("is_local_derby"),
+                "is_neutral_ground": ev_m.get("is_neutral_ground"),
+                "head_to_head": ev_m.get("head_to_head"),
+                "home_coach": (ev_m.get("home_coach") or {}).get("name") if isinstance(ev_m.get("home_coach"), dict) else None,
+                "away_coach": (ev_m.get("away_coach") or {}).get("name") if isinstance(ev_m.get("away_coach"), dict) else None,
+            }
+    if ref_ids_unicos and opener is urllib.request.urlopen:
+        refs_map: dict[str, dict] = {}
+        with ThreadPoolExecutor(max_workers=min(6, len(ref_ids_unicos))) as ex_r:
+            futs_r = {rid: ex_r.submit(obtener_arbitro_bzzoiro, rid, api_key=api_key, cache_dir=cache_dir) for rid in ref_ids_unicos}
+            for rid, fr in futs_r.items():
+                try:
+                    rd = fr.result()
+                    if rd:
+                        refs_map[rid] = {
+                            "id": rd.get("id"),
+                            "nombre": rd.get("name"),
+                            "pais": rd.get("country"),
+                            "partidos": rd.get("matches"),
+                            "amarillas_pp": rd.get("avg_yellow_per_match"),
+                            "rojas_pp": rd.get("avg_red_per_match"),
+                            "faltas_pp": rd.get("avg_fouls_per_match"),
+                            "goles_pp": rd.get("avg_goals_per_match"),
+                        }
+                except Exception:
+                    pass
+        for ctx_item in contexto_bzz.values():
+            rid_i = ctx_item.get("referee_id")
+            if rid_i is not None and str(rid_i) in refs_map:
+                ctx_item["referee"] = refs_map[str(rid_i)]
+    desc["contexto_por_partido"] = contexto_bzz
+
+    if not emparejados:
+        return {}, desc
+
+    # En API v2 las cuotas vienen en /api/v2/odds/?event_id=... (en v1 venían inline en el evento)
+    _claves_inline = (
+        "odds_home", "odds_draw", "odds_away",
+        "odds_over_15", "odds_under_15", "odds_over_25", "odds_under_25",
+        "odds_over_35", "odds_under_35", "odds_btts_yes", "odds_btts_no",
+    )
+    ids_a_descargar: list[tuple[str, str | None, bool]] = []
+    vistos_ev_dl: set[str] = set()
+    for g, ev in emparejados:
+        ev_id = str(ev.get("id") or "").strip()
+        if ev_id and ev_id not in vistos_ev_dl and not any(ev.get(k) is not None for k in _claves_inline):
+            vistos_ev_dl.add(ev_id)
+            ids_a_descargar.append((ev_id, g.get("inicio_iso") or ev.get("event_date"), bool(g.get("completado"))))
+
+    cuotas_por_ev: dict[str, dict] = {}
+    if ids_a_descargar:
+        with ThreadPoolExecutor(max_workers=min(6, len(ids_a_descargar))) as ex:
+            futs = {
+                eid: ex.submit(
+                    descargar_cuotas_evento_bzzoiro,
+                    eid,
+                    api_key=api_key,
+                    ahora_utc=now,
+                    cache_dir=cache_dir,
+                    opener=opener,
+                    inicio_iso=ini_iso,
+                    completado=es_comp,
+                )
+                for eid, ini_iso, es_comp in ids_a_descargar
+            }
+            for eid, fut in futs.items():
+                try:
+                    cuotas_por_ev[eid] = fut.result()
+                except Exception as e:
+                    print(f"[Bzzoiro API] Error interno en cuotas evento {eid}: {_sanitizar_texto(e)}")
+
     out: dict[str, dict[str, dict]] = {}
 
     def _val(ev_obj: dict, field: str) -> float | None:
@@ -1639,16 +2421,15 @@ def obtener_cuotas_bzzoiro_detalladas(
         except (TypeError, ValueError):
             return None
 
-    for g in juegos:
-        m_res = match_evento_detallado(g, evs, alias, fuente="bzzoiro")
-        if not m_res["ok"] or not m_res["evento"]:
-            continue
-        ev = m_res["evento"]
+    for g, ev in emparejados:
         ev_id = str(ev.get("id") or "")
+        odds_meta = cuotas_por_ev.get(ev_id) or {}
+        odds_src = odds_meta.get("odds") if odds_meta.get("odds") else ev
+        cap_ev = odds_meta.get("captured_at") or cap_at
         cat: dict[str, dict] = {}
 
         # 1. 1X2 (requiere los 3 lados válidos del proveedor Bzzoiro para mercado completo)
-        o1, ox, o2 = _val(ev, "odds_home"), _val(ev, "odds_draw"), _val(ev, "odds_away")
+        o1, ox, o2 = _val(odds_src, "odds_home"), _val(odds_src, "odds_draw"), _val(odds_src, "odds_away")
         h2h_completo = bool(o1 and ox and o2)
         lados_1x2 = {"local": o1, "empate": ox, "visita": o2} if h2h_completo else None
         for v_m, k_dest, lbl_m in (
@@ -1660,34 +2441,48 @@ def obtener_cuotas_bzzoiro_detalladas(
                 cot = construir_cotizacion(
                     valor=v_m, fuente="bzzoiro", bookmaker="bzzoiro_market",
                     mercado="bzzoiro", clave=k_dest, linea=None, seleccion=lbl_m,
-                    captured_at=cap_at, es_directa=True, es_sintetica=False,
+                    captured_at=cap_ev, es_directa=True, es_sintetica=False,
                     max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                     event_id=ev_id, mercado_completo=True, lados_operador=lados_1x2,
                 )
                 if cot:
                     cat[k_dest] = cot
 
-        # Doble Oportunidad derivada de 1X2 -> SINTÉTICA (es_directa=False, es_sintetica=True)
-        if h2h_completo:
-            for k_dc, val_dc, lbl_dc in (
-                ("dc_1x", (o1 * ox) / (o1 + ox), f"{g['home']['nombre']} o Empate (1X)"),
-                ("dc_x2", (o2 * ox) / (o2 + ox), f"{g['away']['nombre']} o Empate (X2)"),
-            ):
+        # Doble Oportunidad: usar cuota directa de mercado v2 si existe; si no, derivación SINTÉTICA desde 1X2
+        dc1x_dir, dcx2_dir, dc12_dir = _val(odds_src, "odds_dc_1x"), _val(odds_src, "odds_dc_x2"), _val(odds_src, "odds_dc_12")
+        lados_dc = {"ml_local": o1, "ml_empate": ox, "ml_visita": o2} if h2h_completo else None
+        for k_dc, val_dir, val_sint, lbl_dc in (
+            ("dc_1x", dc1x_dir, ((o1 * ox) / (o1 + ox)) if h2h_completo else None, f"{g['home']['nombre']} o Empate (1X)"),
+            ("dc_x2", dcx2_dir, ((o2 * ox) / (o2 + ox)) if h2h_completo else None, f"{g['away']['nombre']} o Empate (X2)"),
+            ("dc_12", dc12_dir, None, f"{g['home']['nombre']} o {g['away']['nombre']} (12)"),
+        ):
+            if val_dir:
                 cot_dc = construir_cotizacion(
-                    valor=val_dc, fuente="bzzoiro", bookmaker="bzzoiro_market",
+                    valor=val_dir, fuente="bzzoiro", bookmaker="bzzoiro_market",
                     mercado="bzzoiro", clave=k_dc, linea=None, seleccion=lbl_dc,
-                    captured_at=cap_at, es_directa=False, es_sintetica=True,
+                    captured_at=cap_ev, es_directa=True, es_sintetica=False,
+                    max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
+                    event_id=ev_id, mercado_completo=h2h_completo,
+                    lados_operador=lados_dc,
+                )
+                if cot_dc:
+                    cat[k_dc] = cot_dc
+            elif val_sint:
+                cot_dc = construir_cotizacion(
+                    valor=val_sint, fuente="bzzoiro", bookmaker="bzzoiro_market",
+                    mercado="bzzoiro", clave=k_dc, linea=None, seleccion=lbl_dc,
+                    captured_at=cap_ev, es_directa=False, es_sintetica=True,
                     max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                     event_id=ev_id, mercado_completo=True,
-                    lados_operador={"ml_local": o1, "ml_empate": ox, "ml_visita": o2},
+                    lados_operador=lados_dc,
                 )
                 if cot_dc:
                     cat[k_dc] = cot_dc
 
-        # 2. Over/Under 1.5, 2.5, 3.5 (exige ambos lados > 1.0 en la misma línea para mercado_completo=True)
-        for ln, suf in ((1.5, "15"), (2.5, "25"), (3.5, "35")):
-            vo = _val(ev, f"odds_over_{suf}")
-            vu = _val(ev, f"odds_under_{suf}")
+        # 2. Over/Under 0.5, 1.5, 2.5, 3.5 (exige ambos lados > 1.0 en la misma línea para mercado_completo=True)
+        for ln, suf in ((0.5, "05"), (1.5, "15"), (2.5, "25"), (3.5, "35")):
+            vo = _val(odds_src, f"odds_over_{suf}")
+            vu = _val(odds_src, f"odds_under_{suf}")
             par_ok = bool(vo and vu)
             if par_ok:
                 lados_ou = {"over": vo, "under": vu}
@@ -1698,7 +2493,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                     cot_ou = construir_cotizacion(
                         valor=side_v, fuente="bzzoiro", bookmaker="bzzoiro_market",
                         mercado="bzzoiro", clave=k_dest, linea=ln, seleccion=lbl_ou,
-                        captured_at=cap_at, es_directa=True, es_sintetica=False,
+                        captured_at=cap_ev, es_directa=True, es_sintetica=False,
                         max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                         event_id=ev_id, mercado_completo=True, lados_operador=lados_ou,
                     )
@@ -1706,7 +2501,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                         cat[k_dest] = cot_ou
 
         # 3. BTTS 2-way (exige ambos lados > 1.0)
-        vbs, vbn = _val(ev, "odds_btts_yes"), _val(ev, "odds_btts_no")
+        vbs, vbn = _val(odds_src, "odds_btts_yes"), _val(odds_src, "odds_btts_no")
         if vbs and vbn:
             lados_bt = {"si": vbs, "no": vbn}
             for side_v, k_dest, lbl_bt in (
@@ -1716,12 +2511,123 @@ def obtener_cuotas_bzzoiro_detalladas(
                 cot_bt = construir_cotizacion(
                     valor=side_v, fuente="bzzoiro", bookmaker="bzzoiro_market",
                     mercado="bzzoiro", clave=k_dest, linea=None, seleccion=lbl_bt,
-                    captured_at=cap_at, es_directa=True, es_sintetica=False,
+                    captured_at=cap_ev, es_directa=True, es_sintetica=False,
                     max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                     event_id=ev_id, mercado_completo=True, lados_operador=lados_bt,
                 )
                 if cot_bt:
                     cat[k_dest] = cot_bt
+
+        # 4. Hándicap Asiático binario directo (.5 / 1.5) desde Bzzoiro v2
+        for side_ah, opp_ah, eq_nom in (
+            ("home", "away", g["home"]["nombre"]),
+            ("away", "home", g["away"]["nombre"]),
+        ):
+            for ln_ah in (-1.5, -0.5, 0.5, 1.5):
+                sign = "+" if ln_ah > 0 else ""
+                k_ah = f"ah_{side_ah}_{sign}{ln_ah:g}"
+                opp_ln = -ln_ah
+                opp_sign = "+" if opp_ln > 0 else ""
+                k_opp = f"ah_{opp_ah}_{opp_sign}{opp_ln:g}"
+                vah = _val(odds_src, k_ah)
+                vopp = _val(odds_src, k_opp)
+                if vah and vopp:
+                    # Validar overround 2-way real y consistencia frente a Doble Oportunidad
+                    ov_ah = (1.0 / vah) + (1.0 / vopp)
+                    dc_ref = _val(odds_src, "odds_dc_1x") if side_ah == "home" else _val(odds_src, "odds_dc_x2")
+                    incons_dc = False
+                    if dc_ref and dc_ref > 1.0:
+                        if ln_ah == 1.5 and vah > dc_ref * 1.08:
+                            incons_dc = True
+                        elif ln_ah == 0.5 and (vah > dc_ref * 1.25 or vah < dc_ref * 0.75):
+                            incons_dc = True
+                    if not (0.95 <= ov_ah <= 1.22) or incons_dc:
+                        continue
+                    cot_ah = construir_cotizacion(
+                        valor=vah, fuente="bzzoiro", bookmaker="bzzoiro_market",
+                        mercado="bzzoiro", clave=k_ah, linea=ln_ah,
+                        seleccion=f"{eq_nom} {sign}{ln_ah:g} Goles",
+                        captured_at=cap_ev, es_directa=True, es_sintetica=False,
+                        max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
+                        event_id=ev_id, mercado_completo=True,
+                        lados_operador={side_ah: vah, opp_ah: vopp},
+                    )
+                    if cot_ah:
+                        cat[k_ah] = cot_ah
+
+        # 5. Apuesta Sin Empate (Draw No Bet) 2-way directo
+        vdh, vda = _val(odds_src, "odds_dnb_home"), _val(odds_src, "odds_dnb_away")
+        if vdh and vda:
+            lados_dnb = {"local": vdh, "visita": vda}
+            for side_v, k_dest, lbl_dnb in (
+                (vdh, "dnb_local", f"{g['home']['nombre']} (Sin Empate)"),
+                (vda, "dnb_visita", f"{g['away']['nombre']} (Sin Empate)"),
+            ):
+                cot_dnb = construir_cotizacion(
+                    valor=side_v, fuente="bzzoiro", bookmaker="bzzoiro_market",
+                    mercado="bzzoiro", clave=k_dest, linea=0.0, seleccion=lbl_dnb,
+                    captured_at=cap_ev, es_directa=True, es_sintetica=False,
+                    max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
+                    event_id=ev_id, mercado_completo=True, lados_operador=lados_dnb,
+                )
+                if cot_dnb:
+                    cat[k_dest] = cot_dnb
+
+        # 6. Córners Más/Menos (8.5, 9.5, 10.5) 2-way directo
+        for ln_c, suf_c in ((8.5, "85"), (9.5, "95"), (10.5, "105")):
+            vco = _val(odds_src, f"odds_corners_over_{suf_c}")
+            vcu = _val(odds_src, f"odds_corners_under_{suf_c}")
+            if vco and vcu:
+                lados_c = {"over": vco, "under": vcu}
+                for side_v, k_dest, lbl_c in (
+                    (vco, f"corners_over{suf_c}", f"Más de {ln_c} Córners"),
+                    (vcu, f"corners_under{suf_c}", f"Menos de {ln_c} Córners"),
+                ):
+                    cot_c = construir_cotizacion(
+                        valor=side_v, fuente="bzzoiro", bookmaker="bzzoiro_market",
+                        mercado="bzzoiro", clave=k_dest, linea=ln_c, seleccion=lbl_c,
+                        captured_at=cap_ev, es_directa=True, es_sintetica=False,
+                        max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
+                        event_id=ev_id, mercado_completo=True, lados_operador=lados_c,
+                    )
+                    if cot_c:
+                        cat[k_dest] = cot_c
+
+        # 7. Córners 1X2 (Quién saca más córners) 3-way directo
+        vc1, vcx, vc2 = _val(odds_src, "odds_corners_home"), _val(odds_src, "odds_corners_draw"), _val(odds_src, "odds_corners_away")
+        if vc1 and vcx and vc2:
+            lados_c1x2 = {"local": vc1, "empate": vcx, "visita": vc2}
+            for side_v, k_dest, lbl_c1 in (
+                (vc1, "corners_local", f"Más Córners — {g['home']['nombre']}"),
+                (vc2, "corners_visita", f"Más Córners — {g['away']['nombre']}"),
+            ):
+                cot_c1 = construir_cotizacion(
+                    valor=side_v, fuente="bzzoiro", bookmaker="bzzoiro_market",
+                    mercado="bzzoiro", clave=k_dest, linea=None, seleccion=lbl_c1,
+                    captured_at=cap_ev, es_directa=True, es_sintetica=False,
+                    max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
+                    event_id=ev_id, mercado_completo=True, lados_operador=lados_c1x2,
+                )
+                if cot_c1:
+                    cat[k_dest] = cot_c1
+
+        # 8. Tarjeta Roja 2-way directo (si existe en el mercado)
+        vry, vrn = _val(odds_src, "odds_red_yes"), _val(odds_src, "odds_red_no")
+        if vry and vrn:
+            lados_r = {"si": vry, "no": vrn}
+            for side_v, k_dest, lbl_r in (
+                (vry, "red_card_si", "Tarjeta Roja — SÍ"),
+                (vrn, "red_card_no", "Tarjeta Roja — NO"),
+            ):
+                cot_r = construir_cotizacion(
+                    valor=side_v, fuente="bzzoiro", bookmaker="bzzoiro_market",
+                    mercado="bzzoiro", clave=k_dest, linea=0.5, seleccion=lbl_r,
+                    captured_at=cap_ev, es_directa=True, es_sintetica=False,
+                    max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
+                    event_id=ev_id, mercado_completo=True, lados_operador=lados_r,
+                )
+                if cot_r:
+                    cat[k_dest] = cot_r
 
         if cat:
             out[g["partido"]] = cat
@@ -1732,3 +2638,88 @@ def obtener_cuotas_bzzoiro(fecha, juegos):
     """Wrapper compatible que devuelve {partido: {clave: valor}} excluyendo cuotas obsoletas."""
     det, _ = obtener_cuotas_bzzoiro_detalladas(fecha, juegos)
     return {p: extraer_mapa_plano(c) for p, c in det.items() if extraer_mapa_plano(c)}
+
+
+def obtener_bajas_y_alineaciones_partido(liga: str, game_id: str, ttl: int = 1800) -> dict:
+    """Radar gratuito de bajas/lesiones y alineaciones confirmadas por partido (cacheado 30 min)."""
+    out = {"bajas_local": [], "bajas_visita": [], "alineaciones_confirmadas": False}
+    if not liga or not game_id:
+        return out
+    try:
+        sm = http(f"{ESPN}/{liga}/summary?event={game_id}", ttl=ttl)
+    except Exception:
+        return out
+    if not isinstance(sm, dict):
+        return out
+
+    # Determinar IDs de equipo local y visitante desde el header
+    home_id, away_id = "", ""
+    try:
+        comps = ((sm.get("header") or {}).get("competitions") or [{}])[0].get("competitors") or []
+        for c in comps:
+            tid = str((c.get("team") or {}).get("id") or c.get("id") or "")
+            if c.get("homeAway") == "home":
+                home_id = tid
+            elif c.get("homeAway") == "away":
+                away_id = tid
+    except Exception:
+        pass
+
+    # Extraer bajas / lesiones / sancionados si existen en el summary
+    est_tr = {"out": "Baja", "injured": "Lesión", "suspended": "Sanción", "doubtful": "Duda", "questionable": "Duda"}
+    for blk in sm.get("injuries") or []:
+        if not isinstance(blk, dict):
+            continue
+        tid = str((blk.get("team") or {}).get("id") or "")
+        dest = "bajas_local" if (home_id and tid == home_id) else ("bajas_visita" if (away_id and tid == away_id) else None)
+        if not dest:
+            continue
+        for inj in (blk.get("injuries") or [])[:6]:
+            if not isinstance(inj, dict):
+                continue
+            ath = inj.get("athlete") or {}
+            nom = str(ath.get("displayName") or ath.get("shortName") or "").strip()
+            st_raw = str(inj.get("status") or "").strip().lower()
+            st_es = est_tr.get(st_raw, "Baja" if st_raw else "Lesión")
+            if nom:
+                out[dest].append(f"{nom} ({st_es})")
+
+    # Detectar si ya hay alineaciones titulares confirmadas (>=11 titulares por equipo)
+    rosters = sm.get("rosters") or []
+    tit_eq = 0
+    for r in rosters:
+        if not isinstance(r, dict):
+            continue
+        roster_list = r.get("roster") or []
+        starters = sum(1 for p in roster_list if isinstance(p, dict) and p.get("starter") is True)
+        if starters >= 11:
+            tit_eq += 1
+    out["alineaciones_confirmadas"] = tit_eq >= 2
+    return out
+
+
+def obtener_bajas_jornada(partidos_cards: list[dict], max_workers: int = 6) -> dict[str, dict]:
+    """Consulta en paralelo y con TTL adaptativo (15m / 5m / 3m antes del inicio) las bajas y alineaciones confirmadas."""
+    now = _ahora_utc()
+    pares = []
+    for c in partidos_cards or []:
+        if c.get("completado"):
+            continue
+        lg = str(c.get("liga") or "").strip()
+        gid = str(c.get("game_id") or "").strip()
+        if lg and gid:
+            ttl_b, locked = calcular_ttl_adaptativo_cuotas(c.get("inicio_iso"), now, completado=False, ttl_default=900)
+            pares.append((lg, gid, 3600 if locked else max(180, ttl_b)))
+    if not pares:
+        return {}
+    out: dict[str, dict] = {}
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(pares))) as ex:
+        futs = {gid: ex.submit(obtener_bajas_y_alineaciones_partido, lg, gid, ttl_b) for lg, gid, ttl_b in pares}
+        for gid, fut in futs.items():
+            try:
+                res = fut.result(timeout=6)
+                if res and (res.get("bajas_local") or res.get("bajas_visita") or res.get("alineaciones_confirmadas")):
+                    out[gid] = res
+            except Exception:
+                pass
+    return out

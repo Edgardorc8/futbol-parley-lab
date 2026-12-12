@@ -1,0 +1,1806 @@
+"""Agente Analista IA V2 — LLMRouter Multi-Proveedor + Consejo de 2 Agentes (Analista + Auditor Escéptico).
+
+Proveedores soportados (100% stdlib, cero dependencias externas):
+- gemini     : Google AI Studio (GEMINI_API_KEY)
+- groq       : Groq Cloud Free Tier (GROQ_API_KEY -> openai/gpt-oss-120b, qwen/qwen3.8-27b)
+- openrouter : OpenRouter :free (OPENROUTER_API_KEY -> nvidia/nemotron-3-ultra-550b-a55b:free, etc.)
+- ollama     : Ollama local (http://127.0.0.1:11434 -> qwen3:8b, qwen3:14b, phi4:14b, gemma4:12b)
+- lmstudio   : LM Studio local / AMD Vulkan (http://127.0.0.1:1234/v1)
+
+Guardrails inviolables:
+- Consume exclusivamente hechos reales del motor (probabilidades calibradas, cuotas directas,
+  árbitros, rachas, clima, xG, bajas/lesiones y post-mortem real de historial.db).
+- JAMÁS inventa cuotas, partidos ni probabilidades: los modelos devuelven solo IDs del catálogo real
+  y el backend reconstruye cuotas reales y garantiza 0 correlación en combinadas.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+CACHE_DIR = Path(__file__).parent / "cache"
+CACHE_DIR.mkdir(exist_ok=True)
+
+GEMINI_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
+)
+
+GROQ_MODELS = (
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
+)
+
+OPENROUTER_MODELS = (
+    "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "openrouter/free",
+)
+
+OLLAMA_PREFERIDOS_ANALISTA = (
+    "qwen3:14b",
+    "qwen3:8b",
+    "gemma4:12b",
+    "gemma3:12b",
+    "qwen2.5:14b",
+    "qwen2.5:7b",
+    "phi4:14b",
+    "phi4",
+)
+
+OLLAMA_PREFERIDOS_AUDITOR = (
+    "phi4:14b",
+    "phi4",
+    "qwen3:14b",
+    "qwen3:8b",
+    "gemma4:12b",
+    "gemma3:12b",
+    "qwen2.5:14b",
+    "qwen2.5:7b",
+)
+
+PERFILES_AGENTE = {
+    "seguro": "Prioriza MÁXIMA PROBABILIDAD DE ACIERTO (picks sólidos entre 62% y 85% con cuota jugable >= 1.22, evitando sorpresas y partidos trampa).",
+    "equilibrado": "Balance óptimo entre probabilidad real alta (>= 55%) y valor positivo frente a la cuota del mercado.",
+    "valor": "Busca los mejores bordes matemáticos (EV positivo) en cuotas medias y altas (>= 1.65) con respaldo táctico real.",
+    "1x2": "Enfócate en mercados de Ganador Directo (1X2) y Apuesta Sin Empate con mayor respaldo estadístico.",
+    "goles": "Enfócate en mercados de Goles (Más/Menos 1.5, Más/Menos 2.5 y Ambos Anotan), prefiriendo Más de 2.5 sobre líneas extremas.",
+    "corners": "Enfócate en mercados de Córners (Más/Menos 8.5/9.5/10.5 y Córners 1X2) con respaldo ofensivo.",
+}
+
+MODOS_AGENTE = ("consenso", "auto", "local", "gemini", "groq", "openrouter", "ollama", "lmstudio")
+
+
+def _leer_env(nombre: str, default: str = "") -> str:
+    val = os.environ.get(nombre, "").strip()
+    if val:
+        return val
+    env_p = Path(__file__).parent / ".env"
+    if env_p.exists():
+        try:
+            for ln in env_p.read_text(encoding="utf-8").splitlines():
+                s = ln.strip()
+                if s.startswith(f"{nombre}="):
+                    return s.split("=", 1)[1].strip().strip('"').strip("'")
+        except Exception:
+            pass
+    return default
+
+
+def _gemini_key() -> str:
+    return _leer_env("GEMINI_API_KEY")
+
+
+def _groq_key() -> str:
+    return _leer_env("GROQ_API_KEY")
+
+
+def _openrouter_key() -> str:
+    return _leer_env("OPENROUTER_API_KEY")
+
+
+def _ollama_url() -> str:
+    return _leer_env("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+
+
+def _lmstudio_url() -> str:
+    return _leer_env("LMSTUDIO_URL", "http://127.0.0.1:1234/v1").rstrip("/")
+
+
+def _sanitizar(msg: object) -> str:
+    s = str(msg or "")
+    s = re.sub(r"(key=)[^&\s'\"]+", r"\1***", s, flags=re.IGNORECASE)
+    s = re.sub(r"(Bearer\s+)[^\s'\"]+", r"\1***", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(gsk_|sk-or-|AIza|AQ\.)[A-Za-z0-9._-]{8,}", r"\1***", s)
+    return s
+
+
+def _extraer_json_limpio(txt: str) -> dict:
+    """Limpia bloques <think>...</think> (ej. DeepSeek-R1/Qwen3) y fences ```json``` antes de parsear."""
+    t = str(txt or "").strip()
+    t = re.sub(r"<think>[\s\S]*?</think>", "", t, flags=re.IGNORECASE).strip()
+    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t, flags=re.IGNORECASE | re.DOTALL).strip()
+    try:
+        parsed = json.loads(t)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    # Fallback: extraer primer objeto JSON balanceado { ... }
+    ini = t.find("{")
+    fin = t.rfind("}")
+    if ini != -1 and fin > ini:
+        parsed = json.loads(t[ini:fin + 1])
+        if isinstance(parsed, dict):
+            return parsed
+    raise ValueError("Respuesta no contiene un objeto JSON válido.")
+
+
+def _sondear_ollama_modelos(timeout: float = 0.6) -> list[str]:
+    try:
+        req = urllib.request.Request(f"{_ollama_url()}/api/tags", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8", "ignore"))
+        return [str(m.get("name") or "").strip() for m in (raw.get("models") or []) if m.get("name")]
+    except Exception:
+        return []
+
+
+def _sondear_lmstudio_modelos(timeout: float = 0.6) -> list[str]:
+    try:
+        req = urllib.request.Request(f"{_lmstudio_url()}/models", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8", "ignore"))
+        return [str(m.get("id") or "").strip() for m in (raw.get("data") or []) if m.get("id")]
+    except Exception:
+        return []
+
+
+def _elegir_modelo_ollama(instalados: list[str], rol: str = "analista") -> str:
+    env_m = _leer_env("OLLAMA_MODEL_AUDITOR" if rol == "auditor" else "OLLAMA_MODEL")
+    if env_m:
+        return env_m
+    if not instalados:
+        return "qwen3:8b"
+    prefs = OLLAMA_PREFERIDOS_AUDITOR if rol == "auditor" else OLLAMA_PREFERIDOS_ANALISTA
+    for pref in prefs:
+        for inst in instalados:
+            if inst.lower() == pref.lower() or inst.lower().startswith(pref.lower()):
+                return inst
+    return instalados[0]
+
+
+def detectar_proveedores_disponibles(*, check_local: bool = True) -> dict:
+    """Detecta qué cerebros (Nube Gratis y Locales) están listos sin bloquear la UI."""
+    gem_ok = bool(_gemini_key())
+    groq_ok = bool(_groq_key())
+    or_ok = bool(_openrouter_key())
+    ollama_mdls = _sondear_ollama_modelos() if check_local else []
+    lms_mdls = _sondear_lmstudio_modelos() if check_local else []
+
+    provs = {
+        "gemini": {
+            "disponible": gem_ok,
+            "tipo": "nube_gratis",
+            "etiqueta": "Gemini 3",
+            "modelos": list(GEMINI_MODELS) if gem_ok else [],
+        },
+        "groq": {
+            "disponible": groq_ok,
+            "tipo": "nube_gratis",
+            "etiqueta": "Groq (120B / Qwen 27B)",
+            "modelos": list(GROQ_MODELS) if groq_ok else [],
+        },
+        "openrouter": {
+            "disponible": or_ok,
+            "tipo": "nube_gratis",
+            "etiqueta": "OpenRouter Gratis",
+            "modelos": list(OPENROUTER_MODELS) if or_ok else [],
+        },
+        "ollama": {
+            "disponible": bool(ollama_mdls),
+            "tipo": "local",
+            "etiqueta": "Ollama Local",
+            "modelos": ollama_mdls[:6],
+        },
+        "lmstudio": {
+            "disponible": bool(lms_mdls),
+            "tipo": "local",
+            "etiqueta": "LM Studio Local",
+            "modelos": lms_mdls[:6],
+        },
+    }
+    activos = [k for k, v in provs.items() if v["disponible"]]
+    return {
+        "proveedores": provs,
+        "activos": activos,
+        "doble_proveedor_real": len(activos) >= 2,
+        "local_disponible": bool(ollama_mdls or lms_mdls),
+        "nube_disponible": bool(gem_ok or groq_ok or or_ok),
+    }
+
+
+def _llamar_gemini_json(
+    prompt: str,
+    *,
+    api_key: str,
+    temperatura: float = 0.22,
+    modelos: tuple[str, ...] = GEMINI_MODELS,
+    max_tokens: int = 8192,
+) -> tuple[dict, str]:
+    """Invoca Gemini con salida JSON estructurada y fallback automático entre modelos."""
+    body = json.dumps({
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": temperatura,
+            "maxOutputTokens": max_tokens,
+            "responseMimeType": "application/json",
+        },
+    }).encode("utf-8")
+
+    ultimo_err = "Sin respuesta del modelo"
+    for mdl in modelos:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={api_key}"
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=16) as resp:
+                raw = json.loads(resp.read().decode("utf-8", "ignore"))
+            cands = raw.get("candidates") or []
+            parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+            txt = "".join(str(p.get("text") or "") for p in parts).strip()
+            if not txt:
+                ultimo_err = f"{mdl}: respuesta vacía"
+                continue
+            return _extraer_json_limpio(txt), f"gemini:{mdl}"
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", "ignore")[:220]
+            ultimo_err = f"{mdl} HTTP {e.code}: {_sanitizar(err_body)}"
+            continue
+        except Exception as e:
+            ultimo_err = f"{mdl}: {_sanitizar(e)}"
+            continue
+    raise RuntimeError(f"Gemini no disponible: {ultimo_err}")
+
+
+def _llamar_openai_compatible_json(
+    prompt: str,
+    *,
+    base_url: str,
+    api_key: str,
+    modelos: tuple[str, ...] | list[str],
+    etiqueta: str,
+    temperatura: float = 0.22,
+    timeout: int = 24,
+    extra_headers: dict | None = None,
+    usar_response_format: bool = True,
+    max_tokens: int | None = None,
+    extra_body: dict | None = None,
+) -> tuple[dict, str]:
+    """Cliente estándar OpenAI-compatible para Groq, OpenRouter y LM Studio."""
+    hdrs = {
+        "Content-Type": "application/json",
+        "User-Agent": "FutbolParleyLab/4.0",
+    }
+    if api_key:
+        hdrs["Authorization"] = f"Bearer {api_key}"
+    if extra_headers:
+        hdrs.update(extra_headers)
+
+    ultimo_err = f"{etiqueta}: sin modelos disponibles"
+    for mdl in modelos:
+        payload: dict = {
+            "model": mdl,
+            "temperature": temperatura,
+            "messages": [
+                {"role": "system", "content": "Responde exclusivamente con un objeto JSON válido, sin texto adicional ni markdown."},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if extra_body:
+            payload.update(extra_body)
+        if usar_response_format:
+            payload["response_format"] = {"type": "json_object"}
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", data=body, headers=hdrs, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = json.loads(resp.read().decode("utf-8", "ignore"))
+            choices = raw.get("choices") or []
+            msg = (choices[0].get("message") or {}) if choices else {}
+            txt = str(msg.get("content") or "").strip()
+            if not txt:
+                ultimo_err = f"{mdl}: respuesta vacía"
+                continue
+            return _extraer_json_limpio(txt), f"{etiqueta}:{mdl}"
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", "ignore")[:220]
+            # Si el modelo no soporta response_format=json_object, reintentar 1 vez sin él
+            if usar_response_format and e.code == 400 and "response_format" in err_body.lower():
+                try:
+                    payload.pop("response_format", None)
+                    req2 = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", data=json.dumps(payload).encode("utf-8"), headers=hdrs, method="POST")
+                    with urllib.request.urlopen(req2, timeout=timeout) as resp2:
+                        raw2 = json.loads(resp2.read().decode("utf-8", "ignore"))
+                    txt2 = str((((raw2.get("choices") or [{}])[0]).get("message") or {}).get("content") or "").strip()
+                    if txt2:
+                        return _extraer_json_limpio(txt2), f"{etiqueta}:{mdl}"
+                except Exception:
+                    pass
+            ultimo_err = f"{mdl} HTTP {e.code}: {_sanitizar(err_body)}"
+            continue
+        except Exception as e:
+            ultimo_err = f"{mdl}: {_sanitizar(e)}"
+            continue
+    raise RuntimeError(f"{etiqueta} no disponible: {ultimo_err}")
+
+
+def _llamar_ollama_json(
+    prompt: str,
+    *,
+    rol: str = "analista",
+    temperatura: float = 0.20,
+    schema: dict | None = None,
+    timeout: int = 150,
+) -> tuple[dict, str]:
+    """Invoca Ollama local (/api/chat) con salida JSON o JSON Schema estricto."""
+    instalados = _sondear_ollama_modelos(timeout=1.0)
+    mdl = _elegir_modelo_ollama(instalados, rol=rol)
+    payload: dict = {
+        "model": mdl,
+        "stream": False,
+        "format": schema if schema is not None else "json",
+        "options": {
+            "temperature": temperatura,
+            "num_ctx": 8192,
+        },
+        "messages": [
+            {"role": "system", "content": "Eres un analista cuantitativo deportivo. Devuelve únicamente JSON válido en español."},
+            {"role": "user", "content": prompt},
+        ],
+    }
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{_ollama_url()}/api/chat",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8", "ignore"))
+        txt = str((raw.get("message") or {}).get("content") or "").strip()
+        if not txt:
+            raise RuntimeError("Ollama devolvió respuesta vacía.")
+        return _extraer_json_limpio(txt), f"ollama:{mdl}"
+    except Exception as e:
+        raise RuntimeError(f"Ollama local ({mdl}) no disponible: {_sanitizar(e)}")
+
+
+def _llamar_proveedor_json(
+    proveedor: str,
+    prompt: str,
+    *,
+    rol: str = "analista",
+    temperatura: float = 0.22,
+    gemini_modelos: tuple[str, ...] | None = None,
+) -> tuple[dict, str]:
+    """Despacha a un proveedor concreto del LLMRouter."""
+    p = proveedor.lower().strip()
+    if p == "gemini":
+        key = _gemini_key()
+        if not key:
+            raise RuntimeError("GEMINI_API_KEY no configurada.")
+        return _llamar_gemini_json(
+            prompt,
+            api_key=key,
+            temperatura=temperatura,
+            modelos=gemini_modelos or GEMINI_MODELS,
+        )
+    if p == "groq":
+        key = _groq_key()
+        if not key:
+            raise RuntimeError("GROQ_API_KEY no configurada.")
+        env_m = _leer_env("GROQ_MODEL")
+        mdls = (env_m,) + tuple(m for m in GROQ_MODELS if m != env_m) if env_m else GROQ_MODELS
+        return _llamar_openai_compatible_json(
+            prompt,
+            base_url="https://api.groq.com/openai/v1",
+            api_key=key,
+            modelos=mdls,
+            etiqueta="groq",
+            temperatura=temperatura,
+            timeout=40,
+        )
+    if p == "openrouter":
+        key = _openrouter_key()
+        if not key:
+            raise RuntimeError("OPENROUTER_API_KEY no configurada.")
+        env_m = _leer_env("OPENROUTER_MODEL")
+        mdls = (env_m,) + tuple(m for m in OPENROUTER_MODELS if m != env_m) if env_m else OPENROUTER_MODELS
+        return _llamar_openai_compatible_json(
+            prompt,
+            base_url="https://openrouter.ai/api/v1",
+            api_key=key,
+            modelos=mdls,
+            etiqueta="openrouter",
+            temperatura=temperatura,
+            timeout=28,
+            extra_body={"reasoning": {"effort": "low"}},
+            extra_headers={"HTTP-Referer": "http://127.0.0.1:8001", "X-Title": "Futbol Parley Lab"},
+        )
+    if p == "ollama":
+        return _llamar_ollama_json(prompt, rol=rol, temperatura=temperatura)
+    if p == "lmstudio":
+        mdls = _sondear_lmstudio_modelos(timeout=1.0)
+        env_m = _leer_env("LMSTUDIO_MODEL")
+        if env_m:
+            mdls = [env_m] + [m for m in mdls if m != env_m]
+        if not mdls:
+            raise RuntimeError("LM Studio no tiene un modelo cargado en http://127.0.0.1:1234/v1.")
+        return _llamar_openai_compatible_json(
+            prompt,
+            base_url=_lmstudio_url(),
+            api_key="lm-studio",
+            modelos=mdls[:2],
+            etiqueta="lmstudio",
+            temperatura=temperatura,
+            timeout=150,
+            usar_response_format=False,
+        )
+    raise RuntimeError(f"Proveedor desconocido: {proveedor}")
+
+
+def _resolver_cadenas_router(modo: str, estado_provs: dict) -> tuple[list[str], list[str]]:
+    """Determina la cadena de proveedores para Analista y para Auditor Escéptico según modo y disponibilidad."""
+    activos = [k for k, v in (estado_provs.get("proveedores") or {}).items() if v.get("disponible")]
+    m = (modo or "consenso").lower().strip()
+    if m in ("gemini", "groq", "openrouter", "ollama", "lmstudio"):
+        return [m], []
+    if m == "local":
+        locales = [p for p in ("ollama", "lmstudio") if p in activos]
+        if not locales:
+            locales = ["ollama", "lmstudio"]
+        return locales, locales
+    # "auto" o "consenso": orden óptimo de analista
+    orden_analista = [p for p in ("gemini", "groq", "openrouter", "ollama", "lmstudio") if p in activos]
+    if not orden_analista:
+        orden_analista = ["gemini", "groq", "openrouter", "ollama", "lmstudio"]
+    if m == "auto":
+        return orden_analista, []
+    # "consenso": priorizar auditor de OTRO proveedor distinto al analista
+    orden_auditor = [p for p in ("groq", "openrouter", "ollama", "lmstudio", "gemini") if p in activos]
+    if not orden_auditor:
+        orden_auditor = list(orden_analista)
+    return orden_analista, orden_auditor
+
+
+def _llamar_router_json(
+    prompt: str,
+    *,
+    cadena: list[str],
+    rol: str = "analista",
+    temperatura: float = 0.22,
+    gemini_modelos: tuple[str, ...] | None = None,
+    on_progress=None,
+) -> tuple[dict, str, str]:
+    etq_prov = {
+        "gemini": "Gemini 3",
+        "groq": "Groq",
+        "openrouter": "OpenRouter Gratis",
+        "ollama": "Ollama Local",
+        "lmstudio": "LM Studio Local",
+    }
+    errores: list[str] = []
+    for prov in cadena:
+        if callable(on_progress):
+            try:
+                paso_n = 3 if rol == "auditor" else 2
+                pct_n = 72 if rol == "auditor" else 42
+                etapa_limpia = (
+                    "Segunda verificación de riesgos y trampas..."
+                    if rol == "auditor"
+                    else "Analizando todos los partidos de la jornada..."
+                )
+                det_limpio = (
+                    "Revisando bajas, clima, árbitros y consistencia de cada pick"
+                    if rol == "auditor"
+                    else "Cruzando estadísticas, rachas, cuotas directas y bajas"
+                )
+                on_progress(paso_n, etapa_limpia, det_limpio, pct_n)
+            except Exception:
+                pass
+        try:
+            data, mdl_tag = _llamar_proveedor_json(
+                prov,
+                prompt,
+                rol=rol,
+                temperatura=temperatura,
+                gemini_modelos=gemini_modelos if prov == "gemini" else None,
+            )
+            return data, mdl_tag, prov
+        except Exception as e:
+            errores.append(f"{prov}: {_sanitizar(e)}")
+            continue
+    raise RuntimeError("No se pudo completar el análisis con ningún proveedor IA (" + " | ".join(errores[:3]) + ")")
+
+
+def _filtrar_por_perfil(mkt_name: str, perfil: str) -> bool:
+    u = str(mkt_name or "").upper()
+    if perfil == "1x2":
+        return u in ("1X2", "APUESTA SIN EMPATE", "DOBLE OPORTUNIDAD")
+    if perfil == "goles":
+        return u.startswith("TOTAL ") or "AMBOS MARCAN" in u
+    if perfil == "corners":
+        return "CÓRNERS" in u or "CORNERS" in u
+    return True
+
+
+def _construir_dossier_jornada(
+    centro: dict,
+    hist_resumen: dict | None,
+    *,
+    liga: str = "TODAS",
+    perfil: str = "seguro",
+    bajas_por_partido: dict[str, dict] | None = None,
+    agente_hist: dict | None = None,
+    memoria_sistema: dict | None = None,
+) -> tuple[dict, dict[str, dict]]:
+    """Prepara un paquete compacto de hechos reales + memoria histórica V9 + catálogo indexado (M1..Mn)."""
+    import fuentes as F
+    ahora_utc = F._ahora_utc()
+    cards = centro.get("partidos_cards") or []
+    # Excluir partidos ya finalizados o en juego (Kickoff Lock): jamás volver a predecir ni "evitar" a toro pasado
+    cards_pre = []
+    for c in cards:
+        if c.get("completado"):
+            continue
+        ini_iso = c.get("inicio_iso")
+        if ini_iso:
+            _, locked = F.calcular_ttl_adaptativo_cuotas(ini_iso, ahora_utc, completado=False)
+            if locked:
+                continue
+        cards_pre.append(c)
+    cards = cards_pre
+    if liga and liga != "TODAS":
+        cards = [c for c in cards if c.get("liga") == liga]
+
+    bajas_map = bajas_por_partido or {}
+    mem_v9 = memoria_sistema if isinstance(memoria_sistema, dict) else {}
+    por_eq_mem = mem_v9.get("por_equipo") or {}
+    pend_hoy_map: dict[str, list[str]] = {}
+    for ph in ((mem_v9.get("apuestas_aceptadas") or {}).get("apuestas_pendientes_hoy") or []):
+        pk_ph = str(ph.get("partido") or "").strip().upper()
+        if pk_ph:
+            pend_hoy_map.setdefault(pk_ph, []).append(f"{ph.get('mercado')}: {ph.get('seleccion')}")
+    catalogo: dict[str, dict] = {}
+    partidos_doc: list[dict] = []
+    idx = 1
+
+    for c in cards:
+        mkts = [
+            m for m in (c.get("mercados") or [])
+            if m.get("cuota_ejecutable") is not None
+            and float(m.get("cuota_ejecutable") or 0.0) >= 1.18
+            and str(m.get("tipo_cuota") or "").upper() == "DIRECTA"
+            and (m.get("coherencia") or {}).get("estado") != "CONTRADICCIÓN QUE REQUIERE REVISIÓN"
+        ]
+        mkts_pref = [m for m in mkts if _filtrar_por_perfil(m.get("mercado"), perfil)]
+        mkts_usar = mkts_pref if mkts_pref else mkts
+        if not mkts_usar:
+            continue
+
+        import centro_pronosticos as CP
+
+        def _familia_mkt(m_nom: str) -> str:
+            return CP.tipo_apuesta_bucket(m_nom)
+
+        def _rank_opt(m: dict):
+            return (
+                0 if m.get("tiene_valor_real") else 1,
+                -(float(m.get("probabilidad") or 0.0)),
+                -(float(m.get("ev_real") or -9.0)),
+            )
+
+        por_fam: dict[str, list[dict]] = {}
+        for m in mkts_usar:
+            por_fam.setdefault(_familia_mkt(m.get("mercado")), []).append(m)
+        mkts_ord: list[dict] = []
+        vistos_m: set[tuple[str, str]] = set()
+        # V8: Poner el Pick Oficial del Motor SIEMPRE como primera opción del partido si está disponible
+        pd_c = c.get("pick_duro") if isinstance(c.get("pick_duro"), dict) else {}
+        if pd_c.get("disponible"):
+            m_pd = next(
+                (m for m in mkts_usar if m.get("mercado") == pd_c.get("mercado") and m.get("seleccion") == pd_c.get("seleccion")),
+                None,
+            )
+            if m_pd is not None:
+                k_pd = (str(m_pd.get("mercado")), str(m_pd.get("seleccion")))
+                vistos_m.add(k_pd)
+                mkts_ord.append(m_pd)
+        # Incluir la mejor opción real de CADA tipo de apuesta disponible (8 familias)
+        for fam in ("1X2", "OU25", "DO_SE", "BTTS", "CORNERS", "GOLES_OTROS", "HANDICAP", "TARJETAS"):
+            if fam in por_fam:
+                best_f = sorted(por_fam[fam], key=_rank_opt)[0]
+                kf = (str(best_f.get("mercado")), str(best_f.get("seleccion")))
+                if kf not in vistos_m:
+                    vistos_m.add(kf)
+                    mkts_ord.append(best_f)
+        for m in sorted(mkts_usar, key=_rank_opt):
+            if len(mkts_ord) >= 8:
+                break
+            km = (str(m.get("mercado")), str(m.get("seleccion")))
+            if km not in vistos_m:
+                vistos_m.add(km)
+                mkts_ord.append(m)
+
+        bzz = c.get("contexto_bzzoiro") or {}
+        bzz_eid = bzz.get("bzzoiro_event_id")
+        gid_s = str(c.get("game_id") or "")
+        bajas_ev = bajas_map.get(gid_s) or {}
+
+        opciones_doc = []
+        pick_oficial_id = None
+        for m in mkts_ord:
+            mid = f"M{idx}"
+            idx += 1
+            es_of_motor = bool(
+                pd_c.get("disponible")
+                and m.get("mercado") == pd_c.get("mercado")
+                and m.get("seleccion") == pd_c.get("seleccion")
+            )
+            if es_of_motor:
+                pick_oficial_id = mid
+            bucket_m = CP.tipo_apuesta_bucket(m.get("mercado"))
+            catalogo[mid] = {
+                "pick_id": mid,
+                "game_id": c.get("game_id"),
+                "liga": c.get("liga"),
+                "liga_nombre": c.get("liga_nombre"),
+                "partido": c.get("partido"),
+                "hora": c.get("hora"),
+                "home_nombre": (c.get("home") or {}).get("nombre", ""),
+                "away_nombre": (c.get("away") or {}).get("nombre", ""),
+                "partido_completo": f"{(c.get('home') or {}).get('nombre', '')} vs {(c.get('away') or {}).get('nombre', '')}".strip(" vs"),
+                "odds_event_id": m.get("event_id_cuota") or bzz_eid,
+                "mercado": m.get("mercado"),
+                "tipo_apuesta": bucket_m,
+                "seleccion": m.get("seleccion"),
+                "linea": m.get("linea"),
+                "probabilidad": round(float(m.get("probabilidad") or 0.0), 4),
+                "cuota_ejecutable": round(float(m["cuota_ejecutable"]), 2),
+                "ev_real": round(float(m.get("ev_real") or 0.0), 4),
+                "score_pick_duro": round(float(pd_c.get("score_pick_duro") or 0.0), 4) if es_of_motor else 0.0,
+                "coherencia": (m.get("coherencia") or {}).get("estado"),
+                "tiene_valor_real": bool(m.get("tiene_valor_real") or m.get("autorizado_operativamente")),
+                "es_pick_oficial_motor": es_of_motor,
+            }
+            opt_doc = {
+                "id": mid,
+                "tipo": bucket_m,
+                "mercado": m.get("mercado"),
+                "seleccion": m.get("seleccion"),
+                "prob_pct": round(float(m.get("probabilidad") or 0.0) * 100, 1),
+                "cuota": round(float(m["cuota_ejecutable"]), 2),
+                "ev_pct": round(float(m.get("ev_real") or 0.0) * 100, 1),
+            }
+            if es_of_motor:
+                opt_doc["pick_motor"] = True
+            coh_est = (m.get("coherencia") or {}).get("estado")
+            if coh_est and coh_est != "COHERENTE":
+                opt_doc["coherencia"] = coh_est
+            opciones_doc.append(opt_doc)
+
+        ap = c.get("analisis_previo") or {}
+        loc = ap.get("local") or {}
+        vis = ap.get("visitante") or {}
+        rt = c.get("resumen_tabla") or {}
+        pf = c.get("perfil") or {}
+        ca = c.get("contexto_ampliado") or {}
+        arb = ca.get("arbitro") or {}
+        sh_c = c.get("sh") or {}
+        sa_c = c.get("sa") or {}
+        rc_loc = loc.get("rendimiento_condicion") or {}
+        rc_vis = vis.get("rendimiento_condicion") or {}
+        w_bzz = bzz.get("weather") if isinstance(bzz.get("weather"), dict) else {}
+        h2h_bzz = bzz.get("head_to_head") if isinstance(bzz.get("head_to_head"), dict) else {}
+        item_p = {
+            "partido": c.get("partido"),
+            "equipos": f"{(c.get('home') or {}).get('nombre', '')} vs {(c.get('away') or {}).get('nombre', '')}",
+            "liga": c.get("liga_nombre"),
+            "hora": c.get("hora"),
+            "pick_oficial_motor_id": pick_oficial_id,
+            "pos_local": f"{sh_c['rank']}° ({sh_c.get('pts', 0)} pts)" if sh_c.get("rank") else None,
+            "pos_visita": f"{sa_c['rank']}° ({sa_c.get('pts', 0)} pts)" if sa_c.get("rank") else None,
+            "marcador_pred": rt.get("marcador_pred"),
+            "goles_esp": pf.get("goles_esperados_totales"),
+            "corners_esp": ca.get("corners_total"),
+            "tarjetas_esp": ca.get("tarjetas_esperadas"),
+            "arbitro": f"{arb.get('nombre')} ({arb.get('amarillas_pp')} am/p)" if arb.get("nombre") else None,
+            "es_derbi": bool(bzz.get("is_local_derby")),
+            "viaje_km": bzz.get("travel_distance_km"),
+            "clima": f"{w_bzz.get('temperature_c')}C {w_bzz.get('description', '')}".strip() if w_bzz.get("temperature_c") is not None else None,
+            "h2h": f"Loc {h2h_bzz.get('home_wins',0)} - Emp {h2h_bzz.get('draws',0)} - Vis {h2h_bzz.get('away_wins',0)}" if h2h_bzz.get("home_wins") is not None else None,
+            "fatiga": pf.get("contexto_fatiga"),
+            "racha_local": f"{loc.get('victorias', 0)}G-{loc.get('empates', 0)}E-{loc.get('derrotas', 0)}P ({loc.get('goles_anotados', 0)}:{loc.get('goles_recibidos', 0)})",
+            "local_en_casa": f"{rc_loc.get('victorias',0)}G-{rc_loc.get('empates',0)}E-{rc_loc.get('derrotas',0)}P" if rc_loc.get("partidos") else None,
+            "racha_visita": f"{vis.get('victorias', 0)}G-{vis.get('empates', 0)}E-{vis.get('derrotas', 0)}P ({vis.get('goles_anotados', 0)}:{vis.get('goles_recibidos', 0)})",
+            "visita_fuera": f"{rc_vis.get('victorias',0)}G-{rc_vis.get('empates',0)}E-{rc_vis.get('derrotas',0)}P" if rc_vis.get("partidos") else None,
+            "opciones": opciones_doc,
+        }
+        if bajas_ev:
+            if bajas_ev.get("bajas_local"):
+                item_p["bajas_local"] = bajas_ev["bajas_local"][:4]
+            if bajas_ev.get("bajas_visita"):
+                item_p["bajas_visita"] = bajas_ev["bajas_visita"][:4]
+            if bajas_ev.get("alineaciones_confirmadas"):
+                item_p["alineaciones_confirmadas"] = True
+
+        # Memoria histórica V9 por equipo (solo si el equipo tiene >= 4 registros decididos en el sistema)
+        def _fmt_mem_eq(nom_eq: str) -> str | None:
+            st_e = por_eq_mem.get(str(nom_eq or "").strip().lower())
+            if not st_e or int(st_e.get("n") or 0) < 4:
+                return None
+            txt = f"{st_e['ganadas']}G-{st_e['perdidas']}P ({round(float(st_e['acierto'])*100)}%, {st_e['perfil']})"
+            if st_e.get("peor_mercado"):
+                txt += f" · débil: {st_e['peor_mercado']}"
+            elif st_e.get("mejor_mercado"):
+                txt += f" · fuerte: {st_e['mejor_mercado']}"
+            return txt
+
+        hl_mem = _fmt_mem_eq((c.get("home") or {}).get("nombre") or "")
+        ha_mem = _fmt_mem_eq((c.get("away") or {}).get("nombre") or "")
+        if hl_mem:
+            item_p["hist_local_sistema"] = hl_mem
+        if ha_mem:
+            item_p["hist_visita_sistema"] = ha_mem
+        ya_pend = pend_hoy_map.get(str(c.get("partido") or "").strip().upper())
+        if ya_pend:
+            item_p["apuesta_pendiente_usuario"] = ya_pend[:2]
+
+        # Compactar claves nulas/vacías para acelerar inferencia sin perder ningún dato real
+        item_p = {k: v for k, v in item_p.items() if v not in (None, "", [])}
+        partidos_doc.append(item_p)
+
+    rend_hist = []
+    por_mkt_mem = mem_v9.get("por_mercado_global") or {}
+    if por_mkt_mem:
+        for mk_k, st_m in sorted(por_mkt_mem.items(), key=lambda kv: (-int(kv[1].get("n") or 0), -float(kv[1].get("acierto") or 0.0))):
+            tot_m = int(st_m.get("n") or 0)
+            if tot_m < 8:
+                continue
+            row_h = {
+                "mercado": mk_k,
+                "acierto_pct": round(float(st_m.get("acierto") or 0.0) * 100, 1),
+                "estado_acierto": st_m.get("estado_acierto") or "NEUTRO",
+                "muestra": tot_m,
+            }
+            if st_m.get("roi_pct") is not None:
+                row_h["roi_pct"] = st_m["roi_pct"]
+            if st_m.get("beneficio_u") is not None:
+                row_h["beneficio_u"] = st_m["beneficio_u"]
+            rend_hist.append(row_h)
+    else:
+        for pm in (hist_resumen or {}).get("por_mercado") or []:
+            tot_m = int(pm.get("ganadas") or 0) + int(pm.get("perdidas") or 0)
+            if tot_m >= 5:
+                rend_hist.append({
+                    "mercado": pm.get("mercado"),
+                    "acierto_pct": round(float(pm.get("acierto") or 0.0) * 100, 1),
+                    "muestra": tot_m,
+                })
+
+    # Memoria V9/V11: Liga x Mercado + CLV + ROI + estado_acierto filtrada a las ligas del dossier
+    ligas_en_dossier = {str(c.get("liga") or "").strip().lower() for c in cards if c.get("liga")}
+    rend_liga_mkt = []
+    for _, lm in (mem_v9.get("por_liga_mercado") or {}).items():
+        if ligas_en_dossier and str(lm.get("liga") or "").lower() not in ligas_en_dossier:
+            continue
+        if int(lm.get("n") or 0) < 10:
+            continue
+        row_lm = {
+            "liga": lm.get("liga"),
+            "mercado": lm.get("mercado"),
+            "acierto_pct": round(float(lm.get("acierto_suavizado") or lm.get("acierto") or 0.0) * 100, 1),
+            "estado_acierto": lm.get("estado_acierto") or "NEUTRO",
+            "muestra": lm.get("n"),
+        }
+        if lm.get("roi_pct") is not None:
+            row_lm["roi_pct"] = lm["roi_pct"]
+        if lm.get("clv_pct") is not None:
+            row_lm["clv_pct"] = lm["clv_pct"]
+        rend_liga_mkt.append(row_lm)
+    rend_liga_mkt.sort(key=lambda x: (-int(x["muestra"]), -float(x["acierto_pct"])))
+
+    # Memoria V9: Calibración por rango de cuota
+    cal_cuotas_doc = {}
+    for bk, st_c in (mem_v9.get("calibracion_cuotas") or {}).items():
+        cal_cuotas_doc[bk] = {
+            "acierto_real_pct": round(float(st_c.get("acierto_real") or 0.0) * 100, 1),
+            "prob_esp_pct": round(float(st_c["prob_esperada_media"]) * 100, 1) if st_c.get("prob_esperada_media") is not None else None,
+            "n": st_c.get("n"),
+        }
+
+    # Memoria V9: Apuestas aceptadas reales (tickets) y pendientes de hoy
+    ap_acc = mem_v9.get("apuestas_aceptadas") or {}
+    apuestas_usr_doc = None
+    if (
+        (ap_acc.get("tickets_ganados") or 0)
+        + (ap_acc.get("tickets_perdidos") or 0)
+        + len(ap_acc.get("apuestas_pendientes_hoy") or [])
+        > 0
+    ):
+        apuestas_usr_doc = {
+            "tickets_ganados": ap_acc.get("tickets_ganados", 0),
+            "tickets_perdidos": ap_acc.get("tickets_perdidos", 0),
+            "beneficio_real": ap_acc.get("tickets_beneficio", 0.0),
+            "mercados_tickets": ap_acc.get("mercados_tickets") or [],
+            "ultimos_fallos_tickets": ap_acc.get("ultimos_fallos_tickets") or [],
+            "apuestas_pendientes_hoy": ap_acc.get("apuestas_pendientes_hoy") or [],
+        }
+
+    post_mortem = None
+    if isinstance(agente_hist, dict):
+        gl = agente_hist.get("global") or {}
+        if (gl.get("ganadas") or 0) + (gl.get("perdidas") or 0) >= 3:
+            post_mortem = {
+                "acierto_agente_pct": gl.get("acierto_pct"),
+                "roi_agente_pct": gl.get("roi_pct"),
+                "muestra_decidida": (gl.get("ganadas") or 0) + (gl.get("perdidas") or 0),
+                "mejores_mercados": (agente_hist.get("por_mercado") or [])[:4],
+                "ultimos_fallos": [
+                    f"{f.get('partido')} · {f.get('mercado')} ({f.get('seleccion')}) @{f.get('cuota')} [{f.get('marcador')}]"
+                    for f in (agente_hist.get("ultimos_fallos") or [])[:5]
+                ],
+            }
+
+    dossier = {
+        "fecha": centro.get("fecha"),
+        "total_partidos": len(partidos_doc),
+        "rendimiento_historico_sistema": rend_hist[:14],
+        "partidos": partidos_doc,
+    }
+    if rend_liga_mkt:
+        dossier["rendimiento_liga_mercado"] = rend_liga_mkt[:10]
+    if cal_cuotas_doc:
+        dossier["calibracion_cuotas"] = cal_cuotas_doc
+    if apuestas_usr_doc:
+        dossier["apuestas_aceptadas_usuario"] = apuestas_usr_doc
+    if mem_v9.get("patrones_fallo_7d"):
+        dossier["patrones_fallo_7d"] = mem_v9["patrones_fallo_7d"]
+    if post_mortem:
+        dossier["post_mortem_agente"] = post_mortem
+    return dossier, catalogo
+
+
+def _ejecutar_auditor_esceptico(
+    *,
+    dossier: dict,
+    candidatos_auditar: list[dict],
+    combinada_ia: dict | None,
+    cadena_auditor: list[str],
+    prov_analista: str,
+    modelo_analista: str,
+    on_progress=None,
+) -> tuple[dict[str, dict], str, str]:
+    """Paso 2 del Consejo de 2 Agentes: intenta refutar cada pick buscando trampas, sesgos y bajas."""
+    if not candidatos_auditar or not cadena_auditor:
+        return {}, "", "OMITIDO"
+
+    # Priorizar un proveedor DISTINTO al del Analista para tener verdadero Doble Proveedor
+    distintos = [p for p in cadena_auditor if p != prov_analista]
+    cadena_eff = distintos + [p for p in cadena_auditor if p == prov_analista]
+    doble_prov_esperado = bool(distintos)
+
+    partidos_idx = {p.get("partido"): {k: v for k, v in p.items() if k != "opciones"} for p in (dossier.get("partidos") or [])}
+    paquete_audit = {
+        "fecha": dossier.get("fecha"),
+        "post_mortem_agente": dossier.get("post_mortem_agente"),
+        "rendimiento_historico_sistema": dossier.get("rendimiento_historico_sistema"),
+        "rendimiento_liga_mercado": dossier.get("rendimiento_liga_mercado"),
+        "patrones_fallo_7d": dossier.get("patrones_fallo_7d"),
+        "calibracion_cuotas": dossier.get("calibracion_cuotas"),
+        "apuestas_aceptadas_usuario": dossier.get("apuestas_aceptadas_usuario"),
+        "picks_propuestos": [
+            {
+                "id": p["pick_id"],
+                "partido": p["partido"],
+                "mercado": p["mercado"],
+                "seleccion": p["seleccion"],
+                "prob_pct": round(float(p["probabilidad"]) * 100, 1),
+                "cuota": p["cuota_ejecutable"],
+                "ev_pct": round(float(p["ev_real"]) * 100, 1),
+                "razon_analista": p.get("razon"),
+                "contexto_partido": partidos_idx.get(p["partido"], {}),
+            }
+            for p in candidatos_auditar
+        ],
+        "combinada_propuesta": [pt["pick_id"] for pt in (combinada_ia.get("piernas") or [])] if combinada_ia else [],
+    }
+
+    prompt_aud = f"""Eres el AUDITOR ESCÉPTICO (Abogado del Diablo) de Fútbol Parley Lab.
+Otro analista IA propuso estos picks para hoy. Tu ÚNICA misión es auditar con rigor frío cada pick y detectar trampas antes de arriesgar dinero.
+
+CRITERIOS DE AUDITORÍA ESTRICTOS (AUTO-ADAPTATIVOS SEGÚN DATOS VIVOS):
+1. VETA ("VETADO") solo si detectas un peligro real claro: mercado marcado actualmente en "CUARENTENA" en "rendimiento_historico_sistema" o en "patrones_fallo_7d" propuesto para "pick_estrella" o "combinada_propuesta" cuando existe alternativa sana, bajas clave no descontadas, cuota alta (@2.01+) en banda históricamente sobreestimada sin respaldo claro, equipo marcado IMPREDECIBLE en ese mercado en el sistema, contradicción fuerte con marcador proyectado/clima extremo/viaje largo, o mercado con mal acierto/CLV negativo en esa liga.
+2. Marca "PRECAUCION" si el pick es jugable pero existe un factor de riesgo real (derbi, árbitro muy tarjetero, fatiga, partido muy parejo).
+3. Marca "APROBADO" cuando los números, contexto, cuota, historial vivo ("ALTO_ACIERTO", liga×mercado, CLV) y coherencia respaldan firmemente el pick para acertar el ticket.
+4. Redacta SIEMPRE en español directo, máximo 1 frase corta por pick, sin jerga en inglés (usa "Más de"/"Menos de").
+
+DEVUELVE ÚNICAMENTE UN JSON CON ESTA ESTRUCTURA EXACTA:
+{{
+  "evaluaciones": [
+    {{
+      "id": "M1",
+      "veredicto": "APROBADO",
+      "nota": "Confirmación breve o riesgo concreto detectado en 1 frase."
+    }}
+  ],
+  "veredicto_combinada": "Breve opinión de 1 frase sobre la solidez conjunta de la combinada."
+}}
+
+PAQUETE A AUDITAR:
+{json.dumps(paquete_audit, ensure_ascii=False)}
+"""
+    # Si cae en el mismo proveedor Gemini, usar el modelo ligero/alterno para mantener independencia
+    gem_alt = ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.1-flash-lite") if "3.5-flash" in modelo_analista else ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+
+    raw_aud, mdl_aud, prov_aud = _llamar_router_json(
+        prompt_aud,
+        cadena=cadena_eff,
+        rol="auditor",
+        temperatura=0.10,
+        gemini_modelos=gem_alt,
+        on_progress=on_progress,
+    )
+    tipo_aud = "DOBLE_PROVEEDOR" if (prov_aud != prov_analista and doble_prov_esperado) else "DOBLE_PASE_ADVERSARIAL"
+    veredictos: dict[str, dict] = {}
+    for ev in raw_aud.get("evaluaciones") or []:
+        if not isinstance(ev, dict):
+            continue
+        pid = str(ev.get("id") or "").strip().upper()
+        verd = str(ev.get("veredicto") or "PRECAUCION").strip().upper()
+        if verd not in ("APROBADO", "PRECAUCION", "VETADO"):
+            verd = "PRECAUCION"
+        veredictos[pid] = {
+            "veredicto": verd,
+            "nota": str(ev.get("nota") or "").strip(),
+        }
+    if raw_aud.get("veredicto_combinada"):
+        veredictos["_COMBINADA"] = {"nota": str(raw_aud["veredicto_combinada"]).strip()}
+    return veredictos, mdl_aud, tipo_aud
+
+
+def calcular_fingerprint_jornada(dossier: dict, catalogo: dict[str, dict]) -> str:
+    """Huella determinista V10 de cuotas (paso 0.05), bajas, alineaciones y partidos pre-partido activos.
+
+    - Un movimiento menor de ±0.01 no rompe el caché.
+    - Un movimiento real de cuota (>=0.08), una baja nueva, una alineación confirmada o un partido que inicia
+      cambia la huella al instante e invalida cualquier análisis obsoleto.
+    """
+    piezas = []
+    for p in sorted(dossier.get("partidos") or [], key=lambda x: str(x.get("partido") or "")):
+        piezas.append({
+            "p": p.get("partido"),
+            "al": bool(p.get("alineaciones_confirmadas")),
+            "bl": p.get("bajas_local") or [],
+            "bv": p.get("bajas_visita") or [],
+        })
+    opts = []
+    for _, item in sorted(catalogo.items()):
+        c_q = round(float(item.get("cuota_ejecutable") or 0.0) * 20.0) / 20.0
+        opts.append((item.get("partido"), item.get("mercado"), item.get("seleccion"), c_q))
+    raw = json.dumps({"p": piezas, "o": opts}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def generar_picks_agente(
+    centro: dict,
+    hist_resumen: dict | None = None,
+    *,
+    perfil: str = "seguro",
+    instruccion: str = "",
+    liga: str = "TODAS",
+    modo: str = "consenso",
+    refrescar: bool = False,
+    ttl_seg: int = 900,
+    bajas_por_partido: dict[str, dict] | None = None,
+    agente_hist: dict | None = None,
+    memoria_sistema: dict | None = None,
+    on_progress=None,
+) -> dict:
+    """Genera análisis y picks verificados con LLMRouter + Consejo de 2 Agentes + guardrail estricto."""
+    t_ini = time.perf_counter()
+    modo_norm = str(modo or _leer_env("AGENTE_MODO", "consenso")).lower().strip()
+    if modo_norm not in MODOS_AGENTE:
+        modo_norm = "consenso"
+
+    estado_provs = detectar_proveedores_disponibles(check_local=(modo_norm in ("consenso", "auto", "local", "ollama", "lmstudio")))
+    if modo_norm == "local" and not estado_provs["local_disponible"]:
+        raise ValueError("No se detectó Ollama (puerto 11434) ni LM Studio (puerto 1234) activos en tu PC.")
+    if not estado_provs["activos"]:
+        raise ValueError("No hay ningún proveedor IA configurado (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY u Ollama/LM Studio local).")
+
+    perf_norm = perfil if perfil in PERFILES_AGENTE else "seguro"
+    instr_limpia = str(instruccion or "").strip()[:300]
+    dossier, catalogo = _construir_dossier_jornada(
+        centro,
+        hist_resumen,
+        liga=liga,
+        perfil=perf_norm,
+        bajas_por_partido=bajas_por_partido,
+        agente_hist=agente_hist,
+        memoria_sistema=memoria_sistema,
+    )
+
+    if not catalogo:
+        return {
+            "ok": False,
+            "motivo": "No hay partidos con cuotas directas disponibles para analizar en esta fecha o liga.",
+            "selecciones": [],
+            "combinada_ia": None,
+            "pick_estrella": None,
+            "alertas_trampa": [],
+        }
+
+    # Caché inteligente V11 por huella real de cuotas (paso 0.05) + bajas + alineaciones + partidos pre-partido
+    fp_jornada = calcular_fingerprint_jornada(dossier, catalogo)
+    sig_raw = f"v11|{dossier['fecha']}|{liga}|{perf_norm}|{modo_norm}|{instr_limpia}|{fp_jornada}"
+    cache_id = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()[:16]
+    cache_p = CACHE_DIR / f"agente_ia_{cache_id}.json"
+    if not refrescar and cache_p.exists() and (time.time() - cache_p.stat().st_mtime) < ttl_seg:
+        try:
+            cached = json.loads(cache_p.read_text(encoding="utf-8"))
+            cached["from_cache"] = True
+            return cached
+        except Exception:
+            pass
+
+    regla_perfil = PERFILES_AGENTE[perf_norm]
+    peticion_extra = f"\nPETICIÓN ESPECÍFICA DEL USUARIO: {instr_limpia}" if instr_limpia else ""
+
+    prompt = f"""Eres el Agente Analista Cuantitativo de Fútbol Parley Lab trabajando EN UN SOLO BLOQUE CONJUNTO con nuestro Motor Matemático.
+Cada partido trae su "pick_oficial_motor_id" (marcado con "pick_motor": true) Y la mejor opción real disponible para CADA tipo de apuesta ("1X2", "OU25", "GOLES_OTROS", "BTTS", "DO_SE", "HANDICAP", "CORNERS", "TARJETAS").
+
+PERFIL ACTIVO ({perf_norm.upper()}): {regla_perfil}{peticion_extra}
+
+PROTOCOLO DE ANÁLISIS CONJUNTO POR PARTIDO Y POR TIPO DE APUESTA (OBLIGATORIO):
+1. Por cada partido tienes 3 acciones posibles para el pick principal:
+   - CONFIRMAR: mantén el "pick_oficial_motor_id" si los datos, bajas, clima, árbitro y contexto lo respaldan.
+   - AJUSTAR: cámbialo por otro ID del MISMO partido SOLO si existe una razón futbolística o matemática clara (bajas clave, clima extremo, perfil solicitado o mejor solidez).
+   - EVITAR: pon el partido en "alertas_trampa" y NO lo incluyas en "selecciones", "combinada_ia" ni como aprobado en "por_mercado_ia".
+2. REGLA DE UNICIDAD: en "selecciones" devuelve MÁXIMO 1 ID POR PARTIDO (nunca repitas el mismo partido).
+3. ANÁLISIS POR TIPO DE APUESTA ("por_mercado_ia"): revisa también las demás opciones disponibles de cada partido jugable (1X2, OU25, GOLES_OTROS, BTTS, DO_SE, HANDICAP, CORNERS, TARJETAS) y devuelve para cada ID evaluado su veredicto ("APROBADO", "PRECAUCION" o "DESCARTADO") y una nota breve en 1 frase basada en datos reales (bajas, árbitro, rachas, xG, córners/tarjetas). NUNCA apruebes un mercado que contradiga el pick principal del mismo partido (ej. si el pick principal es local o Más 2.5, descarta visitante o Menos 2.5).
+4. CONCORDANCIA TOTAL: "pick_estrella" debe ser el #1 de tus "selecciones", y las patas de "combinada_ia" (2 o 3 partidos distintos) deben salir EXCLUSIVAMENTE de esas mismas selecciones.
+5. SOLO usa IDs exactos ("M1", "M2", ...) del JSON adjunto. NUNCA inventes partidos, mercados ni cuotas.
+6. Redacta SIEMPRE en español directo, sin jerga en inglés (usa "Más de"/"Menos de", nunca "Over"/"Under").
+7. AUTO-ADAPTACIÓN CON TODA LA MEMORIA VIVA DEL SISTEMA (OBJETIVO: MÁXIMO ACIERTO EN TICKETS):
+   - Revisa "rendimiento_historico_sistema": prioriza para "pick_estrella" y "combinada_ia" los mercados que hoy estén en estado "ALTO_ACIERTO"; entre mercados con acierto similar, usa "roi_pct" positivo como desempate.
+   - Evita elegir mercados que hoy estén en estado "CUARENTENA" o en "patrones_fallo_7d" para "pick_estrella" o "combinada_ia" mientras existan opciones sanas en ese partido.
+   - Cruza también "rendimiento_liga_mercado" (acierto, ROI y CLV por liga), "calibracion_cuotas" (sé más estricto en bandas sobreestimadas), "hist_local_sistema"/"hist_visita_sistema" (evita 1X2 con equipos IMPREDECIBLE), "apuestas_aceptadas_usuario" (respeta cualquier apuesta ya pendiente hoy salvo alerta grave nueva), "post_mortem_agente" y "bajas_local"/"bajas_visita".
+
+DEVUELVE ÚNICAMENTE UN JSON CON ESTA ESTRUCTURA EXACTA:
+{{
+  "resumen_jornada": "2 frases claras resumiendo cómo se presenta la jornada o competición analizada.",
+  "pick_estrella": {{
+    "id": "M1",
+    "accion_ia": "CONFIRMAR",
+    "confianza": "ALTA",
+    "razon": "Por qué es la jugada más sólida en 1-2 frases.",
+    "riesgo": "Principal riesgo a vigilar en 1 frase corta."
+  }},
+  "combinada_ia": {{
+    "titulo": "Nombre corto del planteamiento (ej. Triple Sólida)",
+    "ids": ["M1", "M8", "M15"],
+    "razon": "Por qué estas patas se complementan bien en 1-2 frases."
+  }},
+  "selecciones": [
+    {{
+      "id": "M1",
+      "accion_ia": "CONFIRMAR",
+      "confianza": "ALTA",
+      "razon": "Justificación futbolística y estadística en 1 frase clara.",
+      "riesgo": "Riesgo principal en 1 frase."
+    }}
+  ],
+  "por_mercado_ia": [
+    {{
+      "id": "M2",
+      "veredicto": "APROBADO",
+      "nota": "Por qué este tipo de apuesta pasa o se descarta en 1 frase corta."
+    }}
+  ],
+  "alertas_trampa": [
+    {{
+      "partido": "ABC vs XYZ",
+      "motivo": "Por qué conviene evitarlo hoy."
+    }}
+  ]
+}}
+
+DATOS REALES DE LA JORNADA:
+{json.dumps(dossier, ensure_ascii=False)}
+"""
+
+    cadena_analista, cadena_auditor = _resolver_cadenas_router(modo_norm, estado_provs)
+    raw_ia, modelo_usado, prov_analista = _llamar_router_json(
+        prompt,
+        cadena=cadena_analista,
+        rol="analista",
+        temperatura=0.22,
+        on_progress=on_progress,
+    )
+
+    import centro_pronosticos as CP
+
+    # GUARDRAIL ESTRICTO DEL BACKEND: reconstruir cada pick desde `catalogo` real (cero datos inventados)
+    def _hidratar(item: dict | None) -> dict | None:
+        if not isinstance(item, dict):
+            return None
+        pid = str(item.get("id") or "").strip().upper()
+        base = catalogo.get(pid)
+        if not base:
+            return None
+        conf = str(item.get("confianza") or "MEDIA").strip().upper()
+        if conf not in ("ALTA", "MEDIA", "MODERADA"):
+            conf = "MEDIA"
+        return {
+            **base,
+            "accion_ia": "CONFIRMAR" if base.get("es_pick_oficial_motor") else "AJUSTAR",
+            "confianza": conf,
+            "razon": str(item.get("razon") or "").strip(),
+            "riesgo": str(item.get("riesgo") or "").strip(),
+            "auditoria_estado": "UNICO",
+            "auditoria_nota": "",
+        }
+
+    pick_estrella = _hidratar(raw_ia.get("pick_estrella"))
+
+    # V8: Garantizar MÁXIMO 1 pick oficial por partido en `selecciones`
+    selecciones: list[dict] = []
+    partidos_sel: set[str] = set()
+    for it in raw_ia.get("selecciones") or []:
+        h = _hidratar(it)
+        if not h:
+            continue
+        p_k = str(h["partido"])
+        if p_k in partidos_sel:
+            continue
+        partidos_sel.add(p_k)
+        selecciones.append(h)
+
+    if pick_estrella and str(pick_estrella["partido"]) not in partidos_sel:
+        partidos_sel.add(str(pick_estrella["partido"]))
+        selecciones.insert(0, dict(pick_estrella))
+    elif not pick_estrella and selecciones:
+        pick_estrella = dict(selecciones[0])
+
+    # Hidratar evaluaciones por tipo de apuesta devueltas por el Analista
+    eval_mercados_raw: dict[str, dict] = {}
+    for ev_m in raw_ia.get("por_mercado_ia") or []:
+        if not isinstance(ev_m, dict):
+            continue
+        pid_m = str(ev_m.get("id") or "").strip().upper()
+        if pid_m not in catalogo:
+            continue
+        verd_m = str(ev_m.get("veredicto") or "PRECAUCION").strip().upper()
+        if verd_m not in ("APROBADO", "PRECAUCION", "DESCARTADO"):
+            verd_m = "PRECAUCION"
+        eval_mercados_raw[pid_m] = {
+            **catalogo[pid_m],
+            "veredicto_conjunto": verd_m,
+            "nota_mercado": str(ev_m.get("nota") or "").strip(),
+            "razon": str(ev_m.get("nota") or "").strip(),
+            "auditoria_estado": "UNICO",
+            "auditoria_nota": "",
+        }
+
+    # Hidratar combinada garantizando 0 correlación y concordancia con los picks oficiales del bloque
+    mapa_sel_por_partido = {str(s["partido"]): s for s in selecciones}
+    comb_raw = raw_ia.get("combinada_ia") if isinstance(raw_ia.get("combinada_ia"), dict) else {}
+    piernas_comb: list[dict] = []
+    partidos_comb: set[str] = set()
+    for pid_c in comb_raw.get("ids") or []:
+        base_c = catalogo.get(str(pid_c or "").strip().upper())
+        if not base_c or base_c["partido"] in partidos_comb:
+            continue
+        # Si ya existe un pick oficial elegido para ese partido, forzar concordancia 100%
+        p_usar = dict(mapa_sel_por_partido.get(str(base_c["partido"]), base_c))
+        partidos_comb.add(p_usar["partido"])
+        piernas_comb.append(p_usar)
+        if len(piernas_comb) >= 3:
+            break
+
+    combinada_ia = None
+    if len(piernas_comb) >= 2:
+        cuota_tot = 1.0
+        prob_conj = 1.0
+        for p_c in piernas_comb:
+            cuota_tot *= float(p_c["cuota_ejecutable"])
+            prob_conj *= float(p_c["probabilidad"])
+        combinada_ia = {
+            "titulo": str(comb_raw.get("titulo") or "Combinada Recomendada").strip(),
+            "razon": str(comb_raw.get("razon") or "").strip(),
+            "cuota_total": round(cuota_tot, 2),
+            "probabilidad_conjunta": round(prob_conj, 4),
+            "piernas": piernas_comb,
+        }
+
+    mapa_completo = {
+        str(p.get("partido") or "").strip().upper(): str(p.get("equipos") or p.get("partido") or "").strip()
+        for p in (dossier.get("partidos") or [])
+    }
+    alertas = []
+    for al in (raw_ia.get("alertas_trampa") or [])[:6]:
+        if isinstance(al, dict) and al.get("partido") and al.get("motivo"):
+            p_al = str(al["partido"]).strip()
+            alertas.append({
+                "partido": p_al,
+                "partido_completo": mapa_completo.get(p_al.upper(), p_al),
+                "motivo": str(al["motivo"]).strip(),
+            })
+
+    # PASO 2: CONSEJO DE 2 AGENTES (AUDITOR ESCÉPTICO — audita picks principales + aprobados por tipo de apuesta)
+    modelo_auditor = ""
+    tipo_auditoria = "DESACTIVADA"
+    auditoria_resumen = None
+    if modo_norm in ("consenso", "local") and cadena_auditor:
+        # Unificar candidatos únicos a auditar (máx 24 para velocidad óptima)
+        unicos_aud: dict[str, dict] = {}
+        if pick_estrella:
+            unicos_aud[pick_estrella["pick_id"]] = pick_estrella
+        for s in selecciones:
+            unicos_aud.setdefault(s["pick_id"], s)
+        for pt in (combinada_ia.get("piernas") or []) if combinada_ia else []:
+            unicos_aud.setdefault(pt["pick_id"], pt)
+        # Incluir también los picks aprobados por tipo de apuesta para auditoría real por mercado
+        for pid_m, obj_m in eval_mercados_raw.items():
+            if len(unicos_aud) >= 24:
+                break
+            if obj_m.get("veredicto_conjunto") == "APROBADO":
+                unicos_aud.setdefault(pid_m, obj_m)
+        try:
+            veredictos, modelo_auditor, tipo_auditoria = _ejecutar_auditor_esceptico(
+                dossier=dossier,
+                candidatos_auditar=list(unicos_aud.values()),
+                combinada_ia=combinada_ia,
+                cadena_auditor=cadena_auditor,
+                prov_analista=prov_analista,
+                modelo_analista=modelo_usado,
+                on_progress=on_progress,
+            )
+
+            def _aplicar_aud(obj: dict | None):
+                if not obj:
+                    return
+                ev = veredictos.get(obj["pick_id"])
+                if not ev:
+                    return
+                v = ev["veredicto"]
+                obj["auditoria_estado"] = "CONSENSO_DOBLE_IA" if v == "APROBADO" else v
+                obj["auditoria_nota"] = ev.get("nota") or ""
+
+            _aplicar_aud(pick_estrella)
+            for s in selecciones:
+                _aplicar_aud(s)
+            for obj_m in eval_mercados_raw.values():
+                _aplicar_aud(obj_m)
+                if obj_m.get("auditoria_estado") == "VETADO":
+                    obj_m["veredicto_conjunto"] = "DESCARTADO"
+                    if obj_m.get("auditoria_nota"):
+                        obj_m["nota_mercado"] = obj_m["auditoria_nota"]
+                        obj_m["razon"] = obj_m["auditoria_nota"]
+                elif obj_m.get("auditoria_estado") == "PRECAUCION" and obj_m.get("veredicto_conjunto") == "APROBADO":
+                    obj_m["veredicto_conjunto"] = "PRECAUCION"
+                    if obj_m.get("auditoria_nota") and not obj_m.get("nota_mercado"):
+                        obj_m["nota_mercado"] = obj_m["auditoria_nota"]
+
+            # Si el Pick Estrella fue VETADO y existe un pick APROBADO por consenso, promoverlo
+            if pick_estrella and pick_estrella.get("auditoria_estado") == "VETADO":
+                aprobados = [s for s in selecciones if s.get("auditoria_estado") == "CONSENSO_DOBLE_IA"]
+                if aprobados:
+                    alertas.insert(0, {
+                        "partido": pick_estrella["partido"],
+                        "partido_completo": pick_estrella.get("partido_completo") or pick_estrella["partido"],
+                        "motivo": f"Descartado tras verificación ({pick_estrella['seleccion']}): {pick_estrella.get('auditoria_nota') or 'Riesgo elevado detectado.'}",
+                    })
+                    pick_estrella = dict(aprobados[0])
+
+            # En combinada: aplicar auditoría y filtrar patas VETADAS si quedan >= 2 limpias
+            if combinada_ia:
+                for pt in combinada_ia["piernas"]:
+                    _aplicar_aud(pt)
+                limpias = [pt for pt in combinada_ia["piernas"] if pt.get("auditoria_estado") != "VETADO"]
+                if len(limpias) < len(combinada_ia["piernas"]):
+                    partidos_ya = {p["partido"] for p in limpias}
+                    for s in selecciones:
+                        if len(limpias) >= 3:
+                            break
+                        if s.get("auditoria_estado") == "CONSENSO_DOBLE_IA" and s["partido"] not in partidos_ya:
+                            partidos_ya.add(s["partido"])
+                            limpias.append(dict(s))
+                if len(limpias) >= 2:
+                    ct, pc = 1.0, 1.0
+                    for pt in limpias:
+                        ct *= float(pt["cuota_ejecutable"])
+                        pc *= float(pt["probabilidad"])
+                    combinada_ia["piernas"] = limpias
+                    combinada_ia["cuota_total"] = round(ct, 2)
+                    combinada_ia["probabilidad_conjunta"] = round(pc, 4)
+                if veredictos.get("_COMBINADA"):
+                    combinada_ia["auditoria_nota"] = veredictos["_COMBINADA"]["nota"]
+
+            # Ordenar selecciones poniendo Consenso Doble IA arriba y Vetados al final
+            orden_aud = {"CONSENSO_DOBLE_IA": 0, "PRECAUCION": 1, "UNICO": 2, "VETADO": 3}
+            selecciones.sort(key=lambda x: (orden_aud.get(x.get("auditoria_estado"), 2), -(x.get("probabilidad") or 0.0)))
+
+            n_apr = sum(1 for s in selecciones if s.get("auditoria_estado") == "CONSENSO_DOBLE_IA")
+            n_pre = sum(1 for s in selecciones if s.get("auditoria_estado") == "PRECAUCION")
+            n_vet = sum(1 for s in selecciones if s.get("auditoria_estado") == "VETADO")
+            auditoria_resumen = {
+                "activa": True,
+                "tipo": tipo_auditoria,
+                "modelo_analista": modelo_usado,
+                "modelo_auditor": modelo_auditor,
+                "aprobados": n_apr,
+                "precaucion": n_pre,
+                "vetados": n_vet,
+            }
+        except Exception as e_aud:
+            auditoria_resumen = {
+                "activa": False,
+                "tipo": "FALLBACK_ANALISTA",
+                "modelo_analista": modelo_usado,
+                "modelo_auditor": "",
+                "aviso": f"Auditor omitido temporalmente: {_sanitizar(e_aud)}",
+            }
+
+    if callable(on_progress):
+        try:
+            on_progress(4, "Validando coherencia entre todos los mercados...", "Guardrail matemático y anti-contradicción verificado", 95)
+        except Exception:
+            pass
+
+    # V8 INVARIANTE ANTI-CONTRADICCIÓN ABSOLUTO (GLOBAL + POR TIPO DE APUESTA):
+    # 1. Filtrar selecciones vetadas por el Auditor Escéptico y garantizar máximo 1 selección por partido
+    sel_limpias: list[dict] = []
+    vistos_p_final: set[str] = set()
+    for s in selecciones:
+        if s.get("auditoria_estado") == "VETADO":
+            continue
+        pk_u = str(s.get("partido") or "").strip().upper()
+        if not pk_u or pk_u in vistos_p_final:
+            continue
+        vistos_p_final.add(pk_u)
+        sel_limpias.append(s)
+    selecciones = sel_limpias
+
+    # 2. Si pick_estrella fue vetado o no existe, promover el #1 de selecciones limpias
+    if pick_estrella and pick_estrella.get("auditoria_estado") == "VETADO":
+        pick_estrella = dict(selecciones[0]) if selecciones else None
+    elif not pick_estrella and selecciones:
+        pick_estrella = dict(selecciones[0])
+
+    # 3. Construir bloque oficial unificado (1 pick por partido; si fue elegido, nunca puede figurar en trampas)
+    partidos_recomendados_u = {str(s.get("partido") or "").strip().upper() for s in selecciones}
+    if pick_estrella:
+        partidos_recomendados_u.add(str(pick_estrella.get("partido") or "").strip().upper())
+
+    alertas_limpias: list[dict] = []
+    trampas_vistas: set[str] = set()
+    trampas_motivo: dict[str, str] = {}
+    for al in alertas:
+        pk_al = str(al.get("partido") or "").strip().upper()
+        if not pk_al or pk_al in trampas_vistas or pk_al in partidos_recomendados_u:
+            continue
+        trampas_vistas.add(pk_al)
+        trampas_motivo[pk_al] = str(al.get("motivo") or "").strip()
+        alertas_limpias.append(al)
+    alertas = alertas_limpias
+    trampas_set = trampas_vistas
+
+    picks_oficiales_consenso = list(selecciones)
+    partidos_en_cons = {str(s["partido"]) for s in picks_oficiales_consenso}
+    if pick_estrella and str(pick_estrella["partido"]) not in partidos_en_cons:
+        partidos_en_cons.add(str(pick_estrella["partido"]))
+        picks_oficiales_consenso.insert(0, dict(pick_estrella))
+
+    # Completar con picks oficiales del Motor para partidos que la IA no mencionó ni marcó como trampa
+    for mid_cat, item_cat in catalogo.items():
+        if not item_cat.get("es_pick_oficial_motor"):
+            continue
+        pk_p = str(item_cat["partido"])
+        if pk_p in partidos_en_cons or pk_p.upper() in trampas_set:
+            continue
+        partidos_en_cons.add(pk_p)
+        picks_oficiales_consenso.append({
+            **item_cat,
+            "accion_ia": "MOTOR",
+            "confianza": "MEDIA",
+            "razon": "",
+            "riesgo": "",
+            "auditoria_estado": "UNICO",
+            "auditoria_nota": "",
+        })
+
+    # 4. Garantizar que combinada_ia concuerde 100% con picks_oficiales_consenso y no contenga partidos trampa
+    mapa_of_cons = {str(p["partido"]): p for p in picks_oficiales_consenso}
+    if combinada_ia:
+        piernas_ok = []
+        v_c1 = set()
+        for pt in combinada_ia.get("piernas") or []:
+            pk_pt = str(pt.get("partido") or "")
+            if not pk_pt or pk_pt in v_c1 or pk_pt.upper() in trampas_set:
+                continue
+            if pk_pt in mapa_of_cons:
+                v_c1.add(pk_pt)
+                piernas_ok.append(dict(mapa_of_cons[pk_pt]))
+        for p in picks_oficiales_consenso:
+            if len(piernas_ok) >= 3:
+                break
+            if p["partido"] not in v_c1:
+                v_c1.add(p["partido"])
+                piernas_ok.append(dict(p))
+        if len(piernas_ok) >= 2:
+            ct1, pc1 = 1.0, 1.0
+            for pt in piernas_ok:
+                ct1 *= float(pt["cuota_ejecutable"])
+                pc1 *= float(pt["probabilidad"])
+            combinada_ia["piernas"] = piernas_ok
+            combinada_ia["cuota_total"] = round(ct1, 2)
+            combinada_ia["probabilidad_conjunta"] = round(pc1, 4)
+        else:
+            combinada_ia = None
+    elif len(picks_oficiales_consenso) >= 2:
+        piernas_auto = [dict(p) for p in picks_oficiales_consenso[:3]]
+        ct1, pc1 = 1.0, 1.0
+        for pt in piernas_auto:
+            ct1 *= float(pt["cuota_ejecutable"])
+            pc1 *= float(pt["probabilidad"])
+        combinada_ia = {
+            "titulo": "Combinada Recomendada",
+            "razon": "Selecciones concordantes con el análisis completo de la jornada.",
+            "cuota_total": round(ct1, 2),
+            "probabilidad_conjunta": round(pc1, 4),
+            "piernas": piernas_auto,
+        }
+
+    # Segunda combinada alternativa concordante y diversificada si hay >= 4 partidos oficiales en consenso
+    combinada_alt_ia = None
+    if len(picks_oficiales_consenso) >= 4 and combinada_ia:
+        partido_estrella = str((pick_estrella or {}).get("partido") or "")
+        ya_c1 = {p["partido"] for p in (combinada_ia.get("piernas") or [])}
+        patas_c2 = [
+            p for p in picks_oficiales_consenso
+            if p["partido"] not in ya_c1 and p["partido"] != partido_estrella
+        ][:3]
+        if len(patas_c2) < 2:
+            for p in picks_oficiales_consenso:
+                if p["partido"] != partido_estrella and p["partido"] not in {x["partido"] for x in patas_c2}:
+                    patas_c2.append(p)
+                if len(patas_c2) >= 2:
+                    break
+        if len(patas_c2) >= 2:
+            ct2, pc2 = 1.0, 1.0
+            for pt2 in patas_c2:
+                ct2 *= float(pt2["cuota_ejecutable"])
+                pc2 *= float(pt2["probabilidad"])
+            combinada_alt_ia = {
+                "titulo": "Combinada Alternativa",
+                "razon": "Segunda selección diversificada y concordante con el bloque oficial.",
+                "cuota_total": round(ct2, 2),
+                "probabilidad_conjunta": round(pc2, 4),
+                "piernas": patas_c2,
+            }
+
+    # 5. V8 BLOQUE CONJUNTO POR TIPO DE APUESTA Y POR PARTIDO (100% coherente, 0 trampas, máx 1/partido)
+    claves_mercado = ("1X2", "OU25", "GOLES", "BTTS", "DO_SE", "HANDICAP", "CORNERS", "TARJETAS")
+    por_mercado_consenso: dict[str, list[dict]] = {k: [] for k in claves_mercado}
+    por_partido_consenso: dict[str, dict] = {}
+
+    # Agrupar todo el catálogo real por partido
+    cat_por_partido: dict[str, list[dict]] = {}
+    for mid_c, it_c in catalogo.items():
+        cat_por_partido.setdefault(str(it_c["partido"]), []).append(it_c)
+
+    for p_str, opts_p in cat_por_partido.items():
+        p_up = p_str.strip().upper()
+        gid_p = str(opts_p[0].get("game_id") or "")
+        liga_p = opts_p[0].get("liga") or ""
+        liga_nom_p = opts_p[0].get("liga_nombre") or ""
+        p_comp = opts_p[0].get("partido_completo") or p_str
+        es_evitar = p_up in trampas_set
+        mot_evitar = trampas_motivo.get(p_up, "")
+        pick_of = None if es_evitar else mapa_of_cons.get(p_str)
+
+        mercados_eval_p: list[dict] = []
+        elegidos_bucket_p: dict[str, dict] = {}
+
+        for opt in opts_p:
+            pid_o = opt["pick_id"]
+            bkt = opt.get("tipo_apuesta") or CP.tipo_apuesta_bucket(opt.get("mercado"))
+            es_of_este = bool(
+                pick_of
+                and opt.get("mercado") == pick_of.get("mercado")
+                and opt.get("seleccion") == pick_of.get("seleccion")
+            )
+            ev_ia = eval_mercados_raw.get(pid_o)
+
+            if es_evitar:
+                verd_f = "DESCARTADO"
+                nota_f = mot_evitar or "Partido descartado en la revisión conjunta."
+            elif es_of_este:
+                verd_f = "APROBADO"
+                nota_f = (pick_of.get("razon") or (ev_ia or {}).get("nota_mercado") or "").strip()
+            elif pick_of and CP.contradice_seleccion_partido(opt, pick_of):
+                verd_f = "DESCARTADO"
+                nota_f = f"Descartado por coherencia con la selección principal ({pick_of.get('seleccion')})."
+            elif ev_ia is not None:
+                verd_f = ev_ia.get("veredicto_conjunto") or "PRECAUCION"
+                nota_f = (ev_ia.get("nota_mercado") or ev_ia.get("auditoria_nota") or "").strip()
+            else:
+                # Si el agente no emitió nota específica para esta familia pero pasa coherencia intra-partido
+                verd_f = "APROBADO" if float(opt.get("probabilidad") or 0.0) >= 0.54 else "PRECAUCION"
+                nota_f = ""
+
+            item_mkt = {
+                **opt,
+                "veredicto_conjunto": verd_f,
+                "nota_mercado": nota_f,
+                "razon": nota_f,
+                "riesgo": (pick_of.get("riesgo") if es_of_este and pick_of else ""),
+                "es_pick_oficial": es_of_este,
+                "auditoria_estado": (pick_of.get("auditoria_estado") if es_of_este and pick_of else (ev_ia or {}).get("auditoria_estado", "UNICO")),
+                "auditoria_nota": (pick_of.get("auditoria_nota") if es_of_este and pick_of else (ev_ia or {}).get("auditoria_nota", "")),
+            }
+            mercados_eval_p.append(item_mkt)
+
+            if not es_evitar and verd_f != "DESCARTADO":
+                buckets_dest = [bkt]
+                if bkt in ("OU25", "GOLES_OTROS"):
+                    buckets_dest.append("GOLES")
+                for bd in buckets_dest:
+                    if bd not in por_mercado_consenso:
+                        continue
+                    prev = elegidos_bucket_p.get(bd)
+                    if prev is None:
+                        elegidos_bucket_p[bd] = item_mkt
+                    else:
+                        # Prioridad: pick oficial > APROBADO > mayor probabilidad
+                        def _prio_b(x: dict):
+                            return (
+                                1 if x.get("es_pick_oficial") else 0,
+                                2 if x.get("veredicto_conjunto") == "APROBADO" else 1,
+                                float(x.get("probabilidad") or 0.0),
+                            )
+                        if _prio_b(item_mkt) > _prio_b(prev):
+                            elegidos_bucket_p[bd] = item_mkt
+
+        for bd, it_sel in elegidos_bucket_p.items():
+            por_mercado_consenso[bd].append(it_sel)
+
+        # Ordenar mercados evaluados del partido: oficial primero, luego APROBADO, PRECAUCION, DESCARTADO
+        ord_v = {"APROBADO": 0, "PRECAUCION": 1, "DESCARTADO": 2}
+        mercados_eval_p.sort(
+            key=lambda x: (
+                0 if x.get("es_pick_oficial") else 1,
+                ord_v.get(x.get("veredicto_conjunto"), 1),
+                -(float(x.get("probabilidad") or 0.0)),
+            )
+        )
+        entry_p = {
+            "game_id": gid_p,
+            "partido": p_str,
+            "partido_completo": p_comp,
+            "liga": liga_p,
+            "liga_nombre": liga_nom_p,
+            "evitar": es_evitar,
+            "motivo_evitar": mot_evitar,
+            "pick_oficial": pick_of,
+            "mercados": mercados_eval_p,
+        }
+        if gid_p:
+            por_partido_consenso[gid_p] = entry_p
+
+    for bd in claves_mercado:
+        por_mercado_consenso[bd].sort(
+            key=lambda x: (
+                0 if x.get("es_pick_oficial") else 1,
+                0 if x.get("veredicto_conjunto") == "APROBADO" else 1,
+                -(float(x.get("probabilidad") or 0.0)),
+            )
+        )
+
+    resultado = {
+        "ok": True,
+        "version": "v11",
+        "fingerprint": fp_jornada,
+        "fecha": dossier["fecha"],
+        "liga": liga,
+        "perfil": perf_norm,
+        "modo": modo_norm,
+        "instruccion": instr_limpia,
+        "modelo_ia": modelo_usado,
+        "modelo_auditor": modelo_auditor,
+        "auditoria": auditoria_resumen,
+        "duracion_seg": round(time.perf_counter() - t_ini, 1),
+        "generado_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "from_cache": False,
+        "resumen_jornada": str(raw_ia.get("resumen_jornada") or "").strip(),
+        "pick_estrella": pick_estrella,
+        "combinada_ia": combinada_ia,
+        "combinada_alt_ia": combinada_alt_ia,
+        "picks_oficiales": picks_oficiales_consenso,
+        "selecciones": selecciones,
+        "por_mercado": por_mercado_consenso,
+        "por_partido": por_partido_consenso,
+        "alertas_trampa": alertas[:6],
+    }
+    try:
+        cache_p.write_text(json.dumps(resultado, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    return resultado
+
+
+def fusionar_resultados_agente(resultados: list[dict]) -> dict | None:
+    """Fusiona análisis V8 de distintas ligas (o de TODAS) de la misma fecha en un único bloque coherente."""
+    validos = [r for r in (resultados or []) if isinstance(r, dict) and r.get("ok")]
+    if not validos:
+        return None
+    if len(validos) == 1:
+        return validos[0]
+
+    # Ordenar del más reciente al más antiguo para que la última revisión de una liga mande
+    claves_m = ("1X2", "OU25", "GOLES", "BTTS", "DO_SE", "HANDICAP", "CORNERS", "TARJETAS")
+    por_partido: dict[str, dict] = {}
+    trampas_map: dict[str, dict] = {}
+    picks_map: dict[str, dict] = {}
+    sels_map: dict[str, dict] = {}
+    por_mkt_map: dict[str, dict[str, dict]] = {k: {} for k in claves_m}
+    resumenes: list[str] = []
+    ligas_cubiertas: list[str] = []
+
+    for r in validos:
+        lg = str(r.get("liga") or "TODAS")
+        if lg not in ligas_cubiertas:
+            ligas_cubiertas.append(lg)
+        rj = str(r.get("resumen_jornada") or "").strip()
+        if rj and rj not in resumenes:
+            resumenes.append(rj)
+        for gid, entry in (r.get("por_partido") or {}).items():
+            if gid not in por_partido:
+                por_partido[gid] = entry
+        for al in (r.get("alertas_trampa") or []):
+            pk = str(al.get("partido") or "").strip().upper()
+            if pk and pk not in trampas_map and pk not in picks_map:
+                trampas_map[pk] = al
+        for p in (r.get("picks_oficiales") or []):
+            pk = str(p.get("partido") or "").strip().upper()
+            if pk and pk not in picks_map:
+                picks_map[pk] = p
+                trampas_map.pop(pk, None)
+        for s in (r.get("selecciones") or []):
+            pk = str(s.get("partido") or "").strip().upper()
+            if pk and pk not in sels_map:
+                sels_map[pk] = s
+        for k in claves_m:
+            for item in (r.get("por_mercado") or {}).get(k) or []:
+                pk = str(item.get("partido") or "").strip().upper()
+                if pk and pk not in por_mkt_map[k] and pk not in trampas_map:
+                    por_mkt_map[k][pk] = item
+
+    picks_of = sorted(picks_map.values(), key=lambda x: -(float(x.get("probabilidad") or 0.0)))
+    sels = sorted(sels_map.values(), key=lambda x: -(float(x.get("probabilidad") or 0.0)))
+    pick_est = validos[0].get("pick_estrella")
+    if not pick_est or str(pick_est.get("partido") or "").strip().upper() in trampas_map:
+        pick_est = picks_of[0] if picks_of else None
+
+    por_mercado = {
+        k: sorted(
+            por_mkt_map[k].values(),
+            key=lambda x: (0 if x.get("es_pick_oficial") else 1, -(float(x.get("probabilidad") or 0.0))),
+        )
+        for k in claves_m
+    }
+
+    comb1 = validos[0].get("combinada_ia")
+    if (not comb1 or len(comb1.get("piernas") or []) < 2) and len(picks_of) >= 2:
+        pts = picks_of[:3]
+        ct, pc = 1.0, 1.0
+        for pt in pts:
+            ct *= float(pt["cuota_ejecutable"])
+            pc *= float(pt["probabilidad"])
+        comb1 = {
+            "titulo": "Combinada Recomendada",
+            "razon": "Selecciones concordantes de las ligas analizadas.",
+            "cuota_total": round(ct, 2),
+            "probabilidad_conjunta": round(pc, 4),
+            "piernas": pts,
+        }
+
+    fps_por_liga: dict[str, str] = {}
+    for r in validos:
+        lg_fp = str(r.get("liga") or "TODAS")
+        if r.get("fingerprint") and lg_fp not in fps_por_liga:
+            fps_por_liga[lg_fp] = str(r["fingerprint"])
+
+    base0 = dict(validos[0])
+    base0.update({
+        "ok": True,
+        "version": "v11",
+        "fingerprints_por_liga": fps_por_liga,
+        "liga": "TODAS" if len(ligas_cubiertas) > 1 or "TODAS" in ligas_cubiertas else ligas_cubiertas[0],
+        "ligas_analizadas": ligas_cubiertas,
+        "from_cache": all(bool(r.get("from_cache")) for r in validos),
+        "resumen_jornada": " ".join(resumenes[:2]),
+        "pick_estrella": pick_est,
+        "combinada_ia": comb1,
+        "combinada_alt_ia": validos[0].get("combinada_alt_ia"),
+        "picks_oficiales": picks_of,
+        "selecciones": sels,
+        "por_mercado": por_mercado,
+        "por_partido": por_partido,
+        "alertas_trampa": list(trampas_map.values())[:6],
+    })
+    return base0
+
+
+def obtener_cache_agente_reciente(
+    fecha: str,
+    *,
+    perfil: str = "seguro",
+    liga: str = "TODAS",
+    modo: str = "consenso",
+    ttl_seg: int = 3600,
+) -> dict | None:
+    """Lee de disco (<1ms, cero llamadas externas) y fusiona los análisis V8 vigentes para la fecha."""
+    if not fecha or not CACHE_DIR.exists():
+        return None
+    ahora = time.time()
+    hallados: list[tuple[float, dict]] = []
+    try:
+        for p in CACHE_DIR.glob("agente_ia_*.json"):
+            try:
+                mt = p.stat().st_mtime
+                if (ahora - mt) > ttl_seg:
+                    continue
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or not data.get("ok"):
+                    continue
+                if str(data.get("fecha") or "") != str(fecha):
+                    continue
+                if data.get("version") != "v11":
+                    continue
+                if str(data.get("perfil") or "seguro") != str(perfil):
+                    continue
+                if str(data.get("modo") or "consenso") != str(modo):
+                    continue
+                if str(data.get("instruccion") or "").strip():
+                    continue
+                lg_d = str(data.get("liga") or "TODAS").upper()
+                if str(liga).upper() != "TODAS" and lg_d not in (str(liga).upper(), "TODAS"):
+                    continue
+                data["from_cache"] = True
+                hallados.append((mt, data))
+            except Exception:
+                continue
+    except Exception:
+        return None
+    if not hallados:
+        return None
+    hallados.sort(key=lambda x: -x[0])
+    return fusionar_resultados_agente([d for _, d in hallados])

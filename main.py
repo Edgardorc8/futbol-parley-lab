@@ -470,16 +470,19 @@ def analizar(fecha, log=print, bankroll: float = 100.0):
         cc_plano = F.extraer_mapa_plano(cat_vigente, incluir_sinteticas=False, incluir_obsoletas=False)
 
         n_muestra = min(sh.get("pj", 4) or 4, sa.get("pj", 4) or 4)
-        # Bloque 3: el motor consume directamente el catálogo estructurado y expone autorizado / motivo_rechazo
-        sel, p1, p2 = M.evaluar_partido(g, proy, cat_vigente, n_muestra=n_muestra, obsoletas=obsoletas_p)
+        ctx_bzz = (info_bzz.get("contexto_por_partido") or {}).get(str(g.get("id") or g.get("partido"))) or {}
+        # Bloque 3 + V4: el motor consume directamente el catálogo estructurado y contexto ampliado (árbitro/córners/DNB)
+        sel, p1, p2 = M.evaluar_partido(g, proy, cat_vigente, n_muestra=n_muestra, obsoletas=obsoletas_p, ctx_bzz=ctx_bzz)
         props = M.sugerir_props(g, proy, pl_h, pl_a, lg)
-
+        ctx_amp = M.proyectar_contexto_ampliado(proy, ctx_bzz)
         analisis.append(dict(
             g=g, sh=sh, sa=sa, lg=lg, l5h=l5h, l5a=l5a,
             dias_h=dh, dias_a=da, proy=proy, sel=sel, props=props,
             p1=p1, p2=p2, casa=cc_plano,
             catalogo_cuotas=cat_vigente,
             cuotas_obsoletas=obsoletas_p,
+            contexto_bzzoiro=ctx_bzz,
+            contexto_ampliado=ctx_amp,
         ))
 
     # Top Parley, Menú y Autorización Operativa delegada íntegramente a gestion_riesgo.py

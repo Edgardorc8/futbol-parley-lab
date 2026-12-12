@@ -51,6 +51,7 @@ ESTADOS_TERMINALES = frozenset({
 
 _RE_TOTAL = re.compile(r"^Total\s+(OVER|UNDER)(?:\s+(\d+(?:\.\d+)?))?$", re.IGNORECASE)
 _RE_AH = re.compile(r"^H[áa]ndicap\s+([+-]?\d+(?:\.\d+)?)$", re.IGNORECASE)
+_RE_CORNERS_TOTAL = re.compile(r"^C[óo]rners\s+(OVER|UNDER|M[ÁA]S|MENOS)(?:\s+(\d+(?:\.\d+)?))?$", re.IGNORECASE)
 
 
 def fecha_operativa_hoy(ahora_utc: dt.datetime | None = None) -> dt.date:
@@ -587,6 +588,7 @@ def liquidar_mercado_asiatico(
     home_nombre: str = "",
     away_nombre: str = "",
     estado_evento: str = "completed",
+    stats_final: dict | None = None,
 ) -> dict:
     """Liquida de forma determinista mercados binarios y asiáticos (.0, .5, .25, .75).
     Si el evento no tiene marcador confirmado, está en directo, aplazado o sin regla clara,
@@ -622,12 +624,40 @@ def liquidar_mercado_asiatico(
     mkt = " ".join(str(mercado or "").strip().split())
     sel_txt = str(seleccion or "")
 
+    # 0. Ganador Directo (1X2)
+    if mkt.upper() == "1X2":
+        su = sel_txt.strip().upper()
+        hn = (home_nombre or "").strip().upper()
+        an = (away_nombre or "").strip().upper()
+        if su in ("EMPATE", "DRAW", "X") or "EMPATE" in su:
+            return _resultado_simple_liquidador("GANADA" if sh == sa else "PERDIDA", o, stake)
+        if su in ("1", "LOCAL", "HOME") or (hn and (hn == su or hn in su)):
+            return _resultado_simple_liquidador("GANADA" if sh > sa else "PERDIDA", o, stake)
+        if su in ("2", "VISITA", "VISITANTE", "AWAY") or (an and (an == su or an in su)):
+            return _resultado_simple_liquidador("GANADA" if sa > sh else "PERDIDA", o, stake)
+        return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+
+    # 0b. Apuesta Sin Empate (Draw No Bet -> devolución/PUSH en empate)
+    if mkt.lower() in ("apuesta sin empate", "draw no bet", "dnb"):
+        su = sel_txt.strip().upper()
+        hn = (home_nombre or "").strip().upper()
+        an = (away_nombre or "").strip().upper()
+        if sh == sa:
+            return _resultado_simple_liquidador("PUSH", o, stake)
+        if su in ("1", "LOCAL", "HOME") or (hn and hn in su):
+            return _resultado_simple_liquidador("GANADA" if sh > sa else "PERDIDA", o, stake)
+        if su in ("2", "VISITA", "VISITANTE", "AWAY") or (an and an in su):
+            return _resultado_simple_liquidador("GANADA" if sa > sh else "PERDIDA", o, stake)
+        return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+
     # 1. Doble Oportunidad
     if mkt == "Doble Oportunidad":
         if "(1X)" in sel_txt:
             return _resultado_simple_liquidador("GANADA" if sh >= sa else "PERDIDA", o, stake)
         if "(X2)" in sel_txt:
             return _resultado_simple_liquidador("GANADA" if sa >= sh else "PERDIDA", o, stake)
+        if "(12)" in sel_txt:
+            return _resultado_simple_liquidador("GANADA" if sh != sa else "PERDIDA", o, stake)
         return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
 
     # 2. Ambos Marcan (BTTS)
@@ -685,6 +715,73 @@ def liquidar_mercado_asiatico(
         if abs(frac - 0.5) < 1e-6 or abs(frac) < 1e-6:
             est, _ = _liquidar_mitad_handicap(diff_eq, ln, o)
             return _resultado_simple_liquidador(est, o, stake)
+        return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+
+    # 6. Córners Más/Menos (requiere estadísticas reales del evento)
+    mc = _RE_CORNERS_TOTAL.match(mkt)
+    if mc:
+        if not isinstance(stats_final, dict) or stats_final.get("corners_home") is None or stats_final.get("corners_away") is None:
+            return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        try:
+            tot_c = int(stats_final["corners_home"]) + int(stats_final["corners_away"])
+            if tot_c < 0:
+                return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        except Exception:
+            return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        lado_raw = mc.group(1).upper()
+        lado_c = "OVER" if lado_raw in ("OVER", "MÁS", "MAS") else "UNDER"
+        ln_c = float(linea) if linea is not None else (float(mc.group(2)) if mc.group(2) else None)
+        if ln_c is None:
+            return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        frac_c = round(abs(ln_c) % 1.0, 4)
+        if abs(frac_c - 0.25) < 1e-6 or abs(frac_c - 0.75) < 1e-6:
+            e1, f1 = _liquidar_mitad_total(lado_c, ln_c - 0.25, tot_c, o)
+            e2, f2 = _liquidar_mitad_total(lado_c, ln_c + 0.25, tot_c, o)
+            return _combinar_mitades_asiaticas(e1, f1, e2, f2, o, stake)
+        if abs(frac_c - 0.5) < 1e-6 or abs(frac_c) < 1e-6:
+            est_c, _ = _liquidar_mitad_total(lado_c, ln_c, tot_c, o)
+            return _resultado_simple_liquidador(est_c, o, stake)
+        return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+
+    # 7. Córners 1X2 (requiere estadísticas reales del evento)
+    if mkt.lower() in ("córners 1x2", "corners 1x2"):
+        if not isinstance(stats_final, dict) or stats_final.get("corners_home") is None or stats_final.get("corners_away") is None:
+            return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        try:
+            ch = int(stats_final["corners_home"])
+            ca = int(stats_final["corners_away"])
+            if ch < 0 or ca < 0:
+                return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        except Exception:
+            return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        su = sel_txt.strip().upper()
+        hn = (home_nombre or "").strip().upper()
+        an = (away_nombre or "").strip().upper()
+        if "EMPATE" in su or su in ("X", "DRAW"):
+            return _resultado_simple_liquidador("GANADA" if ch == ca else "PERDIDA", o, stake)
+        if su in ("1", "LOCAL", "HOME") or (hn and hn in su):
+            return _resultado_simple_liquidador("GANADA" if ch > ca else "PERDIDA", o, stake)
+        if su in ("2", "VISITA", "VISITANTE", "AWAY") or (an and an in su):
+            return _resultado_simple_liquidador("GANADA" if ca > ch else "PERDIDA", o, stake)
+        return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+
+    # 8. Tarjeta Roja (requiere estadísticas reales del evento)
+    if mkt.lower() in ("tarjeta roja", "red card"):
+        if not isinstance(stats_final, dict) or stats_final.get("red_home") is None or stats_final.get("red_away") is None:
+            return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        try:
+            rh = int(stats_final["red_home"])
+            ra = int(stats_final["red_away"])
+            if rh < 0 or ra < 0:
+                return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        except Exception:
+            return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        hubo_roja = (rh + ra) >= 1
+        su = sel_txt.strip().upper()
+        if "SÍ" in su or "SI" in su or "YES" in su:
+            return _resultado_simple_liquidador("GANADA" if hubo_roja else "PERDIDA", o, stake)
+        if "NO" in su:
+            return _resultado_simple_liquidador("GANADA" if not hubo_roja else "PERDIDA", o, stake)
         return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
 
     return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)

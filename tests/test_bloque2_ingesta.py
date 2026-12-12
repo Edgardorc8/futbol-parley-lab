@@ -59,8 +59,8 @@ def test_01_bzzoiro_paginacion_mas_de_6_paginas():
     with tempfile.TemporaryDirectory() as tmp:
         paginas_mock = {}
         for p_idx in range(1, 10):  # 9 páginas (> 6)
-            u = f"https://sports.bzzoiro.com/api/events/?date_from=2026-11-23&date_to=2026-11-25" if p_idx == 1 else f"https://sports.bzzoiro.com/api/events/?page={p_idx}"
-            nxt = f"https://sports.bzzoiro.com/api/events/?page={p_idx + 1}" if p_idx < 9 else None
+            u = f"https://sports.bzzoiro.com/api/v2/events/?date_from=2026-11-23&date_to=2026-11-25&limit={F.BZZOIRO_PAGE_LIMIT}" if p_idx == 1 else f"https://sports.bzzoiro.com/api/v2/events/?offset={p_idx}"
+            nxt = f"https://sports.bzzoiro.com/api/v2/events/?offset={p_idx + 1}" if p_idx < 9 else None
             paginas_mock[u] = {
                 "results": [
                     {"id": p_idx * 10 + 1, "league": {"id": 7, "name": "Champions League", "is_women": False},
@@ -89,8 +89,8 @@ def test_01_bzzoiro_paginacion_mas_de_6_paginas():
 # 2. Eventos repetidos entre páginas
 def test_02_bzzoiro_eventos_repetidos_deduplicados():
     with tempfile.TemporaryDirectory() as tmp:
-        u1 = "https://sports.bzzoiro.com/api/events/?date_from=2026-11-23&date_to=2026-11-25"
-        u2 = "https://sports.bzzoiro.com/api/events/?page=2"
+        u1 = f"https://sports.bzzoiro.com/api/v2/events/?date_from=2026-11-23&date_to=2026-11-25&limit={F.BZZOIRO_PAGE_LIMIT}"
+        u2 = "https://sports.bzzoiro.com/api/v2/events/?offset=2"
         datos = {
             u1: {"results": [{"id": 501, "home_team": "A"}, {"id": 502, "home_team": "B"}], "next": u2},
             u2: {"results": [{"id": 502, "home_team": "B"}, {"id": 503, "home_team": "C"}], "next": None},
@@ -117,8 +117,8 @@ def test_03_bzzoiro_paginas_sin_resultados():
 # 4. Paginación interrumpida y bucle de URL repetida
 def test_04_bzzoiro_paginacion_interrumpida_y_bucle():
     with tempfile.TemporaryDirectory() as tmp:
-        u1 = "https://sports.bzzoiro.com/api/events/?date_from=2026-11-23&date_to=2026-11-25"
-        u2 = "https://sports.bzzoiro.com/api/events/?page=2"
+        u1 = f"https://sports.bzzoiro.com/api/v2/events/?date_from=2026-11-23&date_to=2026-11-25&limit={F.BZZOIRO_PAGE_LIMIT}"
+        u2 = "https://sports.bzzoiro.com/api/v2/events/?offset=2"
 
         def _opener_falla(req, timeout=20):
             if req.full_url == u1:
@@ -476,6 +476,79 @@ def test_20_docker_env_y_logs_sin_claves():
     limpio = F._sanitizar_texto(sucio)
     assert "CLAVE_REAL_999" not in limpio and "TOKEN_SECRETO_888" not in limpio
     assert "apiKey=***" in limpio and "Token ***" in limpio
+
+
+# 21. Bzzoiro API v2 (eventos con league_id/team_id planos + /api/v2/odds/ + caché)
+def test_21_bzzoiro_api_v2_eventos_y_cuotas():
+    with tempfile.TemporaryDirectory() as tmp:
+        cdir = Path(tmp)
+        now = dt.datetime(2026, 11, 24, 14, 0, tzinfo=dt.timezone.utc)
+        u_ev = f"https://sports.bzzoiro.com/api/v2/events/?date_from=2026-11-23&date_to=2026-11-25&limit={F.BZZOIRO_PAGE_LIMIT}"
+        u_odds = f"https://sports.bzzoiro.com/api/v2/odds/?event_id=777001&bookmaker_slug=consensus&limit={F.BZZOIRO_PAGE_LIMIT}"
+        llamadas = []
+
+        resp_map = {
+            u_ev: {
+                "count": 2,
+                "next": None,
+                "results": [
+                    {
+                        "id": 777001, "league_id": 1,
+                        "home_team_id": 16, "home_team": "Brentford",
+                        "away_team_id": 99, "away_team": "Arsenal",
+                        "event_date": "2026-11-24T20:00:00+00:00",
+                    },
+                    {
+                        "id": 777002, "league_id": 120,  # Otra liga distinta -> debe filtrarse
+                        "home_team_id": 500, "home_team": "Brentford",
+                        "away_team_id": 501, "away_team": "Arsenal",
+                        "event_date": "2026-11-24T20:00:00+00:00",
+                    },
+                ],
+            },
+            u_odds: {
+                "count": 11,
+                "next": None,
+                "results": [
+                    {"market": "1x2", "outcome": "HOME", "bookmaker_slug": "consensus", "decimal_odds": 4.20, "is_live": None},
+                    {"market": "1x2", "outcome": "DRAW", "bookmaker_slug": "consensus", "decimal_odds": 3.60, "is_live": None},
+                    {"market": "1x2", "outcome": "AWAY", "bookmaker_slug": "consensus", "decimal_odds": 1.85, "is_live": None},
+                    {"market": "double_chance", "outcome": "1X", "bookmaker_slug": "consensus", "decimal_odds": 1.94, "is_live": None},
+                    {"market": "double_chance", "outcome": "X2", "bookmaker_slug": "consensus", "decimal_odds": 1.22, "is_live": None},
+                    {"market": "over_under_25", "outcome": "over", "line": 2.5, "bookmaker_slug": "consensus", "decimal_odds": 1.78, "is_live": None},
+                    {"market": "over_under_25", "outcome": "under", "line": 2.5, "bookmaker_slug": "consensus", "decimal_odds": 2.05, "is_live": None},
+                    {"market": "btts", "outcome": "yes", "bookmaker_slug": "consensus", "decimal_odds": 1.72, "is_live": None},
+                    {"market": "btts", "outcome": "no", "bookmaker_slug": "consensus", "decimal_odds": 2.10, "is_live": None},
+                    # Fila live debe ignorarse
+                    {"market": "1x2", "outcome": "HOME", "bookmaker_slug": "consensus", "decimal_odds": 9.99, "is_live": True},
+                ],
+            },
+        }
+
+        def _opener(req, timeout=20):
+            llamadas.append(req.full_url)
+            return _FakeHTTPResponse(resp_map[req.full_url])
+
+        g = _juego_espn(gid="e1", liga="eng.1", h_id="337", h_nom="Brentford", h_ab="BRE", a_id="359", a_nom="Arsenal", a_ab="ARS")
+        cat, info = F.obtener_cuotas_bzzoiro_detalladas(
+            dt.date(2026, 11, 24), [g], ahora_utc=now, api_key="fake_v2", cache_dir=cdir, opener=_opener,
+        )
+        assert info["completo"] is True and info["truncado"] is False
+        assert "BRE vs ARS" in cat
+        c = cat["BRE vs ARS"]
+        assert c["ml_local"]["valor"] == 4.20 and c["ml_visita"]["valor"] == 1.85
+        assert c["dc_1x"]["valor"] == 1.94 and c["dc_1x"]["es_directa"] is True
+        assert c["over25"]["valor"] == 1.78 and c["under25"]["valor"] == 2.05
+        assert c["btts_si"]["valor"] == 1.72 and c["btts_no"]["valor"] == 2.10
+        assert len(llamadas) == 2
+
+        # Segunda llamada dentro del TTL debe venir 100% de caché (cero llamadas HTTP nuevas)
+        cat2, info2 = F.obtener_cuotas_bzzoiro_detalladas(
+            dt.date(2026, 11, 24), [g], ahora_utc=now + dt.timedelta(minutes=5), api_key="fake_v2", cache_dir=cdir, opener=_opener,
+        )
+        assert info2["from_cache"] is True
+        assert len(llamadas) == 2
+        assert cat2["BRE vs ARS"]["btts_si"]["valor"] == 1.72
 
 
 if __name__ == "__main__":

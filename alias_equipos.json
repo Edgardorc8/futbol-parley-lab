@@ -1,187 +1,68 @@
 {
-  "Real Madrid": {
+  "RB Salzburg": {
     "sugerencias": [
       {
-        "equipo": "Atlético Madrid",
-        "score": 0.6154
+        "equipo": "Red Bull Salzburg",
+        "score": 0.64
       },
       {
-        "equipo": "Inter Milan",
-        "score": 0.3636
-      },
-      {
-        "equipo": "Paris Saint Germain",
-        "score": 0.3333
-      }
-    ],
-    "mapear_a": ""
-  },
-  "RB Leipzig": {
-    "sugerencias": [
-      {
-        "equipo": "Atlético Madrid",
-        "score": 0.3636
-      },
-      {
-        "equipo": "Lille",
+        "equipo": "AZ Alkmaar",
         "score": 0.3333
       },
       {
-        "equipo": "Slavia Praha",
+        "equipo": "Bournemouth",
         "score": 0.3158
       }
     ],
     "mapear_a": ""
   },
-  "Slovan Bratislava": {
+  "NK Celje": {
     "sugerencias": [
       {
-        "equipo": "Slavia Praha",
-        "score": 0.4167
+        "equipo": "NK Celje",
+        "score": 1.0
       },
       {
-        "equipo": "Sporting Lisbon",
-        "score": 0.375
+        "equipo": "Marseille",
+        "score": 0.3529
       },
       {
-        "equipo": "Sabah FK",
-        "score": 0.3636
-      }
-    ],
-    "mapear_a": ""
-  },
-  "Bodo/Glimt": {
-    "sugerencias": [
-      {
-        "equipo": "Club Brugge",
+        "equipo": "Real Sociedad",
         "score": 0.2857
-      },
-      {
-        "equipo": "Lille",
-        "score": 0.2667
-      },
-      {
-        "equipo": "Atlético Madrid",
-        "score": 0.24
       }
     ],
     "mapear_a": ""
   },
-  "Galatasaray": {
+  "Marseille": {
     "sugerencias": [
       {
-        "equipo": "Slavia Praha",
+        "equipo": "Olympique de Marseille",
+        "score": 0.5806
+      },
+      {
+        "equipo": "RSC Anderlecht",
         "score": 0.4348
       },
       {
-        "equipo": "Sabah FK",
-        "score": 0.375
-      },
-      {
-        "equipo": "Paris Saint Germain",
-        "score": 0.3333
+        "equipo": "AC Milan",
+        "score": 0.4286
       }
     ],
     "mapear_a": ""
   },
-  "Arsenal": {
+  "Lyon": {
     "sugerencias": [
       {
-        "equipo": "Paris Saint Germain",
-        "score": 0.3846
+        "equipo": "AC Milan",
+        "score": 0.4444
       },
       {
-        "equipo": "Sabah FK",
-        "score": 0.3333
+        "equipo": "Lech Poznań",
+        "score": 0.4
       },
       {
-        "equipo": "Slavia Praha",
-        "score": 0.3158
-      }
-    ],
-    "mapear_a": ""
-  },
-  "Como": {
-    "sugerencias": [
-      {
-        "equipo": "Atlético Madrid",
-        "score": 0.3158
-      },
-      {
-        "equipo": "Sporting Lisbon",
-        "score": 0.2105
-      },
-      {
-        "equipo": "Inter Milan",
-        "score": 0.1333
-      }
-    ],
-    "mapear_a": ""
-  },
-  "Feyenoord Rotterdam": {
-    "sugerencias": [
-      {
-        "equipo": "Inter Milan",
-        "score": 0.3333
-      },
-      {
-        "equipo": "Atlético Madrid",
-        "score": 0.3333
-      },
-      {
-        "equipo": "Paris Saint Germain",
-        "score": 0.2632
-      }
-    ],
-    "mapear_a": ""
-  },
-  "Manchester City": {
-    "sugerencias": [
-      {
-        "equipo": "Inter Milan",
-        "score": 0.4615
-      },
-      {
-        "equipo": "Shakhtar Donetsk",
-        "score": 0.3871
-      },
-      {
-        "equipo": "Atlético Madrid",
-        "score": 0.2667
-      }
-    ],
-    "mapear_a": ""
-  },
-  "Internazionale": {
-    "sugerencias": [
-      {
-        "equipo": "Inter",
-        "score": 0.625
-      },
-      {
-        "equipo": "Paris Saint-Germain",
-        "score": 0.5333
-      },
-      {
-        "equipo": "Manchester City",
-        "score": 0.4615
-      }
-    ],
-    "mapear_a": ""
-  },
-  "Sporting CP": {
-    "sugerencias": [
-      {
-        "equipo": "Sporting Lisbon",
-        "score": 0.6957
-      },
-      {
-        "equipo": "Slavia Praha",
-        "score": 0.3
-      },
-      {
-        "equipo": "Paris Saint Germain",
-        "score": 0.2963
+        "equipo": "Olympique Lyonnais",
+        "score": 0.3636
       }
     ],
     "mapear_a": ""
