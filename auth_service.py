@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import sqlite3
+from pathlib import Path
 
 import historial as H
 
@@ -32,6 +33,24 @@ def _ahora_utc() -> dt.datetime:
 
 def _ahora_iso() -> str:
     return _ahora_utc().isoformat(timespec="seconds")
+
+
+def _leer_env(nombre: str, default: str = "") -> str:
+    val = os.environ.get(nombre, "").strip()
+    if val:
+        return val
+    env_p = Path(__file__).resolve().parent / ".env"
+    if env_p.exists():
+        try:
+            for ln in env_p.read_text(encoding="utf-8").splitlines():
+                s = ln.strip()
+                if not s or s.startswith("#"):
+                    continue
+                if s.startswith(f"{nombre}="):
+                    return s.split("=", 1)[1].strip().strip('"').strip("'")
+        except Exception:
+            pass
+    return default
 
 
 def _b64u_encode(raw: bytes) -> str:
@@ -81,7 +100,7 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 
 def _obtener_jwt_secret() -> bytes:
-    env_sec = os.environ.get("FPL_JWT_SECRET", "").strip()
+    env_sec = _leer_env("FPL_JWT_SECRET")
     if len(env_sec) >= 16:
         return env_sec.encode("utf-8")
     with H._conn() as c:
@@ -334,17 +353,39 @@ def registrar_usuario(
 
 
 def asegurar_admin_env() -> dict | None:
-    """Crea o sincroniza el administrador inicial si FPL_ADMIN_EMAIL y FPL_ADMIN_PASSWORD están definidos."""
-    em_raw = os.environ.get("FPL_ADMIN_EMAIL", "").strip()
-    pw_raw = os.environ.get("FPL_ADMIN_PASSWORD", "").strip()
+    """Crea o sincroniza el administrador inicial desde variables de entorno o archivo .env."""
+    em_raw = _leer_env("FPL_ADMIN_EMAIL")
+    pw_raw = _leer_env("FPL_ADMIN_PASSWORD")
     if not em_raw or not pw_raw:
         return None
     em = normalizar_email(em_raw)
-    nom = os.environ.get("FPL_ADMIN_NAME", "Administrador").strip() or "Administrador"
+    nom = _leer_env("FPL_ADMIN_NAME", "Administrador") or "Administrador"
+    ahora = _ahora_iso()
     with H._conn() as c:
-        row = c.execute("SELECT id FROM users WHERE email=?", (em,)).fetchone()
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT id, role, status, password_hash FROM users WHERE email=?", (em,)).fetchone()
         if row:
-            return obtener_usuario_completo(int(row["id"]))
+            uid = int(row["id"])
+            updates = []
+            params: list = []
+            if row["role"] != "admin" or row["status"] != "ACTIVE":
+                updates.extend(["role='admin'", "status='ACTIVE'"])
+            if not verify_password(pw_raw, row["password_hash"]):
+                updates.append("password_hash=?")
+                params.append(hash_password(pw_raw))
+            if updates:
+                updates.append("updated_at=?")
+                params.extend([ahora, uid])
+                c.execute(f"UPDATE users SET {', '.join(updates)} WHERE id=?", params)
+                exp = (_ahora_utc() + dt.timedelta(days=3650)).isoformat(timespec="seconds")
+                c.execute(
+                    """INSERT INTO subscriptions (user_id, plan_code, status, starts_at, expires_at, extra_ai_credits, addons_json, updated_at)
+                       VALUES (?, 'vip', 'ACTIVE', ?, ?, 0, '[]', ?)
+                       ON CONFLICT(user_id) DO UPDATE SET plan_code='vip', status='ACTIVE', expires_at=excluded.expires_at, updated_at=excluded.updated_at""",
+                    (uid, ahora, exp, ahora),
+                )
+            row_full = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            return _construir_resumen_usuario(c, row_full)
     return registrar_usuario(
         email=em,
         nombre=nom,

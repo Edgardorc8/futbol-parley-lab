@@ -202,5 +202,22 @@
       }
     ],
     "mapear_a": ""
+  },
+  "Sevilla": {
+    "sugerencias": [
+      {
+        "equipo": "Sevilla",
+        "score": 1.0
+      },
+      {
+        "equipo": "Villarreal",
+        "score": 0.5882
+      },
+      {
+        "equipo": "Levante",
+        "score": 0.4286
+      }
+    ],
+    "mapear_a": ""
   }
 }
