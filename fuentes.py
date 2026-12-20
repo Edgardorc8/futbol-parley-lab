@@ -96,6 +96,9 @@ _LOCKS_CLAVE: dict[str, threading.Lock] = {}
 _ESPN_BLOCKED_UNTIL: float = 0.0
 _BZZ_ID_TO_SLUG: dict[int, str] = {v: k for k, v in BZZOIRO_LEAGUE_ID.items()}
 _BZZ_SEASON_MEM: dict[str, tuple[float, list[dict]]] = {}
+LOGOS_FILE = Path(__file__).parent / "logos_equipos.json"
+_LOGOS_CACHE: dict[str, str] | None = None
+_LOGOS_NORM_CACHE: dict[str, str] | None = None
 
 
 def _lock_para(clave: str) -> threading.Lock:
@@ -373,6 +376,59 @@ def http(url, ttl=1800):
         return json.loads(txt)
 
 
+def _norm_logo_key(nombre: str) -> str:
+    txt = unicodedata.normalize("NFKD", str(nombre or "")).encode("ascii", "ignore").decode("ascii").lower()
+    txt = re.sub(r"[^a-z0-9\s]", " ", txt)
+    stop = {"fc", "cf", "cd", "ud", "rc", "rcd", "ac", "as", "ss", "ssc", "us", "sc", "sv", "tsg", "vfb", "vfl", "fsv", "ogc", "aj", "afc", "de", "la", "a", "club", "deportivo"}
+    toks = [t for t in txt.split() if t and t not in stop]
+    return " ".join(toks) if toks else " ".join(txt.split())
+
+
+def _buscar_logo_equipo(nombre: str) -> str:
+    """Resuelve el escudo oficial HD de un equipo desde logos_equipos.json (0 llamadas externas)."""
+    global _LOGOS_CACHE, _LOGOS_NORM_CACHE
+    nom = str(nombre or "").strip()
+    if not nom:
+        return ""
+    if _LOGOS_CACHE is None:
+        raw_map: dict[str, str] = {}
+        norm_map: dict[str, str] = {}
+        try:
+            if LOGOS_FILE.exists():
+                d = json.loads(LOGOS_FILE.read_text(encoding="utf-8"))
+                if isinstance(d, dict):
+                    for k, v in d.items():
+                        if k and v:
+                            raw_map[str(k).strip().lower()] = str(v)
+                            nk = _norm_logo_key(k)
+                            if nk and nk not in norm_map:
+                                norm_map[nk] = str(v)
+        except Exception:
+            pass
+        _LOGOS_CACHE = raw_map
+        _LOGOS_NORM_CACHE = norm_map
+
+    hit = _LOGOS_CACHE.get(nom.lower())
+    if hit:
+        return hit
+    nk = _norm_logo_key(nom)
+    if not nk or not _LOGOS_NORM_CACHE:
+        return ""
+    hit = _LOGOS_NORM_CACHE.get(nk)
+    if hit:
+        return hit
+    # Contención limpia (ej. "borussia m gladbach" vs "borussia monchengladbach", "deportivo a coruna" vs "deportivo la coruna")
+    best_url, best_sc = "", 0.0
+    for cand_k, cand_url in _LOGOS_NORM_CACHE.items():
+        sc = difflib.SequenceMatcher(None, nk, cand_k).ratio()
+        if sc > best_sc:
+            best_sc, best_url = sc, cand_url
+    if best_sc >= 0.78:
+        _LOGOS_NORM_CACHE[nk] = best_url
+        return best_url
+    return ""
+
+
 def _bzz_abbr(nombre: str) -> str:
     """Genera abreviatura limpia de 3 letras a partir del nombre del equipo."""
     stop = {"fc", "cf", "cd", "ud", "rc", "rcd", "ac", "as", "ss", "ssc", "us", "sc", "sv", "svw", "tsg", "vfb", "vfl", "fsv", "rb", "ogc", "aj", "stade", "club", "real", "deportivo", "de", "la", "le", "les", "el", "los", "las", "olympique", "sporting", "atletico", "atlético", "borussia", "1."}
@@ -551,7 +607,7 @@ def _partidos_desde_bzzoiro(fecha) -> list[dict]:
                 abbr=h_abbr,
                 nombre=h_nom,
                 short_nombre=h_nom,
-                logo="",
+                logo=_buscar_logo_equipo(h_nom),
                 record="",
                 forma="",
             ),
@@ -560,7 +616,7 @@ def _partidos_desde_bzzoiro(fecha) -> list[dict]:
                 abbr=a_abbr,
                 nombre=a_nom,
                 short_nombre=a_nom,
-                logo="",
+                logo=_buscar_logo_equipo(a_nom),
                 record="",
                 forma="",
             ),
@@ -733,7 +789,7 @@ def _clasificacion_liga_desde_bzzoiro(slug: str) -> dict:
             if not tid:
                 continue
             acc = eqs.setdefault(tid, {
-                "team_id": tid, "equipo": nom, "abbr": _bzz_abbr(nom), "logo": "",
+                "team_id": tid, "equipo": nom, "abbr": _bzz_abbr(nom), "logo": _buscar_logo_equipo(nom),
                 "pts": 0, "pj": 0, "g": 0, "e": 0, "p": 0, "gf": 0, "gc": 0, "dg": 0,
             })
             acc["pj"] += 1
@@ -787,10 +843,10 @@ def _resultados_recientes_desde_bzzoiro(liga: str | None, fecha_ref: dt.date, di
                 "liga_nombre": nombre_liga,
                 "home": h_nom,
                 "home_abbr": _bzz_abbr(h_nom),
-                "home_logo": "",
+                "home_logo": _buscar_logo_equipo(h_nom),
                 "away": a_nom,
                 "away_abbr": _bzz_abbr(a_nom),
-                "away_logo": "",
+                "away_logo": _buscar_logo_equipo(a_nom),
                 "home_score": sh,
                 "away_score": sa,
                 "marcador": f"{sh} - {sa}",
