@@ -673,6 +673,17 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
         if "user_id" not in cols_ag:
             c.execute("ALTER TABLE agente_picks ADD COLUMN user_id INTEGER")
 
+        c.execute("""CREATE TABLE IF NOT EXISTS predicciones_congeladas (
+            fecha TEXT NOT NULL,
+            game_id TEXT NOT NULL,
+            liga TEXT,
+            partido TEXT,
+            inicio_iso TEXT,
+            card_motor_json TEXT NOT NULL,
+            veredicto_agente_json TEXT,
+            congelado_at TEXT NOT NULL,
+            PRIMARY KEY (fecha, game_id)
+        )""")
         c.execute("CREATE INDEX IF NOT EXISTS idx_odds_game ON odds_snapshots(game_id)")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_capture_id ON odds_snapshots(capture_id) WHERE capture_id IS NOT NULL")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_snap_dedup ON odds_snapshots(game_id, mercado, seleccion, COALESCE(linea, -999.0), bookmaker, captured_at_utc) WHERE mercado IS NOT NULL")
@@ -1318,8 +1329,14 @@ def registrar_jornada(fecha, partidos) -> dict:
     capturas_lote = []
     pred_at_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
+    # Plan V12: respetar partidos ya congelados en predicciones_congeladas (T-30m) para jamás sobreescribir predicciones selladas
+    congelados_ids = ids_partidos_congelados(f_str)
+
     for a in partidos:
         g = a["g"]
+        gid_s = str(g.get("id") or "")
+        if gid_s and gid_s in congelados_ids:
+            continue
         dk = g.get("dk") or {}
         if dk.get("total") is not None:
             snapshots_lote.append((
@@ -2440,6 +2457,12 @@ def registrar_picks_agente(fecha: str, res_agente: dict) -> int:
         ))
     if not lote:
         return 0
+    # Plan V12: jamás sobreescribir picks del Agente IA de partidos ya congelados (T-30m)
+    congelados_ids = ids_partidos_congelados(f_str)
+    if congelados_ids:
+        lote = [r for r in lote if str(r[1]) not in congelados_ids]
+        if not lote:
+            return 0
     guardados = 0
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -3021,3 +3044,113 @@ def obtener_picks_liquidados_partidos(fecha: str) -> dict[str, dict]:
     except Exception:
         return {}
     return mapa
+
+
+# =============================================================================
+# PLAN V12: CONGELAMIENTO INMUTABLE PRE-PARTIDO (T - 30 MIN)
+# =============================================================================
+
+def ids_partidos_congelados(fecha: str) -> set[str]:
+    """Devuelve el conjunto de game_id que ya tienen foto inmutable congelada para esa fecha."""
+    f_str = str(fecha or "").strip()
+    if not f_str:
+        return set()
+    try:
+        with _conn() as c:
+            return {
+                str(r["game_id"])
+                for r in c.execute(
+                    "SELECT game_id FROM predicciones_congeladas WHERE fecha=?",
+                    (f_str,),
+                ).fetchall()
+                if r["game_id"]
+            }
+    except Exception:
+        return set()
+
+
+def obtener_predicciones_congeladas(fecha: str) -> dict[str, dict]:
+    """Lee todas las fotos congeladas inmutables (motor + veredicto agente) para una fecha."""
+    f_str = str(fecha or "").strip()
+    if not f_str:
+        return {}
+    out: dict[str, dict] = {}
+    try:
+        with _conn() as c:
+            rows = c.execute(
+                """SELECT fecha, game_id, liga, partido, inicio_iso,
+                          card_motor_json, veredicto_agente_json, congelado_at
+                   FROM predicciones_congeladas
+                   WHERE fecha=?""",
+                (f_str,),
+            ).fetchall()
+        for r in rows:
+            gid = str(r["game_id"] or "").strip()
+            if not gid:
+                continue
+            try:
+                card_m = json.loads(r["card_motor_json"] or "{}")
+            except Exception:
+                card_m = {}
+            verd_a = None
+            if r["veredicto_agente_json"]:
+                try:
+                    verd_a = json.loads(r["veredicto_agente_json"])
+                except Exception:
+                    verd_a = None
+            out[gid] = {
+                "fecha": r["fecha"],
+                "game_id": gid,
+                "liga": r["liga"],
+                "partido": r["partido"],
+                "inicio_iso": r["inicio_iso"],
+                "card_motor": card_m,
+                "veredicto_agente": verd_a,
+                "congelado_at": r["congelado_at"],
+            }
+    except Exception:
+        return {}
+    return out
+
+
+def congelar_prediccion_partido(
+    fecha: str,
+    game_id: str,
+    card_motor: dict,
+    *,
+    veredicto_agente: dict | None = None,
+) -> bool:
+    """Sella de forma inmutable (INSERT OR IGNORE) la predicción de un partido al cruzar T-30m.
+
+    Una vez sellado un (fecha, game_id), jamás se sobrescribe su predicción ni su veredicto IA.
+    Devuelve True si se insertó el sello ahora, False si ya existía congelado previamente.
+    """
+    f_str = str(fecha or "").strip()
+    gid = str(game_id or "").strip()
+    if not f_str or not gid or not isinstance(card_motor, dict):
+        return False
+    ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    card_json = json.dumps(card_motor, ensure_ascii=False)
+    verd_json = json.dumps(veredicto_agente, ensure_ascii=False) if isinstance(veredicto_agente, dict) else None
+    try:
+        with _conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            cur = c.execute(
+                """INSERT OR IGNORE INTO predicciones_congeladas (
+                     fecha, game_id, liga, partido, inicio_iso,
+                     card_motor_json, veredicto_agente_json, congelado_at
+                   ) VALUES (?,?,?,?,?,?,?,?)""",
+                (
+                    f_str,
+                    gid,
+                    str(card_motor.get("liga") or ""),
+                    str(card_motor.get("partido") or ""),
+                    str(card_motor.get("inicio_iso") or ""),
+                    card_json,
+                    verd_json,
+                    ahora_utc,
+                ),
+            )
+            return cur.rowcount > 0
+    except Exception:
+        return False

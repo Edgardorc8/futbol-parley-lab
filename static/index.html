@@ -2021,8 +2021,13 @@
           ` : `
             <div class="card-pad" style="text-align:center;padding:34px 16px">
               <div style="font-size:24px;margin-bottom:6px">📅</div>
-              <b>No hay partidos con cuota directa publicada para este filtro o fecha.</b>
-              <div class="mut" style="margin-top:4px;font-size:12px">Prueba otro mercado, cambia de día en el calendario o selecciona "Todas las ligas".</div>
+              ${cards.length === 0 ? `
+                <b>${BUSQ ? "No se encontraron partidos que coincidan con tu búsqueda." : (LIGA_FILTRO !== "TODAS" ? `No hay partidos programados de ${esc(ligaMeta(LIGA_FILTRO).nombre)} para esta fecha.` : "No hay partidos programados para esta fecha.")}</b>
+                <div class="mut" style="margin-top:4px;font-size:12px">${BUSQ ? "Borra el filtro de búsqueda para ver la jornada completa." : "Cambia de día en el calendario o selecciona \"Todas las ligas\"."}</div>
+              ` : `
+                <b>No hay partidos con cuota directa publicada para este mercado.</b>
+                <div class="mut" style="margin-top:4px;font-size:12px">Prueba otro mercado, cambia de día en el calendario o selecciona "Todas las ligas".</div>
+              `}
             </div>
           `}
         </div>
@@ -2463,6 +2468,19 @@
             </div>
           </div>`;
       };
+
+      // Si no hay ningún partido programado para esta liga/fecha, decirlo claramente
+      if (cardsDia.length === 0) {
+        $("main-stage").innerHTML = `
+          <div class="card">
+            <div class="card-pad" style="text-align:center;padding:38px 16px">
+              <div style="font-size:24px;margin-bottom:6px">📅</div>
+              <b>${LIGA_FILTRO !== "TODAS" ? `No hay partidos programados de ${esc(ligaMeta(LIGA_FILTRO).nombre)} para esta fecha.` : "No hay partidos programados para esta fecha."}</b>
+              <div class="mut" style="margin-top:4px;font-size:12px">Cambia de día en el calendario o selecciona "Todas las ligas".</div>
+            </div>
+          </div>`;
+        return;
+      }
 
       // Si TODOS los partidos de la fecha ya terminaron, mostrar SOLO el balance de aciertos y fallos (cero picks apostables)
       if (cardsDia.length > 0 && pendDia.length === 0) {

@@ -1960,6 +1960,10 @@ def descargar_eventos_bzzoiro(
     max_edad = MAX_EDAD_FRESCURA["bzzoiro"]
     cdir = Path(cache_dir or CACHE)
     cdir.mkdir(parents=True, exist_ok=True)
+    if isinstance(fecha, str):
+        fecha = dt.datetime.strptime(fecha[:10], "%Y-%m-%d").date()
+    elif hasattr(fecha, "date") and callable(fecha.date):
+        fecha = fecha.date()
     cache_p = cdir / f"bzzoiro_{fecha:%Y%m%d}.json"
 
     def _leer_cache_bzz() -> dict | None:
@@ -2129,6 +2133,55 @@ def descargar_eventos_bzzoiro(
         }
 
 
+LOCK_PREPARTIDO_SEG = 1800.0   # Plan V12: congelamiento total 30 min antes del inicio
+KICKOFF_INICIO_SEG = 120.0     # Pitazo inicial / en juego (<= 2 min antes del inicio)
+
+
+def estado_ventana_partido(
+    inicio_iso: str | None,
+    ahora_utc: dt.datetime | None = None,
+    *,
+    completado: bool = False,
+) -> dict:
+    """Evalúa el ciclo de vida exacto de un partido (Plan V12).
+
+    - `congelado_prepartido`: True si está completado o faltan <= 30 min (`LOCK_PREPARTIDO_SEG`).
+      Desde este instante quedan congelados cuotas, bajas, modelo matemático y Agente IA.
+    - `en_juego_o_finalizado`: True si está completado o faltan <= 2 min (`KICKOFF_INICIO_SEG`).
+      Desde este instante el partido deja de ofrecerse como pick apostable nuevo.
+    """
+    if completado:
+        return {
+            "completado": True,
+            "congelado_prepartido": True,
+            "en_juego_o_finalizado": True,
+            "faltan_seg": 0.0,
+        }
+    if not inicio_iso:
+        return {
+            "completado": False,
+            "congelado_prepartido": False,
+            "en_juego_o_finalizado": False,
+            "faltan_seg": None,
+        }
+    kick_dt = _parse_iso_utc(inicio_iso)
+    if kick_dt is None:
+        return {
+            "completado": False,
+            "congelado_prepartido": False,
+            "en_juego_o_finalizado": False,
+            "faltan_seg": None,
+        }
+    now = ahora_utc or _ahora_utc()
+    faltan_seg = (kick_dt - now).total_seconds()
+    return {
+        "completado": False,
+        "congelado_prepartido": faltan_seg <= LOCK_PREPARTIDO_SEG,
+        "en_juego_o_finalizado": faltan_seg <= KICKOFF_INICIO_SEG,
+        "faltan_seg": faltan_seg,
+    }
+
+
 def calcular_ttl_adaptativo_cuotas(
     inicio_iso: str | None,
     ahora_utc: dt.datetime | None = None,
@@ -2136,24 +2189,19 @@ def calcular_ttl_adaptativo_cuotas(
     completado: bool = False,
     ttl_default: int = 900,
 ) -> tuple[int, bool]:
-    """Calcula (ttl_segundos, kickoff_locked) según el ciclo de vida real del partido (Plan V10).
+    """Calcula (ttl_segundos, kickoff_locked) según el ciclo de vida real del partido (Plan V10/V12).
 
-    - FINALIZADO o a <= 2 min del inicio (`ahora >= inicio - 120s`): `(0, True)` -> Kickoff Lock (prohibido descargar cuotas live).
-    - PRE-PARTIDO <= 1h: `180s` (3 min, ventana de alineaciones oficiales).
-    - PRE-PARTIDO <= 3h: `300s` (5 min, ventana de movimiento fuerte de cuotas).
+    - FINALIZADO o a <= 30 min del inicio (`ahora >= inicio - 1800s`): `(0, True)` -> Congelamiento Pre-Partido (prohibido cambiar cuotas).
+    - PRE-PARTIDO 1h a 30m: `180s` (3 min, captura alineaciones oficiales T-60m/T-45m).
+    - PRE-PARTIDO 3h a 1h: `300s` (5 min, ventana de movimiento fuerte de cuotas).
     - PRE-PARTIDO > 3h: `900s` (15 min).
     """
-    if completado:
+    est = estado_ventana_partido(inicio_iso, ahora_utc, completado=completado)
+    if est["congelado_prepartido"]:
         return 0, True
-    if not inicio_iso:
+    faltan_seg = est["faltan_seg"]
+    if faltan_seg is None:
         return min(int(ttl_default or 900), 900), False
-    kick_dt = _parse_iso_utc(inicio_iso)
-    if kick_dt is None:
-        return min(int(ttl_default or 900), 900), False
-    now = ahora_utc or _ahora_utc()
-    faltan_seg = (kick_dt - now).total_seconds()
-    if faltan_seg <= 120.0:
-        return 0, True
     if faltan_seg <= 3600.0:
         return 180, False
     if faltan_seg <= 10800.0:
@@ -2640,13 +2688,21 @@ def obtener_cuotas_bzzoiro(fecha, juegos):
     return {p: extraer_mapa_plano(c) for p, c in det.items() if extraer_mapa_plano(c)}
 
 
-def obtener_bajas_y_alineaciones_partido(liga: str, game_id: str, ttl: int = 1800) -> dict:
-    """Radar gratuito de bajas/lesiones y alineaciones confirmadas por partido (cacheado 30 min)."""
+def obtener_bajas_y_alineaciones_partido(liga: str, game_id: str, ttl: int = 1800, *, solo_cache: bool = False) -> dict:
+    """Radar gratuito de bajas/lesiones y alineaciones confirmadas por partido (cacheado y congelado a T-30m)."""
     out = {"bajas_local": [], "bajas_visita": [], "alineaciones_confirmadas": False}
     if not liga or not game_id:
         return out
+    url = f"{ESPN}/{liga}/summary?event={game_id}"
     try:
-        sm = http(f"{ESPN}/{liga}/summary?event={game_id}", ttl=ttl)
+        if solo_cache:
+            k = re.sub(r"[^A-Za-z0-9_]", "_", url)
+            p = CACHE / f"{k}.cache"
+            if not p.exists():
+                return out
+            sm = json.loads(p.read_text(encoding="utf-8"))
+        else:
+            sm = http(url, ttl=ttl)
     except Exception:
         return out
     if not isinstance(sm, dict):
@@ -2699,7 +2755,7 @@ def obtener_bajas_y_alineaciones_partido(liga: str, game_id: str, ttl: int = 180
 
 
 def obtener_bajas_jornada(partidos_cards: list[dict], max_workers: int = 6) -> dict[str, dict]:
-    """Consulta en paralelo y con TTL adaptativo (15m / 5m / 3m antes del inicio) las bajas y alineaciones confirmadas."""
+    """Consulta en paralelo y con TTL adaptativo (15m / 5m / 3m antes del inicio; congelado a T-30m) bajas y alineaciones."""
     now = _ahora_utc()
     pares = []
     for c in partidos_cards or []:
@@ -2709,12 +2765,15 @@ def obtener_bajas_jornada(partidos_cards: list[dict], max_workers: int = 6) -> d
         gid = str(c.get("game_id") or "").strip()
         if lg and gid:
             ttl_b, locked = calcular_ttl_adaptativo_cuotas(c.get("inicio_iso"), now, completado=False, ttl_default=900)
-            pares.append((lg, gid, 3600 if locked else max(180, ttl_b)))
+            pares.append((lg, gid, 3600 if locked else max(180, ttl_b), locked))
     if not pares:
         return {}
     out: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=min(max_workers, len(pares))) as ex:
-        futs = {gid: ex.submit(obtener_bajas_y_alineaciones_partido, lg, gid, ttl_b) for lg, gid, ttl_b in pares}
+        futs = {
+            gid: ex.submit(obtener_bajas_y_alineaciones_partido, lg, gid, ttl_b, solo_cache=locked)
+            for lg, gid, ttl_b, locked in pares
+        }
         for gid, fut in futs.items():
             try:
                 res = fut.result(timeout=6)
