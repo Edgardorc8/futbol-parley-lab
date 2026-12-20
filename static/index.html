@@ -1830,13 +1830,13 @@
         : MKT_TAB === "corners" ? "Prob. %<br><span style='font-weight:500'>-9.5 · +9.5</span>"
         : "Prob. Pick";
 
-      // Regla estricta (Opción A): mostrar SOLO partidos con cuota real directa > 1.0 en el mercado seleccionado
+      // Regla estricta (Opción A): partidos por jugar SOLO si tienen cuota real directa > 1.0; partidos ya finalizados siempre se muestran con su marcador final
       const cardsConCuota = [];
       let ocultosSinCuota = 0;
       cards.forEach(c => {
         const info = _celdaMercadoFila(c);
         const tieneCuota = info.cuota != null && Number(info.cuota) > 1.0;
-        if (tieneCuota) cardsConCuota.push({ c, info });
+        if (tieneCuota || c.completado) cardsConCuota.push({ c, info });
         else ocultosSinCuota++;
       });
 
@@ -1849,7 +1849,7 @@
 
       const filasHtml = [...grupos.entries()].map(([slug, items]) => `
         <tr class="lg-divider">
-          <td colspan="8">${ligaImg(slug, 15)} &nbsp;${esc(ligaMeta(slug).nombre)} <span class="mut" style="font-weight:500;margin-left:6px">${items.length} partidos con cuota</span></td>
+          <td colspan="8">${ligaImg(slug, 15)} &nbsp;${esc(ligaMeta(slug).nombre)} <span class="mut" style="font-weight:500;margin-left:6px">${items.length} partido${items.length === 1 ? "" : "s"}</span></td>
         </tr>
         ${items.map(({ c, info }) => {
           const rt = c.resumen_tabla || {};

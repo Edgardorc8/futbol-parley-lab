@@ -510,11 +510,16 @@ def _partidos_desde_bzzoiro(fecha) -> list[dict]:
         if not slug:
             continue
         st_raw = str(e.get("status") or "").strip().lower()
-        if st_raw in ("postponed", "canceled", "cancelled"):
+        if st_raw in ("canceled", "cancelled", "abandoned"):
             continue
         ev_dt = _parse_iso_utc(e.get("event_date"))
         if ev_dt is None:
             continue
+        if st_raw == "postponed":
+            # Algunos proveedores marcan erróneamente como 'postponed' partidos futuros con cuotas activas (ej. Chelsea vs Aston Villa)
+            if not (ev_dt > _ahora_utc() and bool(e.get("realtime_odds"))):
+                continue
+            st_raw = "notstarted"
         hora_vet = ev_dt.astimezone(VET)
         if hora_vet.date() != fecha:
             continue
