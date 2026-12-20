@@ -498,7 +498,7 @@ def _partidos_desde_bzzoiro(fecha) -> list[dict]:
     elif isinstance(fecha, dt.datetime):
         fecha = fecha.date()
     info = descargar_eventos_bzzoiro(fecha)
-    evs = info.get("results") or []
+    evs = info.get("eventos") or info.get("results") or []
     if not evs:
         return []
     out: list[dict] = []
@@ -802,7 +802,7 @@ def eventos_marcador_bzzoiro(fecha: dt.date, liga: str) -> dict[str, dict]:
         return {}
     info = descargar_eventos_bzzoiro(fecha)
     ev_map: dict[str, dict] = {}
-    for e in info.get("results") or []:
+    for e in info.get("eventos") or info.get("results") or []:
         if e.get("league_id") != lid:
             continue
         gid = str(e.get("id") or "").strip()
