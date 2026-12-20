@@ -2120,12 +2120,19 @@ def verificar_resultados() -> int:
     eventos_global: dict[str, dict] = {}
 
     for f_str, liga in pares:
+        ev_map = {}
         try:
             f = dt.date.fromisoformat(f_str)
             sb = F.http(f"{F.ESPN}/{liga}/scoreboard?dates={f:%Y%m%d}", ttl=300)
+            ev_map = _extraer_eventos_espn(sb)
         except Exception:
-            continue
-        ev_map = _extraer_eventos_espn(sb)
+            ev_map = {}
+        if not ev_map:
+            try:
+                f = dt.date.fromisoformat(f_str)
+                ev_map = F.eventos_marcador_bzzoiro(f, liga)
+            except Exception:
+                ev_map = {}
         if ev_map:
             eventos_por_liga[(f_str, liga)] = ev_map
             eventos_global.update(ev_map)

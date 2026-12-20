@@ -7,6 +7,7 @@ import re
 import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -92,6 +93,9 @@ CREDITS_FILE = CACHE / "oddsapi_credits.json"
 
 _LOCK_TABLA = threading.Lock()
 _LOCKS_CLAVE: dict[str, threading.Lock] = {}
+_ESPN_BLOCKED_UNTIL: float = 0.0
+_BZZ_ID_TO_SLUG: dict[int, str] = {v: k for k, v in BZZOIRO_LEAGUE_ID.items()}
+_BZZ_SEASON_MEM: dict[str, tuple[float, list[dict]]] = {}
 
 
 def _lock_para(clave: str) -> threading.Lock:
@@ -315,20 +319,46 @@ def extraer_mapa_plano(
     return plano
 
 
+def _es_url_espn(url: str) -> bool:
+    u = str(url or "")
+    return u.startswith(ESPN) or u.startswith(ESPN_V2) or "api.espn.com" in u
+
+
 def http(url, ttl=1800):
-    """GET con caché en disco, bloqueo por clave contra llamadas concurrentes y reintentos."""
+    """GET con caché en disco, bloqueo por clave contra llamadas concurrentes, circuit-breaker 403 ESPN y reintentos."""
+    global _ESPN_BLOCKED_UNTIL
     cache_id = re.sub(r"\W", "_", url)[-150:]
     key = CACHE / (cache_id + ".cache")
+    es_espn = _es_url_espn(url)
     with _lock_para(f"espn:{cache_id}"):
         if key.exists() and time.time() - key.stat().st_mtime < ttl:
             txt = key.read_text(encoding="utf-8")
         else:
+            if es_espn and time.monotonic() < _ESPN_BLOCKED_UNTIL:
+                if key.exists():
+                    return json.loads(key.read_text(encoding="utf-8"))
+                raise urllib.error.HTTPError(url, 403, "ESPN blocked (cooldown)", {}, None)
             txt = None
             for i in range(3):
                 try:
                     req = urllib.request.Request(url, headers=UA)
                     txt = urllib.request.urlopen(req, timeout=20).read().decode("utf-8")
+                    if es_espn:
+                        _ESPN_BLOCKED_UNTIL = 0.0
                     break
+                except urllib.error.HTTPError as e_http:
+                    if es_espn and e_http.code == 403:
+                        _ESPN_BLOCKED_UNTIL = time.monotonic() + 600.0
+                        if key.exists():
+                            txt = key.read_text(encoding="utf-8")
+                            break
+                        raise
+                    if i == 2:
+                        if key.exists():
+                            txt = key.read_text(encoding="utf-8")
+                            break
+                        raise
+                    time.sleep(2)
                 except Exception:
                     if i == 2:
                         if key.exists():
@@ -341,6 +371,452 @@ def http(url, ttl=1800):
             if txt is not None:
                 key.write_text(txt, encoding="utf-8")
         return json.loads(txt)
+
+
+def _bzz_abbr(nombre: str) -> str:
+    """Genera abreviatura limpia de 3 letras a partir del nombre del equipo."""
+    stop = {"fc", "cf", "cd", "ud", "rc", "rcd", "ac", "as", "ss", "ssc", "us", "sc", "sv", "svw", "tsg", "vfb", "vfl", "fsv", "rb", "ogc", "aj", "stade", "club", "real", "deportivo", "de", "la", "le", "les", "el", "los", "las", "olympique", "sporting", "atletico", "atlético", "borussia", "1."}
+    txt = unicodedata.normalize("NFKD", str(nombre or "")).encode("ascii", "ignore").decode("ascii")
+    toks = [re.sub(r"[^A-Za-z0-9]", "", t) for t in txt.split()]
+    toks = [t for t in toks if t]
+    signif = [t for t in toks if t.lower() not in stop and len(t) >= 2]
+    base = signif[0] if signif else (toks[0] if toks else "EQP")
+    return base[:3].upper()
+
+
+def _bzz_status_info(status: str | None, minute=None) -> tuple[str, bool]:
+    st = str(status or "").strip().lower()
+    if st in ("finished", "ft", "after_extra_time", "after_penalties"):
+        return "Finalizado", True
+    if st in ("notstarted", "scheduled", ""):
+        return "Programado", False
+    if st in ("postponed", "canceled", "cancelled", "abandoned"):
+        return "Pospuesto", False
+    if minute:
+        return f"{minute}'", False
+    return "En juego", False
+
+
+def _bzzoiro_get_json(path_or_url: str, *, api_key: str | None = None, timeout: int = 15, opener=urllib.request.urlopen) -> dict:
+    key = api_key if api_key is not None else _bzzoiro_key()
+    if not key:
+        raise RuntimeError("BZZOIRO_API_KEY no configurada")
+    url = path_or_url if path_or_url.startswith("http") else f"{BZZOIRO_API_BASE}/{path_or_url.lstrip('/')}"
+    req = urllib.request.Request(url, headers={"Authorization": f"Token {key}", "User-Agent": UA["User-Agent"]})
+    with opener(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _bzzoiro_season_id(slug: str, *, api_key: str | None = None, opener=urllib.request.urlopen) -> int | None:
+    lid = BZZOIRO_LEAGUE_ID.get(slug)
+    if not lid:
+        return None
+    cache_p = CACHE / f"bzzoiro_league_meta_{lid}.json"
+    with _lock_para(f"bzz_league:{lid}"):
+        if cache_p.exists() and (time.time() - cache_p.stat().st_mtime) < 86400:
+            try:
+                d = json.loads(cache_p.read_text(encoding="utf-8"))
+                sid = (d.get("current_season") or {}).get("id")
+                if sid:
+                    return int(sid)
+            except Exception:
+                pass
+        try:
+            d = _bzzoiro_get_json(f"leagues/{lid}/", api_key=api_key, opener=opener)
+            if isinstance(d, dict) and (d.get("current_season") or {}).get("id"):
+                cache_p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+                return int(d["current_season"]["id"])
+        except Exception:
+            if cache_p.exists():
+                try:
+                    d = json.loads(cache_p.read_text(encoding="utf-8"))
+                    sid = (d.get("current_season") or {}).get("id")
+                    if sid:
+                        return int(sid)
+                except Exception:
+                    pass
+    return None
+
+
+def _bzzoiro_season_events(slug: str, *, ttl: int = 1800, api_key: str | None = None, opener=urllib.request.urlopen) -> list[dict]:
+    """Descarga y cachea todos los partidos finalizados de la temporada actual de una liga desde Bzzoiro API v2."""
+    now_m = time.monotonic()
+    mem_hit = _BZZ_SEASON_MEM.get(slug)
+    if mem_hit and (now_m - mem_hit[0]) < min(ttl, 300):
+        return mem_hit[1]
+    sid = _bzzoiro_season_id(slug, api_key=api_key, opener=opener)
+    if not sid:
+        return []
+    cache_p = CACHE / f"bzzoiro_season_{slug}_{sid}.json"
+    with _lock_para(f"bzz_season:{slug}:{sid}"):
+        if cache_p.exists() and (time.time() - cache_p.stat().st_mtime) < ttl:
+            try:
+                evs = json.loads(cache_p.read_text(encoding="utf-8"))
+                if isinstance(evs, list):
+                    _BZZ_SEASON_MEM[slug] = (now_m, evs)
+                    return evs
+            except Exception:
+                pass
+        evs_out: list[dict] = []
+        vistos: set[str] = set()
+        next_url: str | None = f"events/?season={sid}&status=finished&limit=200"
+        for _ in range(5):
+            if not next_url:
+                break
+            try:
+                d = _bzzoiro_get_json(next_url, api_key=api_key, opener=opener)
+            except Exception:
+                break
+            for r in d.get("results") or []:
+                eid = str(r.get("id") or "")
+                if eid and eid not in vistos:
+                    vistos.add(eid)
+                    evs_out.append(r)
+            next_url = d.get("next")
+        if evs_out:
+            try:
+                cache_p.write_text(json.dumps(evs_out, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+            _BZZ_SEASON_MEM[slug] = (now_m, evs_out)
+            return evs_out
+        if cache_p.exists():
+            try:
+                evs = json.loads(cache_p.read_text(encoding="utf-8"))
+                if isinstance(evs, list):
+                    _BZZ_SEASON_MEM[slug] = (now_m, evs)
+                    return evs
+            except Exception:
+                pass
+    return []
+
+
+def _partidos_desde_bzzoiro(fecha) -> list[dict]:
+    """Respaldo oficial completo desde Bzzoiro API v2 cuando ESPN devuelve 403/vacío (ej. en VPS)."""
+    if isinstance(fecha, str):
+        fecha = dt.date.fromisoformat(fecha[:10])
+    elif isinstance(fecha, dt.datetime):
+        fecha = fecha.date()
+    info = descargar_eventos_bzzoiro(fecha)
+    evs = info.get("results") or []
+    if not evs:
+        return []
+    out: list[dict] = []
+    vistos: set[str] = set()
+    now_iso = _ahora_utc().isoformat(timespec="seconds")
+    for e in evs:
+        lid = e.get("league_id")
+        slug = _BZZ_ID_TO_SLUG.get(int(lid)) if lid is not None else None
+        if not slug:
+            continue
+        st_raw = str(e.get("status") or "").strip().lower()
+        if st_raw in ("postponed", "canceled", "cancelled"):
+            continue
+        ev_dt = _parse_iso_utc(e.get("event_date"))
+        if ev_dt is None:
+            continue
+        hora_vet = ev_dt.astimezone(VET)
+        if hora_vet.date() != fecha:
+            continue
+        eid = str(e.get("id") or "").strip()
+        if not eid or eid in vistos:
+            continue
+        vistos.add(eid)
+        h_nom = str(e.get("home_team") or "Local").strip()
+        a_nom = str(e.get("away_team") or "Visitante").strip()
+        h_abbr = _bzz_abbr(h_nom)
+        a_abbr = _bzz_abbr(a_nom)
+        est_txt, comp = _bzz_status_info(st_raw, e.get("current_minute"))
+        nombre_liga = LIGAS[slug][0]
+        g = dict(
+            id=eid,
+            bzzoiro_event_id=eid,
+            liga=slug,
+            liga_nombre=nombre_liga,
+            hora=hora_vet.strftime("%I:%M %p"),
+            inicio_iso=e.get("event_date"),
+            partido=f"{h_abbr} vs {a_abbr}",
+            estado=est_txt,
+            completado=comp,
+            marcador_home=str(e["home_score"]) if e.get("home_score") is not None else None,
+            marcador_away=str(e["away_score"]) if e.get("away_score") is not None else None,
+            fuente_partido="bzzoiro",
+            home=dict(
+                id=str(e.get("home_team_id") or ""),
+                abbr=h_abbr,
+                nombre=h_nom,
+                short_nombre=h_nom,
+                logo="",
+                record="",
+                forma="",
+            ),
+            away=dict(
+                id=str(e.get("away_team_id") or ""),
+                abbr=a_abbr,
+                nombre=a_nom,
+                short_nombre=a_nom,
+                logo="",
+                record="",
+                forma="",
+            ),
+            dk=dict(
+                total=2.5,
+                total_open=None,
+                ml_home=None,
+                ml_away=None,
+                ml_draw=None,
+                tipo_temporal_open="CUOTA_TEMPORALIDAD_DESCONOCIDA",
+                tipo_temporal_close="CUOTA_CIERRE",
+                captured_at_utc=now_iso,
+                es_ejecutable_prepartido=False,
+            ),
+        )
+        out.append(g)
+    out.sort(key=lambda x: (x.get("inicio_iso") or "", x["hora"]))
+    return out
+
+
+def _tabla_liga_desde_bzzoiro(slug: str, corte_dt: dt.datetime, solo_fecha: bool) -> tuple[dict, dict]:
+    _, def_h, def_a = LIGAS.get(slug, ("Liga", 1.55, 1.25))
+    evs = _bzzoiro_season_events(slug, ttl=1800)
+    if not evs:
+        return {}, dict(lg_home=def_h, lg_away=def_a, temporalidad="NO_VERIFICABLE")
+    equipos: dict[str, dict] = {}
+    tot_gf, tot_pj = 0.0, 0.0
+    for e in evs:
+        if e.get("home_score") is None or e.get("away_score") is None:
+            continue
+        ev_dt = _parse_iso_utc(e.get("event_date"))
+        if ev_dt is None or not _evento_terminado_antes_de_corte(ev_dt, corte_dt, solo_fecha=solo_fecha):
+            continue
+        hid = str(e.get("home_team_id") or "")
+        aid = str(e.get("away_team_id") or "")
+        if not hid or not aid:
+            continue
+        gh, ga = float(e["home_score"]), float(e["away_score"])
+        for tid, gf_i, gc_i, pts_i in (
+            (hid, gh, ga, 3 if gh > ga else (1 if gh == ga else 0)),
+            (aid, ga, gh, 3 if ga > gh else (1 if gh == ga else 0)),
+        ):
+            acc = equipos.setdefault(tid, {"pj": 0, "gf": 0.0, "gc": 0.0, "pts": 0, "rank": 0})
+            acc["pj"] += 1
+            acc["gf"] += gf_i
+            acc["gc"] += gc_i
+            acc["pts"] += pts_i
+        tot_gf += gh + ga
+        tot_pj += 2.0
+    orden = sorted(equipos.items(), key=lambda kv: (-kv[1]["pts"], -(kv[1]["gf"] - kv[1]["gc"]), -kv[1]["gf"]))
+    for pos, (tid, acc) in enumerate(orden, start=1):
+        pj = acc["pj"]
+        acc["rank"] = pos
+        acc["gf_pg"] = round(acc["gf"] / pj, 2) if pj else 0.0
+        acc["gc_pg"] = round(acc["gc"] / pj, 2) if pj else 0.0
+    if tot_pj > 0:
+        avg_g = tot_gf / tot_pj
+        lg = dict(lg_home=round(avg_g * 1.12, 2), lg_away=round(avg_g * 0.88, 2))
+    else:
+        lg = dict(lg_home=def_h, lg_away=def_a)
+    lg["temporalidad"] = "EN_VIVO_VERIFICADO"
+    lg["fuente"] = "bzzoiro"
+    lg["captured_at_utc"] = _ahora_utc().isoformat(timespec="seconds")
+    return equipos, lg
+
+
+def _ultimos5_desde_bzzoiro(slug: str, team_id: str, corte_dt: dt.datetime, solo_fecha: bool) -> list[dict]:
+    evs = _bzzoiro_season_events(slug, ttl=1800)
+    tid_s = str(team_id)
+    hechos = []
+    for e in evs:
+        if e.get("home_score") is None or e.get("away_score") is None:
+            continue
+        if str(e.get("home_team_id") or "") != tid_s and str(e.get("away_team_id") or "") != tid_s:
+            continue
+        ev_dt = _parse_iso_utc(e.get("event_date"))
+        if ev_dt is None or not _evento_terminado_antes_de_corte(ev_dt, corte_dt, solo_fecha=solo_fecha):
+            continue
+        hechos.append((ev_dt, e))
+    hechos.sort(key=lambda par: par[0])
+    out = []
+    for _, e in hechos[-5:]:
+        es_loc = str(e.get("home_team_id") or "") == tid_s
+        pf = float(e["home_score"] if es_loc else e["away_score"])
+        pa = float(e["away_score"] if es_loc else e["home_score"])
+        rival_nom = str(e.get("away_team") if es_loc else e.get("home_team") or "?")
+        out.append(dict(
+            fecha=str(e.get("event_date") or "")[:10],
+            inicio_iso=e.get("event_date"),
+            rival=_bzz_abbr(rival_nom),
+            cond="Local" if es_loc else "Visita",
+            pf=pf,
+            pa=pa,
+        ))
+    return out
+
+
+def _historial_equipo_desde_bzzoiro(slug: str, team_id: str, n: int, corte_dt: dt.datetime, solo_fecha: bool) -> dict:
+    evs = _bzzoiro_season_events(slug, ttl=1800)
+    tid_s = str(team_id)
+    hechos = []
+    for e in evs:
+        if e.get("home_score") is None or e.get("away_score") is None:
+            continue
+        if str(e.get("home_team_id") or "") != tid_s and str(e.get("away_team_id") or "") != tid_s:
+            continue
+        ev_dt = _parse_iso_utc(e.get("event_date"))
+        if ev_dt is None or not _evento_terminado_antes_de_corte(ev_dt, corte_dt, solo_fecha=solo_fecha):
+            continue
+        hechos.append((ev_dt, e))
+    hechos.sort(key=lambda par: par[0], reverse=True)
+    liga_c = LIGAS.get(slug, (slug,))[0][:3].upper()
+    todos, en_casa, fuera = [], [], []
+    for _, e in hechos:
+        es_loc = str(e.get("home_team_id") or "") == tid_s
+        h_nom = str(e.get("home_team") or "Local")
+        a_nom = str(e.get("away_team") or "Visitante")
+        hs = int(e["home_score"])
+        as_ = int(e["away_score"])
+        pf, pa = (hs, as_) if es_loc else (as_, hs)
+        rival_nom = a_nom if es_loc else h_nom
+        res = "G" if pf > pa else ("E" if pf == pa else "P")
+        item = {
+            "fecha": str(e.get("event_date") or "")[:10],
+            "rival": _bzz_abbr(rival_nom),
+            "rival_nombre": rival_nom,
+            "cond": "Local" if es_loc else "Visita",
+            "pf": pf,
+            "pa": pa,
+            "home_nombre": h_nom,
+            "away_nombre": a_nom,
+            "home_score": hs,
+            "away_score": as_,
+            "marcador": f"{hs}-{as_}",
+            "resultado": res,
+            "comp": liga_c,
+        }
+        if len(todos) < n:
+            todos.append(item)
+        if es_loc and len(en_casa) < n:
+            en_casa.append(item)
+        if (not es_loc) and len(fuera) < n:
+            fuera.append(item)
+        if len(todos) >= n and len(en_casa) >= n and len(fuera) >= n:
+            break
+    return {
+        "todos": todos,
+        "en_casa": en_casa,
+        "fuera": fuera,
+        "resumen_todos": _resumir_lista_partidos(todos),
+        "resumen_casa": _resumir_lista_partidos(en_casa),
+        "resumen_fuera": _resumir_lista_partidos(fuera),
+    }
+
+
+def _clasificacion_liga_desde_bzzoiro(slug: str) -> dict:
+    nombre_liga = LIGAS.get(slug, (slug,))[0]
+    evs = _bzzoiro_season_events(slug, ttl=1800)
+    if not evs:
+        return {"liga": slug, "liga_nombre": nombre_liga, "grupos": [], "tabla": []}
+    eqs: dict[str, dict] = {}
+    for e in evs:
+        if e.get("home_score") is None or e.get("away_score") is None:
+            continue
+        hs, as_ = int(e["home_score"]), int(e["away_score"])
+        for tid, nom, gf, gc in (
+            (str(e.get("home_team_id") or ""), str(e.get("home_team") or "?"), hs, as_),
+            (str(e.get("away_team_id") or ""), str(e.get("away_team") or "?"), as_, hs),
+        ):
+            if not tid:
+                continue
+            acc = eqs.setdefault(tid, {
+                "team_id": tid, "equipo": nom, "abbr": _bzz_abbr(nom), "logo": "",
+                "pts": 0, "pj": 0, "g": 0, "e": 0, "p": 0, "gf": 0, "gc": 0, "dg": 0,
+            })
+            acc["pj"] += 1
+            acc["gf"] += gf
+            acc["gc"] += gc
+            if gf > gc:
+                acc["g"] += 1
+                acc["pts"] += 3
+            elif gf == gc:
+                acc["e"] += 1
+                acc["pts"] += 1
+            else:
+                acc["p"] += 1
+    filas = list(eqs.values())
+    for f in filas:
+        f["dg"] = f["gf"] - f["gc"]
+    filas.sort(key=lambda x: (-x["pts"], -x["dg"], -x["gf"], x["equipo"]))
+    for pos, f in enumerate(filas, start=1):
+        f["pos"] = pos
+    return {"liga": slug, "liga_nombre": nombre_liga, "grupos": [{"nombre": nombre_liga, "filas": filas}] if filas else [], "tabla": filas}
+
+
+def _resultados_recientes_desde_bzzoiro(liga: str | None, fecha_ref: dt.date, dias: int) -> list[dict]:
+    ligas_q = [liga] if (liga and liga in LIGAS) else list(LIGAS.keys())
+    f_min = fecha_ref - dt.timedelta(days=max(1, min(14, int(dias))) - 1)
+    salida: list[dict] = []
+    vistos: set[str] = set()
+    for slug in ligas_q:
+        nombre_liga = LIGAS[slug][0]
+        for e in _bzzoiro_season_events(slug, ttl=900):
+            if e.get("home_score") is None or e.get("away_score") is None:
+                continue
+            ev_dt = _parse_iso_utc(e.get("event_date"))
+            if ev_dt is None:
+                continue
+            loc_dt = ev_dt.astimezone(VET)
+            if loc_dt.date() < f_min or loc_dt.date() > fecha_ref:
+                continue
+            gid = str(e.get("id") or "")
+            if not gid or gid in vistos:
+                continue
+            vistos.add(gid)
+            sh, sa = int(e["home_score"]), int(e["away_score"])
+            h_nom = str(e.get("home_team") or "?")
+            a_nom = str(e.get("away_team") or "?")
+            salida.append({
+                "game_id": gid,
+                "fecha": loc_dt.date().isoformat(),
+                "hora": loc_dt.strftime("%H:%M"),
+                "liga": slug,
+                "liga_nombre": nombre_liga,
+                "home": h_nom,
+                "home_abbr": _bzz_abbr(h_nom),
+                "home_logo": "",
+                "away": a_nom,
+                "away_abbr": _bzz_abbr(a_nom),
+                "away_logo": "",
+                "home_score": sh,
+                "away_score": sa,
+                "marcador": f"{sh} - {sa}",
+                "ganador": "home" if sh > sa else ("away" if sa > sh else "draw"),
+            })
+    salida.sort(key=lambda x: (x["fecha"], x["hora"]), reverse=True)
+    return salida
+
+
+def eventos_marcador_bzzoiro(fecha: dt.date, liga: str) -> dict[str, dict]:
+    """Respaldo oficial para liquidación automática (`verificar_resultados`) cuando ESPN devuelve 403."""
+    lid = BZZOIRO_LEAGUE_ID.get(liga)
+    if not lid:
+        return {}
+    info = descargar_eventos_bzzoiro(fecha)
+    ev_map: dict[str, dict] = {}
+    for e in info.get("results") or []:
+        if e.get("league_id") != lid:
+            continue
+        gid = str(e.get("id") or "").strip()
+        if not gid:
+            continue
+        est_txt, comp = _bzz_status_info(e.get("status"), e.get("current_minute"))
+        hs, as_ = e.get("home_score"), e.get("away_score")
+        marc = (int(hs), int(as_)) if (comp and hs is not None and as_ is not None) else None
+        ev_map[gid] = {
+            "completed": comp,
+            "estado_texto": str(e.get("status") or est_txt).lower(),
+            "marcador": marc,
+        }
+    return ev_map
 
 
 def am2dec(s):
@@ -410,6 +886,11 @@ def partidos(fecha):
             )
             out.append(g)
     out.sort(key=lambda x: x["hora"])
+    if not out:
+        try:
+            out = _partidos_desde_bzzoiro(fecha)
+        except Exception:
+            out = []
     return out
 
 
@@ -478,7 +959,7 @@ def tabla_liga(
     try:
         d = http(f"{ESPN_V2}/{slug}/standings", ttl=3600 * 6)
     except Exception:
-        return {}, dict(lg_home=def_h, lg_away=def_a, temporalidad="NO_VERIFICABLE")
+        return _tabla_liga_desde_bzzoiro(slug, corte_dt, solo_fecha)
 
     equipos = {}
     tot_gf, tot_pj = 0.0, 0.0
@@ -528,7 +1009,7 @@ def ultimos5(
     try:
         d = schedule_data if schedule_data is not None else http(f"{ESPN}/{slug}/teams/{team_id}/schedule", ttl=3600)
     except Exception:
-        return []
+        return _ultimos5_desde_bzzoiro(slug, str(team_id), corte_dt, solo_fecha)
     hechos = []
     for e in d.get("events", []):
         if not e["competitions"][0]["status"]["type"].get("completed"):
@@ -597,11 +1078,7 @@ def historial_equipo_detallado(
     try:
         d = http(f"{ESPN}/{slug}/teams/{team_id}/schedule", ttl=3600)
     except Exception:
-        vacio = _resumir_lista_partidos([])
-        return {
-            "todos": [], "en_casa": [], "fuera": [],
-            "resumen_todos": vacio, "resumen_casa": vacio, "resumen_fuera": vacio,
-        }
+        return _historial_equipo_desde_bzzoiro(slug, str(team_id), n, corte_dt, solo_fecha)
 
     hechos = []
     for e in d.get("events", []):
@@ -674,7 +1151,7 @@ def clasificacion_liga(slug: str) -> dict:
     try:
         d = http(f"{ESPN_V2}/{slug}/standings", ttl=3600 * 6)
     except Exception:
-        return {"liga": slug, "liga_nombre": nombre_liga, "grupos": [], "tabla": []}
+        return _clasificacion_liga_desde_bzzoiro(slug)
 
     grupos = []
     tabla_completa = []
@@ -781,6 +1258,11 @@ def resultados_recientes(
                 })
 
     salida.sort(key=lambda x: (x["fecha"], x["hora"]), reverse=True)
+    if not salida:
+        try:
+            salida = _resultados_recientes_desde_bzzoiro(liga, ref, dias)
+        except Exception:
+            salida = []
     return salida
 
 
