@@ -563,10 +563,10 @@ def _construir_dossier_jornada(
     import fuentes as F
     ahora_utc = F._ahora_utc()
     cards = centro.get("partidos_cards") or []
-    # Excluir partidos ya finalizados o en juego (Kickoff Lock): jamás volver a predecir ni "evitar" a toro pasado
+    # Plan V12: excluir partidos ya finalizados o congelados (<= 30 min antes del inicio) para jamás re-analizarlos ni cambiar predicciones
     cards_pre = []
     for c in cards:
-        if c.get("completado"):
+        if c.get("completado") or c.get("congelado_prepartido"):
             continue
         ini_iso = c.get("inicio_iso")
         if ini_iso:
@@ -1020,9 +1020,10 @@ def generar_picks_agente(
     bajas_por_partido: dict[str, dict] | None = None,
     agente_hist: dict | None = None,
     memoria_sistema: dict | None = None,
+    congelados_por_gid: dict[str, dict] | None = None,
     on_progress=None,
 ) -> dict:
-    """Genera análisis y picks verificados con LLMRouter + Consejo de 2 Agentes + guardrail estricto."""
+    """Genera análisis y picks verificados con LLMRouter + Consejo de 2 Agentes + guardrail estricto + congelamiento V12."""
     t_ini = time.perf_counter()
     modo_norm = str(modo or _leer_env("AGENTE_MODO", "consenso")).lower().strip()
     if modo_norm not in MODOS_AGENTE:
@@ -1047,25 +1048,37 @@ def generar_picks_agente(
     )
 
     if not catalogo:
+        solo_cong = integrar_veredictos_congelados(None, congelados_por_gid, centro=centro, liga=liga)
+        if solo_cong and solo_cong.get("ok"):
+            return solo_cong
+        hay_cards_lg = any(
+            (liga == "TODAS" or c.get("liga") == liga)
+            for c in (centro.get("partidos_cards") or [])
+        )
+        motivo_v = (
+            "Todos los partidos de esta fecha/liga ya entraron en la ventana de cierre (30 min antes del inicio) o finalizaron."
+            if hay_cards_lg
+            else "No hay partidos con cuotas directas disponibles para analizar en esta fecha o liga."
+        )
         return {
             "ok": False,
-            "motivo": "No hay partidos con cuotas directas disponibles para analizar en esta fecha o liga.",
+            "motivo": motivo_v,
             "selecciones": [],
             "combinada_ia": None,
             "pick_estrella": None,
             "alertas_trampa": [],
         }
 
-    # Caché inteligente V11 por huella real de cuotas (paso 0.05) + bajas + alineaciones + partidos pre-partido
+    # Caché inteligente V12 por huella real de cuotas (paso 0.05) + bajas + alineaciones + partidos abiertos (>30m)
     fp_jornada = calcular_fingerprint_jornada(dossier, catalogo)
-    sig_raw = f"v11|{dossier['fecha']}|{liga}|{perf_norm}|{modo_norm}|{instr_limpia}|{fp_jornada}"
+    sig_raw = f"v12|{dossier['fecha']}|{liga}|{perf_norm}|{modo_norm}|{instr_limpia}|{fp_jornada}"
     cache_id = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()[:16]
     cache_p = CACHE_DIR / f"agente_ia_{cache_id}.json"
     if not refrescar and cache_p.exists() and (time.time() - cache_p.stat().st_mtime) < ttl_seg:
         try:
             cached = json.loads(cache_p.read_text(encoding="utf-8"))
             cached["from_cache"] = True
-            return cached
+            return integrar_veredictos_congelados(cached, congelados_por_gid, centro=centro, liga=liga) or cached
         except Exception:
             pass
 
@@ -1626,7 +1639,7 @@ DATOS REALES DE LA JORNADA:
 
     resultado = {
         "ok": True,
-        "version": "v11",
+        "version": "v12",
         "fingerprint": fp_jornada,
         "fecha": dossier["fecha"],
         "liga": liga,
@@ -1653,7 +1666,7 @@ DATOS REALES DE LA JORNADA:
         cache_p.write_text(json.dumps(resultado, ensure_ascii=False), encoding="utf-8")
     except Exception:
         pass
-    return resultado
+    return integrar_veredictos_congelados(resultado, congelados_por_gid, centro=centro, liga=liga) or resultado
 
 
 def fusionar_resultados_agente(resultados: list[dict]) -> dict | None:
@@ -1741,7 +1754,7 @@ def fusionar_resultados_agente(resultados: list[dict]) -> dict | None:
     base0 = dict(validos[0])
     base0.update({
         "ok": True,
-        "version": "v11",
+        "version": "v12",
         "fingerprints_por_liga": fps_por_liga,
         "liga": "TODAS" if len(ligas_cubiertas) > 1 or "TODAS" in ligas_cubiertas else ligas_cubiertas[0],
         "ligas_analizadas": ligas_cubiertas,
@@ -1783,7 +1796,7 @@ def obtener_cache_agente_reciente(
                     continue
                 if str(data.get("fecha") or "") != str(fecha):
                     continue
-                if data.get("version") != "v11":
+                if data.get("version") != "v12":
                     continue
                 if str(data.get("perfil") or "seguro") != str(perfil):
                     continue
@@ -1804,3 +1817,152 @@ def obtener_cache_agente_reciente(
         return None
     hallados.sort(key=lambda x: -x[0])
     return fusionar_resultados_agente([d for _, d in hallados])
+
+
+def integrar_veredictos_congelados(
+    res_agente: dict | None,
+    congelados_por_gid: dict[str, dict] | None,
+    *,
+    centro: dict | None = None,
+    liga: str = "TODAS",
+) -> dict | None:
+    """Plan V12: inyecta e inmutabiliza los veredictos IA ya congelados (T-30m) dentro del bloque del Agente.
+
+    - Un partido con veredicto congelado conserva EXACTAMENTE ese veredicto (pick_oficial, evitar, por_mercado).
+    - Partidos ya iniciados o finalizados se preservan en `por_partido` (consulta), pero no se ofrecen en picks activos.
+    - Si todos los partidos de la liga están en ventana congelada T-30m..T-2m, devuelve sus veredictos sin llamar al LLM.
+    """
+    if not isinstance(congelados_por_gid, dict) or not congelados_por_gid:
+        return res_agente
+
+    cards_idx = {
+        str(c.get("game_id") or "").strip(): c
+        for c in ((centro or {}).get("partidos_cards") or [])
+        if c.get("game_id")
+    }
+    verds_validos: list[tuple[str, dict, bool]] = []
+    for gid, snap in congelados_por_gid.items():
+        if not isinstance(snap, dict):
+            continue
+        verd = snap.get("veredicto_agente")
+        if not isinstance(verd, dict) or not verd.get("partido"):
+            continue
+        lg_v = str(verd.get("liga") or snap.get("liga") or "")
+        if liga and liga != "TODAS" and lg_v != liga:
+            continue
+        card_c = cards_idx.get(str(gid))
+        en_juego_o_fin = bool(card_c and (card_c.get("completado") or card_c.get("en_juego_o_finalizado")))
+        verds_validos.append((str(gid), dict(verd), en_juego_o_fin))
+
+    if not verds_validos:
+        return res_agente
+
+    activos_cong = [(g, v) for g, v, ejf in verds_validos if not ejf]
+    if not isinstance(res_agente, dict) or not res_agente.get("ok"):
+        if not activos_cong:
+            return res_agente
+        base = {
+            "ok": True,
+            "version": "v12",
+            "fecha": (centro or {}).get("fecha") or "",
+            "liga": liga,
+            "perfil": "seguro",
+            "modo": "consenso",
+            "instruccion": "",
+            "from_cache": True,
+            "resumen_jornada": "Selecciones congeladas previas al cierre de 30 minutos antes del inicio.",
+            "pick_estrella": None,
+            "combinada_ia": None,
+            "combinada_alt_ia": None,
+            "picks_oficiales": [],
+            "selecciones": [],
+            "por_mercado": {k: [] for k in ("1X2", "OU25", "GOLES", "BTTS", "DO_SE", "HANDICAP", "CORNERS", "TARJETAS")},
+            "por_partido": {},
+            "alertas_trampa": [],
+        }
+    else:
+        base = dict(res_agente)
+        base["por_partido"] = dict(res_agente.get("por_partido") or {})
+        base["picks_oficiales"] = list(res_agente.get("picks_oficiales") or [])
+        base["selecciones"] = list(res_agente.get("selecciones") or [])
+        base["alertas_trampa"] = list(res_agente.get("alertas_trampa") or [])
+        base["por_mercado"] = {
+            k: list((res_agente.get("por_mercado") or {}).get(k) or [])
+            for k in ("1X2", "OU25", "GOLES", "BTTS", "DO_SE", "HANDICAP", "CORNERS", "TARJETAS")
+        }
+
+    # Siempre conservar por_partido congelado (inmutable)
+    for gid, verd, _ in verds_validos:
+        base["por_partido"][gid] = verd
+
+    if not activos_cong:
+        return base
+
+    import centro_pronosticos as CP
+
+    picks_map = {str(p.get("partido") or "").strip().upper(): p for p in base["picks_oficiales"] if p.get("partido")}
+    sels_map = {str(s.get("partido") or "").strip().upper(): s for s in base["selecciones"] if s.get("partido")}
+    trampas_map = {str(a.get("partido") or "").strip().upper(): a for a in base["alertas_trampa"] if a.get("partido")}
+    claves_m = ("1X2", "OU25", "GOLES", "BTTS", "DO_SE", "HANDICAP", "CORNERS", "TARJETAS")
+    por_mkt_map = {
+        k: {str(it.get("partido") or "").strip().upper(): it for it in base["por_mercado"].get(k) or [] if it.get("partido")}
+        for k in claves_m
+    }
+
+    for _, verd in activos_cong:
+        p_up = str(verd.get("partido") or "").strip().upper()
+        if not p_up:
+            continue
+        if verd.get("evitar"):
+            picks_map.pop(p_up, None)
+            sels_map.pop(p_up, None)
+            for k in claves_m:
+                por_mkt_map[k].pop(p_up, None)
+            trampas_map[p_up] = {"partido": verd.get("partido"), "motivo": verd.get("motivo_evitar") or "Partido evitado en cierre pre-partido."}
+        else:
+            trampas_map.pop(p_up, None)
+            po = verd.get("pick_oficial")
+            if isinstance(po, dict) and po.get("partido"):
+                picks_map[p_up] = dict(po)
+                sels_map[p_up] = dict(po)
+            for opt in verd.get("mercados") or []:
+                if not isinstance(opt, dict) or opt.get("veredicto_conjunto") == "DESCARTADO":
+                    continue
+                bkt = opt.get("tipo_apuesta") or CP.tipo_apuesta_bucket(opt.get("mercado"))
+                dests = [bkt] + (["GOLES"] if bkt in ("OU25", "GOLES_OTROS") else [])
+                for bd in dests:
+                    if bd in por_mkt_map:
+                        prev = por_mkt_map[bd].get(p_up)
+                        if prev is None or (opt.get("es_pick_oficial") and not prev.get("es_pick_oficial")):
+                            por_mkt_map[bd][p_up] = dict(opt)
+
+    picks_ord = sorted(picks_map.values(), key=lambda x: -(float(x.get("probabilidad") or 0.0)))
+    sels_ord = sorted(sels_map.values(), key=lambda x: -(float(x.get("probabilidad") or 0.0)))
+    base["picks_oficiales"] = picks_ord
+    base["selecciones"] = sels_ord
+    base["alertas_trampa"] = list(trampas_map.values())[:6]
+    base["por_mercado"] = {
+        k: sorted(
+            por_mkt_map[k].values(),
+            key=lambda x: (0 if x.get("es_pick_oficial") else 1, -(float(x.get("probabilidad") or 0.0))),
+        )
+        for k in claves_m
+    }
+    pe = base.get("pick_estrella")
+    if not pe or str(pe.get("partido") or "").strip().upper() not in picks_map:
+        base["pick_estrella"] = picks_ord[0] if picks_ord else None
+
+    if (not base.get("combinada_ia") or len((base.get("combinada_ia") or {}).get("piernas") or []) < 2) and len(picks_ord) >= 2:
+        pts = picks_ord[:3]
+        ct, pc = 1.0, 1.0
+        for pt in pts:
+            ct *= float(pt["cuota_ejecutable"])
+            pc *= float(pt["probabilidad"])
+        base["combinada_ia"] = {
+            "titulo": "Combinada Recomendada",
+            "razon": "Selecciones concordantes con el análisis congelado de la jornada.",
+            "cuota_total": round(ct, 2),
+            "probabilidad_conjunta": round(pc, 4),
+            "piernas": pts,
+        }
+    return base

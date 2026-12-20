@@ -4,10 +4,13 @@ Reutiliza las salidas reales de main.py, fuentes.py, motor.py y gestion_riesgo.p
 """
 from __future__ import annotations
 
+import copy
+import datetime as dt
 import math
 import time
 
 import enriquecimiento_api as EA
+import fuentes as F
 import motor as M
 
 _HIST_MKT_CACHE: dict = {"ts": 0.0, "mapa": {}}
@@ -1008,11 +1011,11 @@ def _prioridad_mercado_partido(s_view: dict) -> tuple:
     orden_cat = {"EXCELENTE": 0, "BUENA": 1, "INTERESANTE": 2, "DESCARTADA": 3}
     orden_coh = {"COHERENTE": 0, "COHERENCIA PARCIAL": 1, "CONTRADICCIÓN QUE REQUIERE REVISIÓN": 2, "NO EVALUABLE": 3}
     return (
-        0 if s_view["autorizado_operativamente"] else 1,
-        orden_cat.get(s_view["clasificacion"], 3),
-        orden_coh.get(s_view["coherencia"]["estado"], 3),
-        -(float(s_view["ev_real"]) if s_view["ev_real"] is not None else -99.0),
-        -(float(s_view["probabilidad"]) if s_view["probabilidad"] is not None else 0.0),
+        0 if s_view.get("autorizado_operativamente") else 1,
+        orden_cat.get(s_view.get("clasificacion"), 3),
+        orden_coh.get((s_view.get("coherencia") or {}).get("estado"), 3),
+        -(float(s_view["ev_real"]) if s_view.get("ev_real") is not None else -99.0),
+        -(float(s_view["probabilidad"]) if s_view.get("probabilidad") is not None else 0.0),
     )
 
 
@@ -1291,7 +1294,7 @@ def construir_bloque_por_mercado(
     bloque: dict[str, list[dict]] = {k: [] for k in claves}
 
     for card in tarjetas_partidos or []:
-        if card.get("completado"):
+        if card.get("completado") or card.get("en_juego_o_finalizado"):
             continue
         pd = card.get("pick_duro") if isinstance(card.get("pick_duro"), dict) and card["pick_duro"].get("disponible") else None
         ap = card.get("analisis_previo") or {}
@@ -1540,16 +1543,50 @@ def construir_centro_pronosticos(
     riesgo: dict,
     *,
     memoria_sistema: dict | None = None,
+    congelados_por_gid: dict[str, dict] | None = None,
+    ahora_utc: dt.datetime | None = None,
 ) -> dict:
-    """Genera tarjetas de partidos con análisis simple, PICK DURO, COMBINADA 1/2 y compatibilidad B7."""
+    """Genera tarjetas de partidos con análisis simple, PICK DURO, COMBINADA 1/2 y congelamiento V12 (T-30m)."""
     tarjetas_partidos = []
     oportunidades = []
     candidatas_pronostico = []
     picks_duros_partidos = []
     mem_v9 = memoria_sistema if isinstance(memoria_sistema, dict) else _obtener_memoria_motor()
+    cong_map = congelados_por_gid if isinstance(congelados_por_gid, dict) else {}
+    now_ref = ahora_utc or F._ahora_utc()
 
     for a in analisis or []:
         g = a.get("g") or {}
+        gid_str = str(g.get("id") or "").strip()
+        est_v = F.estado_ventana_partido(g.get("inicio_iso"), now_ref, completado=bool(g.get("completado")))
+        congelado_pre = bool(est_v["congelado_prepartido"])
+        en_juego_o_fin = bool(est_v["en_juego_o_finalizado"])
+
+        # Plan V12: si existe foto inmutable congelada (T-30m), servir EXACTAMENTE esa predicción sin recalcularla
+        snap = cong_map.get(gid_str) if gid_str else None
+        if isinstance(snap, dict) and isinstance(snap.get("card_motor"), dict) and snap["card_motor"].get("game_id"):
+            card_f = copy.deepcopy(snap["card_motor"])
+            # Actualizar únicamente estado/marcador real del partido (nunca cuotas, probabilidades ni pick_duro)
+            card_f["estado"] = g.get("estado", card_f.get("estado"))
+            card_f["hora"] = g.get("hora", card_f.get("hora"))
+            card_f["completado"] = bool(g.get("completado"))
+            card_f["marcador_home"] = g.get("marcador_home")
+            card_f["marcador_away"] = g.get("marcador_away")
+            card_f["congelado_prepartido"] = True
+            card_f["en_juego_o_finalizado"] = en_juego_o_fin
+            card_f["congelado_at"] = snap.get("congelado_at")
+            if not en_juego_o_fin:
+                for m_f in card_f.get("mercados") or []:
+                    if m_f.get("tiene_valor_real"):
+                        oportunidades.append(m_f)
+                    if _es_candidata_pronostico(m_f) and float(m_f.get("probabilidad") or 0.0) >= 0.35:
+                        candidatas_pronostico.append(m_f)
+                pd_f = card_f.get("pick_duro") or {}
+                if pd_f.get("disponible"):
+                    picks_duros_partidos.append(pd_f)
+            tarjetas_partidos.append(card_f)
+            continue
+
         try:
             enriq = EA.enriquecer_partido(a)
         except Exception:
@@ -1621,7 +1658,7 @@ def construir_centro_pronosticos(
         a_nom_d = (g.get("away") or {}).get("nombre") or ""
         mercados_eval = deduplicar_mercados_equivalentes(mercados_eval, h_nom_d, a_nom_d)
         mercados_eval.sort(key=_prioridad_mercado_partido)
-        es_partido_fin = bool(g.get("completado"))
+        es_partido_fin = bool(g.get("completado")) or en_juego_o_fin
         if not es_partido_fin:
             for m_dedup in mercados_eval:
                 if m_dedup.get("tiene_valor_real"):
@@ -1722,6 +1759,8 @@ def construir_centro_pronosticos(
             "contexto_bzzoiro": a.get("contexto_bzzoiro") or {},
             "contexto_ampliado": ctx_amp,
             "completado": bool(g.get("completado")),
+            "congelado_prepartido": congelado_pre,
+            "en_juego_o_finalizado": en_juego_o_fin,
             "marcador_home": g.get("marcador_home"),
             "marcador_away": g.get("marcador_away"),
             "resumen_tabla": resumen_tabla,

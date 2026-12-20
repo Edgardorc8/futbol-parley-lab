@@ -103,6 +103,14 @@ def _correr(fecha, bankroll: float | None = None):
         if res["partidos"]:
             EX.generar_excel(res["partidos"], fecha, path)
             H.registrar_jornada(fecha, res["partidos"])
+            if not _es_entorno_test():
+                try:
+                    riesgo_bg = _construir_resumen_riesgo(fecha, banca, res["partidos"])
+                    mem_bg = _obtener_memoria_jornada(fecha, res["partidos"])
+                    ag_bg = AI.obtener_cache_agente_reciente(f_str)
+                    _construir_centro_congelado(fecha, res["partidos"], riesgo_bg, mem_bg, agente_cache=ag_bg, sellar=True)
+                except Exception:
+                    pass
         CACHE[f_str] = dict(
             res=res,
             path=str(path),
@@ -820,6 +828,46 @@ def _adjuntar_picks_liquidados(centro: dict, f: dt.date) -> None:
             c["pick_liquidado"] = liq_map[gid]
 
 
+def _construir_centro_congelado(
+    f: dt.date,
+    partidos: list[dict],
+    riesgo: dict,
+    mem_v9: dict | None,
+    *,
+    agente_cache: dict | None = None,
+    sellar: bool = True,
+) -> tuple[dict, dict[str, dict]]:
+    """Construye el Centro de Pronósticos aplicando Congelamiento Inmutable Pre-Partido (Plan V12, T-30m)."""
+    f_str = str(f)
+    try:
+        congelados = H.obtener_predicciones_congeladas(f_str)
+    except Exception:
+        congelados = {}
+    centro = CP.construir_centro_pronosticos(
+        partidos,
+        riesgo,
+        memoria_sistema=mem_v9,
+        congelados_por_gid=congelados,
+    )
+    if sellar:
+        por_part_ag = (agente_cache or {}).get("por_partido") or {}
+        for card in centro.get("partidos_cards") or []:
+            gid = str(card.get("game_id") or "").strip()
+            if not gid or gid in congelados or card.get("completado"):
+                continue
+            if card.get("congelado_prepartido"):
+                verd_ag = por_part_ag.get(gid) if isinstance(por_part_ag, dict) else None
+                if H.congelar_prediccion_partido(f_str, gid, card, veredicto_agente=verd_ag):
+                    congelados[gid] = {
+                        "fecha": f_str,
+                        "game_id": gid,
+                        "card_motor": card,
+                        "veredicto_agente": verd_ag,
+                    }
+    _adjuntar_picks_liquidados(centro, f)
+    return centro, congelados
+
+
 @app.get("/api/partido/{game_id}")
 def api_detalle_partido(game_id: str, fecha: str = None):
     """Vista dedicada completa de un partido: últimos 6 global/casa/fuera, tabla de liga, mercados, H2H y clima."""
@@ -830,8 +878,8 @@ def api_detalle_partido(game_id: str, fecha: str = None):
     partidos = d["res"].get("partidos") or []
     riesgo = _construir_resumen_riesgo(f, banca, partidos)
     mem_v9 = _obtener_memoria_jornada(f, partidos)
-    centro = CP.construir_centro_pronosticos(partidos, riesgo, memoria_sistema=mem_v9)
-    _adjuntar_picks_liquidados(centro, f)
+    ag_cache = None if _es_entorno_test() else AI.obtener_cache_agente_reciente(str(f))
+    centro, _ = _construir_centro_congelado(f, partidos, riesgo, mem_v9, agente_cache=ag_cache, sellar=True)
 
     card = next((c for c in centro.get("partidos_cards") or [] if str(c.get("game_id")) == str(game_id)), None)
     if card is None:
@@ -1014,7 +1062,8 @@ def api_agente_picks(datos: dict = Body(default={})):
         partidos = d["res"].get("partidos") or []
         riesgo = _construir_resumen_riesgo(f, banca, partidos)
         mem_v9 = _obtener_memoria_jornada(f, partidos)
-        centro = CP.construir_centro_pronosticos(partidos, riesgo, memoria_sistema=mem_v9)
+        ag_prev = None if _es_entorno_test() else AI.obtener_cache_agente_reciente(str(f))
+        centro, congelados = _construir_centro_congelado(f, partidos, riesgo, mem_v9, agente_cache=ag_prev, sellar=True)
         centro["fecha"] = str(f)
         try:
             hist_res = H.resumen(incluir_bloqueados=False)
@@ -1043,6 +1092,7 @@ def api_agente_picks(datos: dict = Body(default={})):
             bajas_por_partido=bajas_map,
             agente_hist=agente_hist,
             memoria_sistema=mem_v9,
+            congelados_por_gid=congelados,
             on_progress=_cb_prog,
         )
         dur_tot = round(time.perf_counter() - t_total_ini, 1)
@@ -1094,9 +1144,10 @@ def api_centro_pronosticos(fecha: str = None, refrescar: bool = False):
     partidos = d["res"].get("partidos") or []
     riesgo = _construir_resumen_riesgo(f, banca, partidos)
     mem_v9 = _obtener_memoria_jornada(f, partidos)
-    centro = CP.construir_centro_pronosticos(partidos, riesgo, memoria_sistema=mem_v9)
-    _adjuntar_picks_liquidados(centro, f)
     agente_cache = None if _es_entorno_test() else AI.obtener_cache_agente_reciente(str(f))
+    centro, congelados = _construir_centro_congelado(f, partidos, riesgo, mem_v9, agente_cache=agente_cache, sellar=True)
+    if not _es_entorno_test() and congelados:
+        agente_cache = AI.integrar_veredictos_congelados(agente_cache, congelados, centro=centro)
     return {
         "fecha": str(f),
         "actualizado": d["hora"],
@@ -1254,7 +1305,7 @@ def _reanalizar_agente_bg_si_cambio(fecha_hoy: dt.date, banca: float) -> bool:
         return False
     riesgo = _construir_resumen_riesgo(fecha_hoy, banca, partidos)
     mem_v9 = _obtener_memoria_jornada(fecha_hoy, partidos)
-    centro = CP.construir_centro_pronosticos(partidos, riesgo, memoria_sistema=mem_v9)
+    centro, congelados = _construir_centro_congelado(fecha_hoy, partidos, riesgo, mem_v9, agente_cache=cached_ag, sellar=True)
     centro["fecha"] = f_str
     try:
         bajas_map = F.obtener_bajas_jornada(centro.get("partidos_cards") or [])
@@ -1305,6 +1356,7 @@ def _reanalizar_agente_bg_si_cambio(fecha_hoy: dt.date, banca: float) -> bool:
                 bajas_por_partido=bajas_map,
                 agente_hist=ag_hist,
                 memoria_sistema=mem_v9,
+                congelados_por_gid=congelados,
             )
             if res_bg.get("ok"):
                 try:
