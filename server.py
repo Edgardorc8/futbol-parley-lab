@@ -4,6 +4,7 @@ import csv
 import datetime as dt
 import hmac
 import io
+import json
 import os
 import sqlite3
 import statistics
@@ -26,6 +27,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 import agente_ia as AI
 import auth_service as AUTH
 import billing_admin_service as BILL
+import catalogo_ligas as CL
 import centro_pronosticos as CP
 import diagnostico as D
 import excel as EX
@@ -34,6 +36,7 @@ import gestion_riesgo as GR
 import historial as H
 import main as P
 import observacion_operativa as OO
+import referral_service as REF
 
 app = FastAPI(title="Fútbol Parley Lab V3")
 CACHE: dict[str, dict] = {}
@@ -581,6 +584,7 @@ def api_auth_register(payload: dict = Body(...)):
             telefono=payload.get("telefono") or "",
             plan_solicitado=str(payload.get("plan_solicitado") or "basico").strip().lower(),
             bankroll_inicial=float(payload.get("bankroll") or 100.0),
+            referral_code=str(payload.get("referral_code") or "").strip(),
         )
         return {
             "ok": True,
@@ -694,10 +698,71 @@ def api_billing_report_payment(payload: dict = Body(...), user: dict = Depends(g
             comprobante_nota=str(payload.get("comprobante_nota") or ""),
             dias_solicitados=int(payload.get("dias_solicitados") or 30),
             addons_solicitados=payload.get("addons_solicitados") or [],
+            aplicar_descuento_referidos=bool(payload.get("aplicar_descuento_referidos", True)),
         )
         return {"ok": True, "payment": pr}
     except (TypeError, ValueError) as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/api/referrals/me")
+def api_referrals_me(user: dict = Depends(get_current_user)):
+    """Devuelve código único, estadísticas de referidos y rebaja disponible del usuario."""
+    return {"ok": True, **REF.resumen_referidos_usuario(int(user["id"]))}
+
+
+@app.post("/api/referrals/validate")
+def api_referrals_validate(payload: dict = Body(...)):
+    """Valida en vivo un código de referido antes del registro."""
+    return REF.validar_codigo_referido(str((payload or {}).get("code") or ""))
+
+
+@app.get("/api/admin/referrals")
+def api_admin_referrals(admin: dict = Depends(require_admin)):
+    return {"ok": True, **REF.resumen_referidos_admin()}
+
+
+@app.patch("/api/admin/referrals/config")
+def api_admin_referrals_config(payload: dict = Body(...), admin: dict = Depends(require_admin)):
+    try:
+        cfg = REF.actualizar_config_referidos_admin(
+            admin["id"],
+            reward_pct=payload.get("reward_pct"),
+            welcome_pct=payload.get("welcome_pct"),
+            max_discount_pct=payload.get("max_discount_pct"),
+        )
+        return {"ok": True, "config": cfg}
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.patch("/api/admin/plans/{plan_code}")
+def api_admin_update_plan(plan_code: str, payload: dict = Body(...), admin: dict = Depends(require_admin)):
+    """Permite al administrador ajustar precio, cuota de Chat IA y ligas permitidas por plan sin tocar código."""
+    try:
+        res = BILL.actualizar_plan_admin(
+            admin["id"],
+            plan_code,
+            nombre=payload.get("nombre"),
+            precio_mensual_usd=payload.get("precio_mensual_usd"),
+            ai_monthly_limit=payload.get("ai_monthly_limit"),
+            ligas_permitidas=payload.get("ligas_permitidas"),
+        )
+        return {"ok": True, **res}
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/config/ligas")
+def api_config_ligas(user: dict = Depends(require_active_subscription)):
+    """Devuelve ÚNICAMENTE las ligas habilitadas para el plan del usuario (sin mostrar ligas bloqueadas)."""
+    permitidas = CL.resolver_ligas_permitidas_usuario(user)
+    ligas_visibles = [x for x in CL.ligas_activas() if x["slug"] in permitidas]
+    return {
+        "ok": True,
+        "plan_code": (user.get("subscription") or {}).get("plan_code") or "basico",
+        "ligas": ligas_visibles,
+    }
 
 
 @app.get("/api/billing/my_payments")
@@ -799,6 +864,51 @@ def api_admin_audit(limit: int = 100, admin: dict = Depends(require_admin)):
     return {"ok": True, "logs": BILL.listar_auditoria_admin(limit=limit)}
 
 
+def _filtrar_partidos_usuario(partidos: list[dict], user: dict) -> list[dict]:
+    permitidas = CL.resolver_ligas_permitidas_usuario(user)
+    return [a for a in (partidos or []) if str((a.get("g") or {}).get("liga") or "") in permitidas]
+
+
+def _filtrar_agente_por_ligas(agente_cache: dict | None, permitidas: set[str]) -> dict | None:
+    if not isinstance(agente_cache, dict) or not agente_cache.get("ok"):
+        return agente_cache
+    if len(permitidas) >= len(F.LIGAS):
+        return agente_cache
+    out = dict(agente_cache)
+    picks_f = [p for p in (agente_cache.get("picks_oficiales") or []) if str(p.get("liga") or "") in permitidas]
+    sels_f = [s for s in (agente_cache.get("selecciones") or []) if str(s.get("liga") or "") in permitidas]
+    por_part_f = {
+        gid: ent for gid, ent in (agente_cache.get("por_partido") or {}).items()
+        if str(ent.get("liga") or "") in permitidas
+    }
+    por_mkt_f = {
+        k: [it for it in (arr or []) if str(it.get("liga") or "") in permitidas]
+        for k, arr in (agente_cache.get("por_mercado") or {}).items()
+    }
+    partidos_ok = {str(ent.get("partido") or "").strip().upper() for ent in por_part_f.values()}
+    trampas_f = [t for t in (agente_cache.get("alertas_trampa") or []) if str(t.get("partido") or "").strip().upper() in partidos_ok]
+    pe = agente_cache.get("pick_estrella")
+    if not pe or str(pe.get("liga") or "") not in permitidas:
+        pe = picks_f[0] if picks_f else None
+    comb1 = agente_cache.get("combinada_ia")
+    if comb1 and any(str(pt.get("liga") or "") not in permitidas for pt in (comb1.get("piernas") or [])):
+        comb1 = None
+    comb2 = agente_cache.get("combinada_alt_ia")
+    if comb2 and any(str(pt.get("liga") or "") not in permitidas for pt in (comb2.get("piernas") or [])):
+        comb2 = None
+    out.update({
+        "pick_estrella": pe,
+        "combinada_ia": comb1,
+        "combinada_alt_ia": comb2,
+        "picks_oficiales": picks_f,
+        "selecciones": sels_f,
+        "por_partido": por_part_f,
+        "por_mercado": por_mkt_f,
+        "alertas_trampa": trampas_f,
+    })
+    return out
+
+
 @app.get("/api/jornada")
 def jornada(fecha: str = None, refrescar: bool = False, user: dict = Depends(require_active_subscription)):
     f = _fecha(fecha)
@@ -809,6 +919,7 @@ def jornada(fecha: str = None, refrescar: bool = False, user: dict = Depends(req
     res_user = _personalizar_res_para_usuario(
         d["res"], f, user["id"], banca, cache_bankroll=float(d.get("bankroll") or 100.0)
     )
+    res_user = dict(res_user, partidos=_filtrar_partidos_usuario(res_user.get("partidos") or [], user))
     riesgo = _construir_resumen_riesgo(f, banca, res_user.get("partidos") or [], user_id=user["id"])
     return dict(
         actualizado=d["hora"],
@@ -1138,7 +1249,7 @@ def api_post_ticket(datos: dict = Body(...), user: dict = Depends(require_active
     if not isinstance(patas_in, list) or len(patas_in) < 1:
         raise HTTPException(400, "Debes incluir al menos 1 selección válida para registrar la jugada.")
 
-    partidos_res = d["res"].get("partidos") or []
+    partidos_res = _filtrar_partidos_usuario(d["res"].get("partidos") or [], user)
     patas_verificadas = []
     partidos_vistos: set[str] = set()
     cuota_total_backend = 1.0
@@ -1304,7 +1415,7 @@ def api_detalle_partido(game_id: str, fecha: str = None, user: dict = Depends(re
     res_user = _personalizar_res_para_usuario(
         d["res"], f, uid, banca, cache_bankroll=float(d.get("bankroll") or 100.0)
     )
-    partidos = res_user.get("partidos") or []
+    partidos = _filtrar_partidos_usuario(res_user.get("partidos") or [], user)
     riesgo = _construir_resumen_riesgo(f, banca, partidos, user_id=uid)
     mem_v9 = _obtener_memoria_jornada(f, partidos)
     ag_cache = None if _es_entorno_test() else AI.obtener_cache_agente_reciente(str(f))
@@ -1315,6 +1426,8 @@ def api_detalle_partido(game_id: str, fecha: str = None, user: dict = Depends(re
         raise HTTPException(404, f"Partido {game_id} no encontrado para la fecha {f}.")
 
     slug = card.get("liga") or ""
+    if slug and slug not in CL.resolver_ligas_permitidas_usuario(user):
+        raise HTTPException(403, {"code": "PLAN_UPGRADE_REQUIRED", "message": "Esta competición no está incluida en tu plan actual."})
     h_id = str((card.get("home") or {}).get("id") or "")
     a_id = str((card.get("away") or {}).get("id") or "")
     hoy_vet = dt.datetime.now(F.VET).date()
@@ -1335,18 +1448,24 @@ def api_detalle_partido(game_id: str, fecha: str = None, user: dict = Depends(re
 
 @app.get("/api/liga/{slug}/clasificacion")
 def api_clasificacion_liga(slug: str, user: dict = Depends(require_active_subscription)):
-    """Tabla de clasificación oficial desde ESPN standings."""
+    """Tabla de clasificación oficial de una competición incluida en el plan del usuario."""
     if slug not in F.LIGAS:
         raise HTTPException(404, f"Liga no soportada: {slug}")
+    if slug not in CL.resolver_ligas_permitidas_usuario(user):
+        raise HTTPException(403, {"code": "PLAN_UPGRADE_REQUIRED", "message": "Esta competición no está incluida en tu plan actual."})
     return F.clasificacion_liga(slug)
 
 
 @app.get("/api/resultados")
 def api_resultados(fecha: str = None, liga: str = None, dias: int = 5, user: dict = Depends(require_active_subscription)):
-    """Resultados recientes finalizados de las 7 competiciones cruzados con predicciones registradas."""
+    """Resultados recientes finalizados filtrados a las competiciones del plan del usuario."""
     _disparar_verificacion_bg_si_corresponde()
+    permitidas = CL.resolver_ligas_permitidas_usuario(user)
+    if liga and liga != "TODAS" and liga not in permitidas:
+        return {"fecha_ref": str(_fecha(fecha) if fecha else dt.datetime.now(F.VET).date()), "liga": liga, "total": 0, "resultados": []}
     f = _fecha(fecha) if fecha else dt.datetime.now(F.VET).date()
     evs = F.resultados_recientes(liga=liga if (liga and liga != "TODAS") else None, fecha_ref=f, dias=dias)
+    evs = [e for e in evs if str(e.get("liga") or "") in permitidas]
 
     # Cruzar con picks liquidados en historial.db por game_id para mostrar predicción + acierto
     preds_map: dict[str, list[dict]] = {}
@@ -1496,7 +1615,7 @@ def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(requir
         res_user = _personalizar_res_para_usuario(
             d["res"], f, uid, banca, cache_bankroll=float(d.get("bankroll") or 100.0)
         )
-        partidos = res_user.get("partidos") or []
+        partidos = _filtrar_partidos_usuario(res_user.get("partidos") or [], user)
         riesgo = _construir_resumen_riesgo(f, banca, partidos, user_id=uid)
         mem_v9 = _obtener_memoria_jornada(f, partidos)
         ag_prev = None if _es_entorno_test() else AI.obtener_cache_agente_reciente(str(f))
@@ -1582,13 +1701,15 @@ def api_centro_pronosticos(fecha: str = None, refrescar: bool = False, user: dic
     res_user = _personalizar_res_para_usuario(
         d["res"], f, uid, banca, cache_bankroll=float(d.get("bankroll") or 100.0)
     )
-    partidos = res_user.get("partidos") or []
+    partidos = _filtrar_partidos_usuario(res_user.get("partidos") or [], user)
     riesgo = _construir_resumen_riesgo(f, banca, partidos, user_id=uid)
     mem_v9 = _obtener_memoria_jornada(f, partidos)
+    permitidas = CL.resolver_ligas_permitidas_usuario(user)
     agente_cache = None if _es_entorno_test() else AI.obtener_cache_agente_reciente(str(f))
     centro, congelados = _construir_centro_congelado(f, partidos, riesgo, mem_v9, agente_cache=agente_cache, sellar=True)
     if not _es_entorno_test() and congelados:
         agente_cache = AI.integrar_veredictos_congelados(agente_cache, congelados, centro=centro)
+    agente_cache = _filtrar_agente_por_ligas(agente_cache, permitidas)
     return {
         "fecha": str(f),
         "actualizado": d["hora"],
@@ -1596,8 +1717,286 @@ def api_centro_pronosticos(fecha: str = None, refrescar: bool = False, user: dic
         "servidor_estado": "ONLINE",
         "riesgo": riesgo,
         "agente_cache": agente_cache,
+        "ligas_permitidas": sorted(permitidas),
         **centro,
     }
+
+
+# =============================================================================
+# CHATBOX INTERACTIVO DOBLE IA (VALIDAR BOLETAS, APROBAR PICKS Y RECOMENDAR)
+# =============================================================================
+
+def _obtener_cuota_chat_usuario(user: dict) -> dict:
+    uid = int(user["id"])
+    es_admin = str(user.get("role") or "").lower() == "admin"
+    sub = user.get("subscription") or {}
+    limite_plan = int(sub.get("ai_monthly_limit") or 15)
+    extra = int(sub.get("extra_ai_credits") or 0)
+    ym = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m")
+    with H._conn() as c:
+        usado = int(
+            c.execute(
+                "SELECT COALESCE(SUM(costo_creditos), 0) FROM ai_usage_ledger WHERE user_id=? AND periodo_ym=?",
+                (uid, ym),
+            ).fetchone()[0]
+            or 0
+        )
+    if es_admin:
+        return {"ilimitado": True, "limite_plan": 9999, "extra_creditos": extra, "usado_mes": usado, "restantes": 9999}
+    total_disp = limite_plan + extra
+    rest = max(0, total_disp - usado)
+    return {
+        "ilimitado": False,
+        "limite_plan": limite_plan,
+        "extra_creditos": extra,
+        "usado_mes": usado,
+        "restantes": rest,
+    }
+
+
+def _consumir_credito_chat(user: dict, session_id: int | None, fecha_str: str) -> dict:
+    uid = int(user["id"])
+    es_admin = str(user.get("role") or "").lower() == "admin"
+    ym = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m")
+    ahora = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    sub = user.get("subscription") or {}
+    limite_plan = int(sub.get("ai_monthly_limit") or 15)
+    with H._conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        usado = int(
+            c.execute(
+                "SELECT COALESCE(SUM(costo_creditos), 0) FROM ai_usage_ledger WHERE user_id=? AND periodo_ym=?",
+                (uid, ym),
+            ).fetchone()[0]
+            or 0
+        )
+        origen = "admin" if es_admin else ("plan_quota" if usado < limite_plan else "extra_credits")
+        if not es_admin and origen == "extra_credits":
+            c.execute(
+                "UPDATE subscriptions SET extra_ai_credits = MAX(0, extra_ai_credits - 1), updated_at=? WHERE user_id=?",
+                (ahora, uid),
+            )
+        c.execute(
+            """INSERT INTO ai_usage_ledger (user_id, periodo_ym, fecha, session_id, costo_creditos, origen, created_at)
+               VALUES (?,?,?,?,1,?,?)""",
+            (uid, ym, fecha_str, session_id, origen, ahora),
+        )
+    return _obtener_cuota_chat_usuario(AUTH.obtener_usuario_completo(uid) or user)
+
+
+@app.get("/api/chat/quota")
+def api_chat_quota(user: dict = Depends(require_active_subscription)):
+    return {"ok": True, **_obtener_cuota_chat_usuario(user)}
+
+
+@app.get("/api/chat/sessions")
+def api_chat_sessions(user: dict = Depends(require_active_subscription)):
+    uid = int(user["id"])
+    with H._conn() as c:
+        rows = [
+            dict(r)
+            for r in c.execute(
+                "SELECT id, titulo, fecha_jornada, created_at, updated_at FROM ai_chat_sessions WHERE user_id=? ORDER BY updated_at DESC, id DESC LIMIT 30",
+                (uid,),
+            ).fetchall()
+        ]
+    return {"ok": True, "sessions": rows, "quota": _obtener_cuota_chat_usuario(user)}
+
+
+@app.post("/api/chat/sessions")
+def api_chat_create_session(payload: dict = Body(default={}), user: dict = Depends(require_active_subscription)):
+    uid = int(user["id"])
+    titulo = str((payload or {}).get("titulo") or "Consulta de jornada").strip()[:120] or "Consulta de jornada"
+    f_str = str((payload or {}).get("fecha") or GR.fecha_operativa_hoy())
+    ahora = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    with H._conn() as c:
+        cur = c.execute(
+            "INSERT INTO ai_chat_sessions (user_id, titulo, fecha_jornada, created_at, updated_at) VALUES (?,?,?,?,?)",
+            (uid, titulo, f_str, ahora, ahora),
+        )
+        sid = int(cur.lastrowid)
+    return {"ok": True, "session": {"id": sid, "titulo": titulo, "fecha_jornada": f_str, "created_at": ahora, "updated_at": ahora}}
+
+
+@app.get("/api/chat/sessions/{sid}/messages")
+def api_chat_messages(sid: int, user: dict = Depends(require_active_subscription)):
+    uid = int(user["id"])
+    with H._conn() as c:
+        own = c.execute("SELECT id, titulo, fecha_jornada FROM ai_chat_sessions WHERE id=? AND user_id=?", (int(sid), uid)).fetchone()
+        if not own:
+            raise HTTPException(404, "Sesión de chat no encontrada.")
+        rows = [
+            dict(r)
+            for r in c.execute(
+                """SELECT id, role, contenido, picks_json, combinada_json, modelo_usado, created_at
+                   FROM ai_chat_messages WHERE session_id=? AND user_id=? ORDER BY id ASC LIMIT 100""",
+                (int(sid), uid),
+            ).fetchall()
+        ]
+    msgs = []
+    for r in rows:
+        try:
+            picks = json.loads(r["picks_json"]) if r["picks_json"] else []
+        except Exception:
+            picks = []
+        try:
+            comb = json.loads(r["combinada_json"]) if r["combinada_json"] else None
+        except Exception:
+            comb = None
+        msgs.append({
+            "id": r["id"],
+            "role": r["role"],
+            "contenido": r["contenido"],
+            "picks": picks,
+            "combinada": comb,
+            "modelo_usado": r["modelo_usado"],
+            "created_at": r["created_at"],
+        })
+    return {"ok": True, "session": dict(own), "messages": msgs}
+
+
+def _procesar_consulta_chat(payload: dict, user: dict) -> dict:
+    uid = int(user["id"])
+    cuota = _obtener_cuota_chat_usuario(user)
+    if not cuota["ilimitado"] and cuota["restantes"] <= 0:
+        raise HTTPException(
+            429,
+            {"code": "CHAT_QUOTA_EXCEEDED", "message": "Has alcanzado tu límite mensual de consultas del Chatbox IA. Puedes mejorar tu plan o solicitar créditos extra."},
+        )
+    mensaje = str(payload.get("mensaje") or "").strip()
+    boleta_actual = payload.get("boleta_actual") or []
+    if not mensaje and boleta_actual:
+        mensaje = "Valida mi boleta actual pata por pata según las estadísticas, cuotas reales y el modelo matemático. Dime qué patas apruebas y cuáles cambiarías."
+    if len(mensaje) < 2:
+        raise HTTPException(400, "Escribe una consulta o envía una boleta para validar.")
+
+    f = _fecha(payload.get("fecha"))
+    f_str = str(f)
+    banca = float(user.get("bankroll") or 100.0)
+    permitidas = CL.resolver_ligas_permitidas_usuario(user)
+    liga_req = str(payload.get("liga") or "TODAS").strip()
+    if liga_req != "TODAS" and liga_req not in permitidas:
+        liga_req = "TODAS"
+
+    d = _obtener_cache_vigente(f_str, allow_bg_refresh=False)
+    d = d or _correr(f, bankroll=_obtener_banca_canonica())
+    res_user = _personalizar_res_para_usuario(
+        d["res"], f, uid, banca, cache_bankroll=float(d.get("bankroll") or 100.0)
+    )
+    partidos = _filtrar_partidos_usuario(res_user.get("partidos") or [], user)
+    riesgo = _construir_resumen_riesgo(f, banca, partidos, user_id=uid)
+    mem_v9 = _obtener_memoria_jornada(f, partidos)
+    ag_prev = None if _es_entorno_test() else AI.obtener_cache_agente_reciente(f_str)
+    centro, _ = _construir_centro_congelado(f, partidos, riesgo, mem_v9, agente_cache=ag_prev, sellar=True)
+    centro["fecha"] = f_str
+    try:
+        bajas_map = F.obtener_bajas_jornada(centro.get("partidos_cards") or [])
+    except Exception:
+        bajas_map = {}
+
+    ahora = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    sid = payload.get("session_id")
+    hist_chat: list[dict] = []
+    with H._conn() as c:
+        if sid:
+            own = c.execute("SELECT id FROM ai_chat_sessions WHERE id=? AND user_id=?", (int(sid), uid)).fetchone()
+            if not own:
+                sid = None
+        if not sid:
+            tit = mensaje[:60].strip() or "Consulta IA"
+            cur = c.execute(
+                "INSERT INTO ai_chat_sessions (user_id, titulo, fecha_jornada, created_at, updated_at) VALUES (?,?,?,?,?)",
+                (uid, tit, f_str, ahora, ahora),
+            )
+            sid = int(cur.lastrowid)
+        else:
+            sid = int(sid)
+            hist_chat = [
+                dict(r)
+                for r in c.execute(
+                    "SELECT role, contenido FROM ai_chat_messages WHERE session_id=? AND user_id=? ORDER BY id DESC LIMIT 8",
+                    (sid, uid),
+                ).fetchall()
+            ][::-1]
+
+    res_chat = AI.responder_chat_usuario(
+        centro,
+        mensaje,
+        historial_chat=hist_chat,
+        riesgo_usuario=riesgo,
+        bajas_por_partido=bajas_map,
+        memoria_sistema=mem_v9,
+        boleta_usuario=boleta_actual if isinstance(boleta_actual, list) else None,
+        ligas_permitidas=permitidas,
+        liga=liga_req,
+        modo=str(payload.get("modo") or "consenso"),
+        usar_doble_agente=True,
+    )
+
+    ahora2 = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    meta_comb = res_chat.get("combinada")
+    if res_chat.get("validacion_boleta") and meta_comb is None:
+        meta_comb = {"validacion_boleta": res_chat["validacion_boleta"]}
+    with H._conn() as c:
+        c.execute(
+            "INSERT INTO ai_chat_messages (session_id, user_id, role, contenido, created_at) VALUES (?,?,?,?,?)",
+            (sid, uid, "user", mensaje, ahora),
+        )
+        c.execute(
+            """INSERT INTO ai_chat_messages (session_id, user_id, role, contenido, picks_json, combinada_json, modelo_usado, created_at)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (
+                sid,
+                uid,
+                "assistant",
+                res_chat.get("respuesta") or "",
+                json.dumps(res_chat.get("picks") or [], ensure_ascii=False),
+                json.dumps(meta_comb, ensure_ascii=False) if meta_comb is not None else None,
+                str(res_chat.get("modelo_ia") or ""),
+                ahora2,
+            ),
+        )
+        c.execute("UPDATE ai_chat_sessions SET updated_at=? WHERE id=?", (ahora2, sid))
+
+    nueva_cuota = _consumir_credito_chat(user, sid, f_str)
+    return {
+        "ok": True,
+        "session_id": sid,
+        "quota": nueva_cuota,
+        **res_chat,
+    }
+
+
+@app.post("/api/chat/preguntar")
+def api_chat_preguntar(payload: dict = Body(...), user: dict = Depends(require_active_subscription)):
+    try:
+        return _procesar_consulta_chat(payload or {}, user)
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"Error en Chatbox IA: {AI._sanitizar(e)}")
+
+
+@app.post("/api/chat/validar_boleta")
+def api_chat_validar_boleta(payload: dict = Body(...), user: dict = Depends(require_active_subscription)):
+    """Atajo 1-clic para validar los picks de Mi Boleta con Doble IA."""
+    patas = (payload or {}).get("boleta_actual") or (payload or {}).get("patas") or []
+    if not isinstance(patas, list) or not patas:
+        raise HTTPException(400, "Agrega al menos 1 selección a tu boleta antes de validarla.")
+    data = dict(payload or {})
+    data["boleta_actual"] = patas
+    if not str(data.get("mensaje") or "").strip():
+        data["mensaje"] = "Valida mi boleta actual pata por pata según estadísticas, cuotas reales y riesgo. Aprueba las sólidas y sugiéreme reemplazo si alguna es débil."
+    try:
+        return _procesar_consulta_chat(data, user)
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"Error validando boleta con IA: {AI._sanitizar(e)}")
 
 
 @app.post("/api/tickets/evaluar")

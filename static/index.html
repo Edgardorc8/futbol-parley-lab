@@ -464,6 +464,42 @@
     }
     .res-row:hover { background: var(--panel2); }
 
+    /* CHATBOX INTERACTIVO DOBLE IA */
+    .chat-shell { display: flex; flex-direction: column; gap: 10px; }
+    .chat-feed {
+      display: flex; flex-direction: column; gap: 10px;
+      max-height: 490px; overflow-y: auto; padding: 12px;
+      background: #0b1120; border: 1px solid var(--brd); border-radius: 10px;
+    }
+    .chat-msg { max-width: 92%; padding: 10px 13px; border-radius: 12px; font-size: 13px; line-height: 1.5; }
+    .chat-msg.user {
+      align-self: flex-end; background: rgba(16, 185, 129, .16);
+      border: 1px solid var(--ok-bd); color: #ecfdf5; border-bottom-right-radius: 3px;
+    }
+    .chat-msg.bot {
+      align-self: flex-start; width: 100%; max-width: 100%;
+      background: var(--panel2); border: 1px solid var(--brd-hi); color: var(--txt);
+      border-bottom-left-radius: 3px;
+    }
+    .chat-quick-bar { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chat-val-card {
+      margin-top: 9px; padding: 10px; border-radius: 9px;
+      background: #0d1424; border: 1px solid var(--brd-hi);
+      display: flex; flex-direction: column; gap: 7px;
+    }
+    .chat-val-leg {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+      padding: 7px 9px; border-radius: 8px; background: var(--panel); border: 1px solid var(--brd);
+      font-size: 12px; flex-wrap: wrap;
+    }
+    .chat-input-row { display: flex; gap: 8px; align-items: center; }
+    .chat-input-row input { flex: 1; min-width: 0; padding: 9px 12px; font-size: 13px; }
+    .ref-box {
+      padding: 12px; border-radius: 10px;
+      background: linear-gradient(145deg, rgba(16, 185, 129, .10), rgba(14, 165, 233, .08));
+      border: 1px solid var(--ok-bd); display: flex; flex-direction: column; gap: 8px;
+    }
+
     /* RESPONSIVE */
     @media (max-width: 1180px) {
       .fb-shell { grid-template-columns: 200px minmax(0, 1fr); }
@@ -621,7 +657,7 @@
     let CARRITO_SELS = new Map(); // "partido|mercado|seleccion" -> { g, s }
     let TICKET_EVAL = null, STAKE_INPUT = "2.00", NOTAS_INPUT = "";
 
-    const LIGAS_META = [
+    const CATALOGO_LIGAS_ALL = [
       { slug: "uefa.champions", nombre: "Champions League", code: "UCL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/2.png" },
       { slug: "uefa.europa", nombre: "Europa League", code: "UEL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/2310.png" },
       { slug: "eng.1", nombre: "Premier League", code: "EPL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/23.png" },
@@ -629,8 +665,46 @@
       { slug: "ita.1", nombre: "Serie A", code: "SA", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/12.png" },
       { slug: "ger.1", nombre: "Bundesliga", code: "BUN", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/10.png" },
       { slug: "fra.1", nombre: "Ligue 1", code: "L1", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/9.png" },
+      { slug: "por.1", nombre: "Liga Portugal", code: "LP", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/14.png" },
+      { slug: "ned.1", nombre: "Eredivisie", code: "ERE", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/11.png" },
+      { slug: "eng.2", nombre: "Championship", code: "CHA", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/24.png" },
+      { slug: "bra.1", nombre: "Brasileirão", code: "BRA", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/85.png" },
+      { slug: "mex.1", nombre: "Liga MX", code: "LMX", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/22.png" },
+      { slug: "usa.1", nombre: "MLS", code: "MLS", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/19.png" },
+      { slug: "conmebol.libertadores", nombre: "Copa Libertadores", code: "LIB", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/13.png" },
+      { slug: "eng.fa", nombre: "FA Cup", code: "FAC", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/40.png" },
+      { slug: "esp.copa_del_rey", nombre: "Copa del Rey", code: "CDR", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/80.png" },
+      { slug: "fra.coupe_de_france", nombre: "Copa de Francia", code: "CDF", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/182.png" },
     ];
-    const LIGAS_MAP = Object.fromEntries(LIGAS_META.map(l => [l.slug, l]));
+    let LIGAS_META = CATALOGO_LIGAS_ALL.slice(2, 5);
+    let LIGAS_MAP = Object.fromEntries(CATALOGO_LIGAS_ALL.map(l => [l.slug, l]));
+
+    function _aplicarLigasConfig(lista) {
+      if (!Array.isArray(lista) || !lista.length) return;
+      LIGAS_META = lista.map(l => ({
+        slug: l.slug,
+        nombre: l.nombre || l.slug,
+        code: l.code || String(l.slug || "").slice(0, 3).toUpperCase(),
+        logo: l.logo || (LIGAS_MAP[l.slug]?.logo || ""),
+        pais: l.pais || "",
+      }));
+      LIGAS_META.forEach(l => { LIGAS_MAP[l.slug] = l; });
+      if (LIGA_FILTRO !== "TODAS" && !LIGAS_META.some(l => l.slug === LIGA_FILTRO)) {
+        LIGA_FILTRO = "TODAS";
+      }
+    }
+
+    async function cargarConfigLigas() {
+      try {
+        const res = await apiJson("/api/config/ligas");
+        if (res?.ligas) _aplicarLigasConfig(res.ligas);
+      } catch (_) {}
+    }
+
+    // Estado del Chatbox Interactivo Doble IA
+    let AGENTE_SUBTAB = "chat"; // "chat" | "jornada"
+    let CHAT_SESSIONS = [], CHAT_SESSION_ID = null, CHAT_MESSAGES = [], CHAT_QUOTA = null, CHAT_LOADING = false, CHAT_INPUT = "";
+    let MY_REFERRALS = null, ADMIN_REFERRALS = null, REF_CODE_URL = "", REF_VALIDACION = null, ACCOUNT_SHOW_RENEW = false;
     const $ = id => document.getElementById(id);
 
     function esc(v) {
@@ -873,7 +947,8 @@
       if (VISTA === "partido") VISTA = "centro";
       renderSidebarLigas();
       renderDestacado();
-      if (VISTA === "clasif") cargarClasificacion(slug === "TODAS" ? "uefa.champions" : slug);
+      const defSlug = LIGAS_META[0]?.slug || "eng.1";
+      if (VISTA === "clasif") cargarClasificacion(slug === "TODAS" ? defSlug : slug);
       else if (VISTA === "res") cargarResultados();
       else renderVistaActual();
     }
@@ -890,7 +965,8 @@
       document.querySelectorAll(".pill-tab").forEach(el => el.classList.toggle("on", el.dataset.v === v));
 
       if (v === "clasif") {
-        const slug = LIGA_FILTRO === "TODAS" ? (CENTRO?.partidos_cards?.[0]?.liga || "uefa.champions") : LIGA_FILTRO;
+        const defSlug = CENTRO?.partidos_cards?.[0]?.liga || LIGAS_META[0]?.slug || "eng.1";
+        const slug = LIGA_FILTRO === "TODAS" ? defSlug : LIGA_FILTRO;
         cargarClasificacion(slug);
       } else if (v === "res") {
         cargarResultados();
@@ -898,17 +974,20 @@
         cargarCuotasCsv();
       } else if (v === "agente") {
         renderVistaActual();
-        const fAct = $("fecha-sel").value || JORNADA?.fecha || "";
-        const tieneLigaEnCons = (() => {
-          const cons = _consensoActivo();
-          if (!cons) return false;
-          if (LIGA_FILTRO === "TODAS") return Object.keys(cons.por_partido || {}).length > 0 || (cons.picks_oficiales || []).length > 0;
-          const cardsLg = (CENTRO?.partidos_cards || []).filter(c => c.liga === LIGA_FILTRO);
-          if (!cardsLg.length) return true;
-          return cardsLg.some(c => Boolean(cons.por_partido?.[String(c.game_id)]) || (cons.picks_oficiales || []).some(p => p.liga === LIGA_FILTRO));
-        })();
-        const kAct = `${fAct}|${LIGA_FILTRO}|${AGENTE_PERFIL}|${AGENTE_PROMPT}`;
-        if (!tieneLigaEnCons && AGENTE_KEY_LAST !== kAct) consultarAgenteIA(false);
+        cargarChatInicial();
+        if (AGENTE_SUBTAB === "jornada") {
+          const fAct = $("fecha-sel").value || JORNADA?.fecha || "";
+          const tieneLigaEnCons = (() => {
+            const cons = _consensoActivo();
+            if (!cons) return false;
+            if (LIGA_FILTRO === "TODAS") return Object.keys(cons.por_partido || {}).length > 0 || (cons.picks_oficiales || []).length > 0;
+            const cardsLg = (CENTRO?.partidos_cards || []).filter(c => c.liga === LIGA_FILTRO);
+            if (!cardsLg.length) return true;
+            return cardsLg.some(c => Boolean(cons.por_partido?.[String(c.game_id)]) || (cons.picks_oficiales || []).some(p => p.liga === LIGA_FILTRO));
+          })();
+          const kAct = `${fAct}|${LIGA_FILTRO}|${AGENTE_PERFIL}|${AGENTE_PROMPT}`;
+          if (!tieneLigaEnCons && AGENTE_KEY_LAST !== kAct) consultarAgenteIA(false);
+        }
       } else if (v === "hist" || v === "apos" || v === "liq") {
         renderVistaActual();
         sincronizarHistorialAuto();
@@ -977,8 +1056,9 @@
           [h, d, c, o] = await Promise.all([
             apiJson(`/api/historial?verificar=true&incluir_bloqueados=true`),
             apiJson(`/api/diagnostico` + (f ? `?fecha=${encodeURIComponent(f)}` : "")).catch(() => null),
-            apiJson(qC).catch(() => null),
+            apiJson(`/api/centro_pronosticos?refrescar=false` + (f ? `&fecha=${encodeURIComponent(f)}` : "")).catch(() => null),
             apiJson("/api/observacion/resumen").catch(() => null),
+            cargarConfigLigas(),
           ]);
         } else {
           [j, h, d, c, o] = await Promise.all([
@@ -987,6 +1067,7 @@
             apiJson(`/api/diagnostico` + (f ? `?fecha=${encodeURIComponent(f)}` : "")).catch(() => null),
             apiJson(qC).catch(() => null),
             apiJson("/api/observacion/resumen").catch(() => null),
+            cargarConfigLigas(),
           ]);
         }
         if (seq !== REQ_SEQ) return;
@@ -1020,8 +1101,8 @@
         if (refrescar && !silencioso) mostrarBanner("alert-ok", `Jornada ${j?.fecha || ""} y resultados sincronizados.`);
         renderTodo();
         if (VISTA === "res") cargarResultados();
-        else if (VISTA === "clasif") cargarClasificacion(LIGA_FILTRO === "TODAS" ? (CENTRO?.partidos_cards?.[0]?.liga || "uefa.champions") : LIGA_FILTRO);
-        else if (VISTA === "agente" && !silencioso) consultarAgenteIA(false);
+        else if (VISTA === "clasif") cargarClasificacion(LIGA_FILTRO === "TODAS" ? (CENTRO?.partidos_cards?.[0]?.liga || LIGAS_META[0]?.slug || "eng.1") : LIGA_FILTRO);
+        else if (VISTA === "agente" && AGENTE_SUBTAB === "jornada" && !silencioso) consultarAgenteIA(false);
         else if (VISTA === "partido" && DETALLE_ID && silencioso) abrirPartido(DETALLE_ID, false);
       } catch (err) {
         if (!silencioso) {
@@ -1048,7 +1129,7 @@
     }
 
     async function cargarClasificacion(slug) {
-      const target = slug || "uefa.champions";
+      const target = slug || LIGAS_META[0]?.slug || "eng.1";
       if (CLASIF_CACHE.has(target)) { renderVistaActual(); return; }
       $("main-stage").innerHTML = `<div class="card card-pad mut">⏳ Cargando tabla de clasificación de ${esc(ligaMeta(target).nombre)}...</div>`;
       try {
@@ -1617,6 +1698,7 @@
                      oninput="NOTAS_INPUT=this.value">
             </div>
             ${TICKET_EVAL?.errores?.length ? `<div class="alert alert-err" style="padding:6px 9px;font-size:11.5px">${esc(TICKET_EVAL.errores[0])}</div>` : ""}
+            <button class="btn btn-acc btn-sm" style="width:100%;justify-content:center" onclick="validarBoletaConIA()">🔍 Validar Boleta con IA</button>
             <div style="display:flex;gap:6px">
               <button class="btn btn-ok" style="flex:1;justify-content:center" onclick="guardarBoletaEnHistorial(this)">💾 Guardar en Historial</button>
               <button class="btn btn-ghost btn-sm" onclick="CARRITO_SELS.clear();TICKET_EVAL=null;renderBoleta();renderVistaActual()">Limpiar</button>
@@ -2617,8 +2699,300 @@
     }
 
     // =========================================================================
-    // 3b. AGENTE IA (SEPARADO POR LIGAS, FILTRABLE POR TIPO DE APUESTA Y ENLAZADO A TODO)
+    // 3b. CHATBOX INTERACTIVO DOBLE IA + AGENTE DE JORNADA
     // =========================================================================
+    async function cargarChatInicial() {
+      try {
+        const res = await apiJson("/api/chat/sessions");
+        CHAT_SESSIONS = res.sessions || [];
+        CHAT_QUOTA = res.quota || CHAT_QUOTA;
+        if (CHAT_SESSION_ID) {
+          const mRes = await apiJson(`/api/chat/sessions/${CHAT_SESSION_ID}/messages`);
+          CHAT_MESSAGES = mRes.messages || [];
+        } else if (CHAT_SESSIONS.length && !CHAT_MESSAGES.length) {
+          CHAT_SESSION_ID = CHAT_SESSIONS[0].id;
+          const mRes = await apiJson(`/api/chat/sessions/${CHAT_SESSION_ID}/messages`);
+          CHAT_MESSAGES = mRes.messages || [];
+        }
+        if (VISTA === "agente") renderAgenteIA();
+      } catch (_) {}
+    }
+
+    async function abrirSesionChat(sid) {
+      CHAT_SESSION_ID = Number(sid);
+      try {
+        const mRes = await apiJson(`/api/chat/sessions/${CHAT_SESSION_ID}/messages`);
+        CHAT_MESSAGES = mRes.messages || [];
+      } catch (_) { CHAT_MESSAGES = []; }
+      if (VISTA === "agente") renderAgenteIA();
+    }
+
+    function nuevaSesionChat() {
+      CHAT_SESSION_ID = null;
+      CHAT_MESSAGES = [];
+      if (VISTA === "agente") renderAgenteIA();
+    }
+
+    function _serializarBoletaParaChat() {
+      return [...CARRITO_SELS.values()].map(({ g, s }) => ({
+        game_id: g.id,
+        liga: g.liga,
+        partido: g.partido,
+        mercado: s.tipo,
+        seleccion: s.seleccion,
+        cuota: s.mejor_cuota_ejecutable,
+      }));
+    }
+
+    async function validarBoletaConIA() {
+      if (!CARRITO_SELS.size) {
+        mostrarBanner("alert-warn", "Agrega al menos 1 selección a tu boleta para validarla con la IA.");
+        return;
+      }
+      AGENTE_SUBTAB = "chat";
+      irVista("agente");
+      await enviarChatIA("Valida mi boleta actual pata por pata según las estadísticas, cuotas reales y el modelo matemático. Aprueba las sólidas y sugiere reemplazo si alguna es débil.", true);
+    }
+
+    async function enviarChatIA(textoOpcional = null, incluirBoleta = false) {
+      if (CHAT_LOADING) return;
+      const msgTxt = (textoOpcional !== null ? String(textoOpcional) : String(CHAT_INPUT || "")).trim();
+      const patas = incluirBoleta ? _serializarBoletaParaChat() : [];
+      if (!msgTxt && !patas.length) return;
+      if (textoOpcional === null) CHAT_INPUT = "";
+
+      CHAT_LOADING = true;
+      CHAT_MESSAGES.push({
+        role: "user",
+        contenido: msgTxt + (patas.length ? ` [Boleta: ${patas.map(p => `${p.partido} · ${fmtEs(p.seleccion)}`).join(" | ")}]` : ""),
+        created_at: new Date().toISOString(),
+      });
+      if (VISTA === "agente") renderAgenteIA();
+      setTimeout(() => { const f = $("chat-feed-box"); if (f) f.scrollTop = f.scrollHeight; }, 30);
+
+      try {
+        const f = $("fecha-sel").value || JORNADA?.fecha || "";
+        const url = patas.length ? "/api/chat/validar_boleta" : "/api/chat/preguntar";
+        const res = await apiJson(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: CHAT_SESSION_ID,
+            fecha: f,
+            liga: LIGA_FILTRO || "TODAS",
+            mensaje: msgTxt,
+            boleta_actual: patas,
+            modo: "consenso",
+          }),
+        });
+        CHAT_SESSION_ID = res.session_id || CHAT_SESSION_ID;
+        CHAT_QUOTA = res.quota || CHAT_QUOTA;
+        CHAT_MESSAGES.push({
+          role: "assistant",
+          contenido: res.respuesta || "",
+          picks: res.picks || [],
+          combinada: res.combinada || null,
+          validacion_boleta: res.validacion_boleta || null,
+          auditoria_doble_ia: res.auditoria_doble_ia || null,
+          modelo_usado: res.modelo_ia || "",
+          created_at: new Date().toISOString(),
+        });
+        const sRes = await apiJson("/api/chat/sessions").catch(() => null);
+        if (sRes?.sessions) CHAT_SESSIONS = sRes.sessions;
+      } catch (err) {
+        CHAT_MESSAGES.push({
+          role: "assistant",
+          contenido: `⚠️ ${err.message}`,
+          picks: [],
+          combinada: null,
+          created_at: new Date().toISOString(),
+        });
+      } finally {
+        CHAT_LOADING = false;
+        if (VISTA === "agente") renderAgenteIA();
+        setTimeout(() => { const f = $("chat-feed-box"); if (f) f.scrollTop = f.scrollHeight; }, 40);
+      }
+    }
+
+    function cargarCombinadaChatEnBoleta(msgIdx) {
+      const m = CHAT_MESSAGES[msgIdx];
+      const comb = m?.combinada;
+      if (!comb?.piernas?.length) return;
+      CARRITO_SELS.clear();
+      for (const pt of comb.piernas) {
+        const found = _buscarSeleccion(pt.partido, pt.mercado, pt.seleccion);
+        if (found) CARRITO_SELS.set(_keySel(pt.partido, found.s.tipo, found.s.seleccion), found);
+      }
+      renderBoleta();
+      renderVistaActual();
+      evaluarBoletaBackend();
+      mostrarBanner("alert-ok", `Combinada del Chat IA cargada en tu boleta (${CARRITO_SELS.size} selecciones).`);
+    }
+
+    function reemplazarPataEnBoleta(partidoViejo, partidoNuevo, mercadoNuevo, selNueva) {
+      for (const [k, v] of [...CARRITO_SELS.entries()]) {
+        if (String(v.g.partido || "").toUpperCase() === String(partidoViejo || "").toUpperCase()) {
+          CARRITO_SELS.delete(k);
+        }
+      }
+      const found = _buscarSeleccion(partidoNuevo, mercadoNuevo, selNueva);
+      if (found) {
+        CARRITO_SELS.set(_keySel(partidoNuevo, found.s.tipo, found.s.seleccion), found);
+        renderBoleta();
+        renderVistaActual();
+        evaluarBoletaBackend();
+        mostrarBanner("alert-ok", `Selección reemplazada en tu boleta por ${nombrePartido(found.g)} · ${fmtEs(found.s.seleccion)}.`);
+      } else {
+        mostrarBanner("alert-warn", "No se encontró cuota directa abierta para ese reemplazo.");
+      }
+    }
+
+    function _renderBloqueChatboxIA(ligaLbl) {
+      const q = CHAT_QUOTA;
+      const quotaTxt = !q ? "" : (q.ilimitado ? "∞ Ilimitado" : `${q.restantes} de ${q.limite_plan + (q.extra_creditos || 0)} consultas`);
+      const boletaCnt = CARRITO_SELS.size;
+      const renderMensaje = (m, idx) => {
+        if (m.role === "user") {
+          return `<div class="chat-msg user">${esc(m.contenido)}</div>`;
+        }
+        const valBol = m.validacion_boleta || (m.combinada && m.combinada.validacion_boleta ? m.combinada.validacion_boleta : null);
+        const combReal = (m.combinada && m.combinada.piernas?.length >= 2) ? m.combinada : null;
+        const picks = Array.isArray(m.picks) ? m.picks : [];
+        const aud = m.auditoria_doble_ia;
+        const badgeVerdBol = (v) => {
+          const u = String(v || "").toUpperCase();
+          if (u === "APROBADO") return `<span class="tag ok">✓ BOLETA APROBADA</span>`;
+          if (u === "CAMBIAR_PATAS") return `<span class="tag bad">🔄 AJUSTAR PATAS</span>`;
+          return `<span class="tag warn">⚠️ PRECAUCIÓN</span>`;
+        };
+        const badgeVerdPata = (v) => {
+          const u = String(v || "").toUpperCase();
+          if (u === "APROBADO") return `<span class="tag ok">✓ APROBADO</span>`;
+          if (u === "CAMBIAR") return `<span class="tag bad">🔄 CAMBIAR</span>`;
+          return `<span class="tag warn">⚠️ PRECAUCIÓN</span>`;
+        };
+        return `
+          <div class="chat-msg bot">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;flex-wrap:wrap">
+              <b style="font-size:12px;color:var(--acc)">🤖 Analista IA</b>
+              <div style="display:flex;gap:5px;align-items:center">
+                ${aud?.activo ? `<span class="tag ok" style="font-size:10px">✓ Doble verificación IA</span>` : ""}
+              </div>
+            </div>
+            <div style="white-space:pre-line">${esc(fmtEs(m.contenido || ""))}</div>
+
+            ${valBol?.patas?.length ? `
+              <div class="chat-val-card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  <b style="font-size:12px;color:#fff">🔍 Validación de tu Boleta</b>
+                  ${badgeVerdBol(valBol.veredicto)}
+                </div>
+                ${valBol.patas.map(pt => `
+                  <div class="chat-val-leg">
+                    <div style="flex:1;min-width:180px">
+                      <div><b>${esc(nombrePartido(pt.partido))}</b> · <span style="color:#6ee7b7">${esc(fmtSeleccionLimpia(pt.mercado, pt.seleccion))}</span></div>
+                      ${pt.motivo ? `<div class="mut" style="font-size:11.5px;margin-top:2px">${esc(fmtEs(pt.motivo))}</div>` : ""}
+                      ${pt.reemplazo ? `
+                        <div style="margin-top:5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                          <span class="tag info">Alternativa: ${esc(nombrePartido(pt.reemplazo))} · ${esc(fmtSeleccionLimpia(pt.reemplazo.mercado, pt.reemplazo.seleccion))} @${fmtCuota(pt.reemplazo.cuota_ejecutable)}</span>
+                          <button class="btn btn-xs btn-ok" onclick="reemplazarPataEnBoleta('${esc(pt.partido)}','${esc(pt.reemplazo.partido)}','${esc(pt.reemplazo.mercado)}','${esc(pt.reemplazo.seleccion)}')">🔄 Reemplazar en Boleta</button>
+                        </div>
+                      ` : ""}
+                    </div>
+                    ${badgeVerdPata(pt.veredicto)}
+                  </div>
+                `).join("")}
+              </div>
+            ` : ""}
+
+            ${picks.length ? `
+              <div class="chat-val-card">
+                <b style="font-size:12px;color:#fff">⭐ Picks Respaldados por Estadísticas</b>
+                ${picks.map(pk => {
+                  const inCar = estaEnCarrito(pk.partido, pk.mercado, pk.seleccion);
+                  return `
+                    <div class="chat-val-leg" style="align-items:center">
+                      <div style="cursor:pointer" onclick="abrirPartido('${esc(pk.game_id)}')">
+                        <b>${esc(nombrePartido(pk))}</b> · <span style="color:#6ee7b7">${esc(fmtSeleccionLimpia(pk.mercado, pk.seleccion))}</span>
+                        <span class="mut">(${esc(fmtMercadoTag(pk.mercado))}) · Prob. <b class="pos">${fmtPct(pk.probabilidad)}</b></span>
+                        ${pk.auditoria_estado ? ` ${badgeAuditoriaIA(pk.auditoria_estado)}` : ""}
+                      </div>
+                      <div style="display:flex;align-items:center;gap:6px">
+                        <span class="odds-pill">@${fmtCuota(pk.cuota_ejecutable)}</span>
+                        <button class="btn btn-xs ${inCar ? "btn-acc" : "btn-ok"}" onclick="toggleCarrito('${esc(pk.partido)}','${esc(pk.mercado)}','${esc(pk.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Boleta"}</button>
+                      </div>
+                    </div>`;
+                }).join("")}
+              </div>
+            ` : ""}
+
+            ${combReal ? `
+              <div class="chat-val-card" style="border-color:var(--ok-bd)">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                  <span class="tag info">🎟️ Combinada Propuesta (${combReal.piernas.length} patas)</span>
+                  <span class="odds-pill">@${Number(combReal.cuota_total).toFixed(2)}</span>
+                </div>
+                ${combReal.piernas.map(pt => `
+                  <div class="leg-row">
+                    <span><b>${esc(nombrePartido(pt))}</b> · <span style="color:#6ee7b7">${esc(fmtSeleccionLimpia(pt.mercado, pt.seleccion))}</span></span>
+                    <b>@${fmtCuota(pt.cuota_ejecutable)}</b>
+                  </div>
+                `).join("")}
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span class="mut" style="font-size:11.5px">Prob. conjunta: <b style="color:#fff">${fmtPct(combReal.probabilidad_conjunta)}</b></span>
+                  <button class="btn btn-xs btn-ok" onclick="cargarCombinadaChatEnBoleta(${idx})">+ Cargar Combinada a mi Boleta</button>
+                </div>
+              </div>
+            ` : ""}
+          </div>
+        `;
+      };
+
+      return `
+        <div class="card card-pad chat-shell">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <b style="font-size:14px;color:#fff">💬 Chatbox Analista IA · ${esc(ligaLbl)}</b>
+              ${quotaTxt ? `<span class="tag info" style="font-size:11px">⚡ ${esc(quotaTxt)}</span>` : ""}
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              ${CHAT_SESSIONS.length ? `
+                <select class="search-box" style="width:170px;padding:4px 8px;font-size:11.5px" onchange="abrirSesionChat(this.value)">
+                  ${CHAT_SESSIONS.map(s => `<option value="${s.id}" ${Number(s.id) === Number(CHAT_SESSION_ID) ? "selected" : ""}>${esc(s.titulo || "Sesión #" + s.id)}</option>`).join("")}
+                </select>
+              ` : ""}
+              <button class="btn btn-xs btn-ghost" onclick="nuevaSesionChat()">+ Nuevo chat</button>
+            </div>
+          </div>
+
+          <div class="chat-quick-bar">
+            <button class="btn btn-xs ${boletaCnt ? "btn-acc" : "btn-ghost"}" ${CHAT_LOADING ? "disabled" : ""} onclick="${boletaCnt ? "validarBoletaConIA()" : "mostrarBanner('alert-warn','Agrega al menos 1 selección a tu boleta para validarla.')"}">🔍 Validar mi Boleta ${boletaCnt ? `(${boletaCnt})` : ""}</button>
+            <button class="btn btn-xs btn-ghost" ${CHAT_LOADING ? "disabled" : ""} onclick="enviarChatIA('Dame el pick más seguro de hoy respaldado por estadísticas y cuotas reales.')">⭐ Pick más seguro de hoy</button>
+            <button class="btn btn-xs btn-ghost" ${CHAT_LOADING ? "disabled" : ""} onclick="enviarChatIA('Ármame una combinada segura de 2 patas de partidos distintos con alta probabilidad.')">🎯 Combinada segura (2 patas)</button>
+            <button class="btn btn-xs btn-ghost" ${CHAT_LOADING ? "disabled" : ""} onclick="enviarChatIA('Dame una alternativa distinta en goles o córners con buen respaldo estadístico.')">🔄 Otra alternativa</button>
+          </div>
+
+          <div id="chat-feed-box" class="chat-feed">
+            ${CHAT_MESSAGES.length ? CHAT_MESSAGES.map(renderMensaje).join("") : `
+              <div style="text-align:center;padding:24px 12px" class="mut">
+                <div style="font-size:26px;margin-bottom:6px">🤖</div>
+                <b style="color:var(--txt)">Pregunta sobre cualquier partido o valida tus picks</b>
+                <div style="font-size:12px;margin-top:4px">Todas las respuestas se calculan en vivo con las estadísticas, cuotas directas, bajas y el modelo matemático de tus ligas activas.</div>
+              </div>
+            `}
+            ${CHAT_LOADING ? `<div class="chat-msg bot mut">⏳ Consultando modelo matemático y ejecutando doble verificación IA...</div>` : ""}
+          </div>
+
+          <form class="chat-input-row" onsubmit="event.preventDefault();enviarChatIA(null, false)">
+            <input type="text" value="${esc(CHAT_INPUT)}" ${CHAT_LOADING ? "disabled" : ""}
+                   placeholder="Ej: ¿Ves seguro el Arsenal vs Chelsea Más de 2.5? o pide una combinada..."
+                   oninput="CHAT_INPUT=this.value">
+            <button type="submit" class="btn btn-ok" ${CHAT_LOADING ? "disabled" : ""}>${CHAT_LOADING ? "⏳" : "Enviar ↵"}</button>
+          </form>
+        </div>
+      `;
+    }
+
     function badgeAuditoriaIA(est) {
       const u = String(est || "").toUpperCase();
       if (u === "CONSENSO_DOBLE_IA") return `<span class="tag ok">✓ Verificado</span>`;
@@ -2638,6 +3012,21 @@
     }
 
     function renderAgenteIA() {
+      const ligaLblTop = LIGA_FILTRO === "TODAS" ? "Jornada" : ligaMeta(LIGA_FILTRO).nombre;
+      const switcherHtml = `
+        <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+          <div class="pill-tabs">
+            <button class="pill-tab ${AGENTE_SUBTAB === "chat" ? "on" : ""}" onclick="AGENTE_SUBTAB='chat';renderAgenteIA();cargarChatInicial()">💬 Chatbox Analista IA</button>
+            <button class="pill-tab ${AGENTE_SUBTAB === "jornada" ? "on" : ""}" onclick="AGENTE_SUBTAB='jornada';renderAgenteIA()">📊 Análisis de Jornada</button>
+          </div>
+          ${CARRITO_SELS.size ? `<button class="btn btn-xs btn-acc" onclick="validarBoletaConIA()">🔍 Validar mi Boleta (${CARRITO_SELS.size})</button>` : ""}
+        </div>
+      `;
+      if (AGENTE_SUBTAB === "chat") {
+        $("main-stage").innerHTML = `${switcherHtml}${_renderBloqueChatboxIA(ligaLblTop)}`;
+        return;
+      }
+
       const perfiles = [
         ["seguro", "🛡️ Máxima Seguridad"],
         ["equilibrado", "⚖️ Equilibrado"],
@@ -2742,6 +3131,7 @@
       };
 
       $("main-stage").innerHTML = `
+        ${switcherHtml}
         <div class="card">
           <div class="card-hdr">
             <h3>🤖 Agente Analista · ${esc(ligaLbl)}</h3>
@@ -2888,7 +3278,7 @@
     // 4. CLASIFICACIÓN POR LIGA
     // =========================================================================
     function renderClasificacion() {
-      const slug = LIGA_FILTRO === "TODAS" ? (CENTRO?.partidos_cards?.[0]?.liga || "uefa.champions") : LIGA_FILTRO;
+      const slug = LIGA_FILTRO === "TODAS" ? (CENTRO?.partidos_cards?.[0]?.liga || LIGAS_META[0]?.slug || "eng.1") : LIGA_FILTRO;
       const d = CLASIF_CACHE.get(slug);
       const selector = `
         <div class="mkt-bar">
@@ -3384,11 +3774,46 @@
       try { BILLING_PLANS = await fetch("/api/billing/plans").then(r => r.json()); } catch (_) {}
       if (getAccessToken()) {
         try {
-          const mp = await apiJson("/api/billing/my_payments");
+          const [mp, mr] = await Promise.all([
+            apiJson("/api/billing/my_payments").catch(() => ({ payments: [] })),
+            apiJson("/api/referrals/me").catch(() => null),
+          ]);
           MY_PAYMENTS = mp.payments || [];
+          if (mr) MY_REFERRALS = mr;
         } catch (_) {}
       }
       renderAuthGate();
+    }
+
+    async function validarCodigoRefVivo(rawCode) {
+      const code = String(rawCode || "").trim().toUpperCase();
+      REF_CODE_URL = code;
+      if (!code) {
+        REF_VALIDACION = null;
+        const el = $("ref-val-msg");
+        if (el) el.innerHTML = "";
+        return;
+      }
+      try {
+        const res = await fetch("/api/referrals/validate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+        }).then(r => r.json());
+        REF_VALIDACION = res;
+        const el = $("ref-val-msg");
+        if (el) {
+          el.innerHTML = res?.valido
+            ? `<span class="tag ok" style="margin-top:4px">🎁 Invitación de ${esc(res.referrer_nombre)} · ${Number(res.welcome_pct || 10)}% de rebaja en tu primer mes</span>`
+            : `<span class="tag bad" style="margin-top:4px">${esc(res?.motivo || "Código no encontrado")}</span>`;
+        }
+      } catch (_) {}
+    }
+
+    function _etiquetaPlanResumen(p) {
+      const lgs = p.todas_las_ligas ? `Todas las ligas (${p.total_ligas || 17})` : `${p.total_ligas || (p.ligas_permitidas || []).length || 3} ligas`;
+      const ia = p.ai_monthly_limit ? ` · ${p.ai_monthly_limit} chats IA/mes` : "";
+      return `${p.nombre} — $${Number(p.precio_mensual_usd).toFixed(2)}/mes · ${lgs}${ia}`;
     }
 
     function renderAuthGate() {
@@ -3396,9 +3821,9 @@
       if (!box) return;
       if (!CURRENT_USER) {
         const planes = BILLING_PLANS?.planes || [
-          { code: "basico", nombre: "Plan Básico", precio_mensual_usd: 15 },
-          { code: "pro", nombre: "Plan Pro", precio_mensual_usd: 29 },
-          { code: "vip", nombre: "Plan VIP Syndicate", precio_mensual_usd: 59 },
+          { code: "basico", nombre: "Plan Básico", precio_mensual_usd: 15, total_ligas: 3, ai_monthly_limit: 15 },
+          { code: "pro", nombre: "Plan Pro", precio_mensual_usd: 29, total_ligas: 9, ai_monthly_limit: 80 },
+          { code: "vip", nombre: "Plan VIP Syndicate", precio_mensual_usd: 59, total_ligas: 17, todas_las_ligas: true, ai_monthly_limit: 300 },
         ];
         box.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
@@ -3431,8 +3856,14 @@
               </div>
               <label style="font-size:12px">Plan solicitado
                 <select id="in-reg-plan" class="search-box" style="width:100%;margin-top:4px">
-                  ${planes.map(p => `<option value="${esc(p.code)}">${esc(p.nombre)} — $${Number(p.precio_mensual_usd).toFixed(2)}/mes</option>`).join("")}
+                  ${planes.map(p => `<option value="${esc(p.code)}">${esc(_etiquetaPlanResumen(p))}</option>`).join("")}
                 </select>
+              </label>
+              <label style="font-size:12px">Código de referido (opcional — obtén rebaja en tu primer mes)
+                <input id="in-reg-ref" type="text" value="${esc(REF_CODE_URL)}" class="search-box" style="width:100%;margin-top:4px;text-transform:uppercase" placeholder="Ej. FPL-A7K9X" onblur="validarCodigoRefVivo(this.value)">
+                <div id="ref-val-msg">
+                  ${REF_VALIDACION?.valido ? `<span class="tag ok" style="margin-top:4px">🎁 Invitación de ${esc(REF_VALIDACION.referrer_nombre)} · ${Number(REF_VALIDACION.welcome_pct || 10)}% de rebaja</span>` : ""}
+                </div>
               </label>
               <div class="alert warn" style="font-size:11.5px">ℹ️ Al registrarte tu cuenta quedará <b>en espera de aprobación</b> hasta que reportes tu pago y el administrador la active.</div>
               <button id="btn-reg-sub" type="submit" class="btn btn-ok" style="justify-content:center;padding:9px">Registrarme y continuar</button>
@@ -3447,6 +3878,11 @@
       const planes = BILLING_PLANS?.planes || [];
       const addons = BILLING_PLANS?.addons || [];
       const metodos = BILLING_PLANS?.metodos_pago || ["PAGO_MOVIL", "BINANCE", "ZELLE", "TRANSFERENCIA"];
+      const descPct = Number(MY_REFERRALS?.descuento_disponible_pct ?? CURRENT_USER.descuento_referidos_pct ?? 0);
+      const planDef = planes.find(p => p.code === CURRENT_USER.subscription?.plan_code) || planes[0] || { precio_mensual_usd: 15 };
+      const baseDef = Number(planDef.precio_mensual_usd || 15);
+      const descUsdDef = Number((baseDef * (descPct / 100)).toFixed(2));
+      const finalDef = Number(Math.max(0, baseDef - descUsdDef).toFixed(2));
       const titulo = st === "PENDING_APPROVAL" ? "⏳ Cuenta en Espera de Aprobación" : "⚠️ Suscripción Vencida / Inactiva";
       const desc = st === "PENDING_APPROVAL"
         ? "Tu cuenta fue creada correctamente. Reporta tu comprobante de pago para que el administrador active tu acceso."
@@ -3467,7 +3903,7 @@
           <div class="split-2">
             <label style="font-size:12px">Plan
               <select id="pay-plan" class="search-box" style="width:100%;margin-top:3px" onchange="actualizarMontoPlanDefault()">
-                ${planes.map(p => `<option value="${esc(p.code)}" data-precio="${p.precio_mensual_usd}" ${CURRENT_USER.subscription?.plan_code === p.code ? "selected" : ""}>${esc(p.nombre)} ($${Number(p.precio_mensual_usd).toFixed(2)})</option>`).join("")}
+                ${planes.map(p => `<option value="${esc(p.code)}" data-precio="${p.precio_mensual_usd}" ${CURRENT_USER.subscription?.plan_code === p.code ? "selected" : ""}>${esc(_etiquetaPlanResumen(p))}</option>`).join("")}
               </select>
             </label>
             <label style="font-size:12px">Método de pago
@@ -3476,8 +3912,19 @@
               </select>
             </label>
           </div>
+          ${descPct > 0 ? `
+            <div class="ref-box" style="padding:9px 11px;font-size:12px">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                <input id="pay-usar-ref" type="checkbox" checked onchange="actualizarMontoPlanDefault()">
+                <b>🎁 Aplicar mi rebaja por referidos (${descPct.toFixed(0)}%)</b>
+              </label>
+              <div id="pay-desglose-ref" class="mut" style="font-size:11.5px">
+                Precio base: $${baseDef.toFixed(2)} − Rebaja referidos (${descPct.toFixed(0)}%): -$${descUsdDef.toFixed(2)} = <b class="pos">Total a pagar: $${finalDef.toFixed(2)}</b>
+              </div>
+            </div>
+          ` : ""}
           <div class="split-2">
-            <label style="font-size:12px">Monto pagado (USD)<input id="pay-monto" type="number" min="1" step="0.01" required value="${planes.find(p => p.code === CURRENT_USER.subscription?.plan_code)?.precio_mensual_usd || 15}" class="search-box" style="width:100%;margin-top:3px"></label>
+            <label style="font-size:12px">Monto pagado (USD)<input id="pay-monto" type="number" min="0.5" step="0.01" required value="${finalDef.toFixed(2)}" class="search-box" style="width:100%;margin-top:3px"></label>
             <label style="font-size:12px">N° Referencia / Hash<input id="pay-ref" type="text" required minlength="3" class="search-box" style="width:100%;margin-top:3px" placeholder="Ej. 00482910"></label>
           </div>
           ${addons.length ? `
@@ -3500,7 +3947,7 @@
             <div style="max-height:130px;overflow:auto;display:flex;flex-direction:column;gap:4px">
               ${MY_PAYMENTS.map(p => `
                 <div style="display:flex;justify-content:space-between;font-size:11.5px;background:var(--bg-elev);padding:6px 8px;border-radius:6px">
-                  <span><b>${esc(p.plan_code.toUpperCase())}</b> · ${esc(p.metodo)} · Ref ${esc(p.referencia)}</span>
+                  <span><b>${esc(p.plan_code.toUpperCase())}</b> · ${esc(p.metodo)} · Ref ${esc(p.referencia)}${Number(p.descuento_referidos_usd || 0) > 0 ? ` · <span class="pos">-$${Number(p.descuento_referidos_usd).toFixed(2)} ref</span>` : ""}</span>
                   <span>$${Number(p.monto_usd).toFixed(2)} · <span class="tag ${p.status === "APPROVED" ? "ok" : p.status === "REJECTED" ? "bad" : "warn"}">${esc(p.status)}</span></span>
                 </div>
               `).join("")}
@@ -3510,11 +3957,20 @@
       `;
     }
 
-    function actualizarMontoPlanDefault() {
-      const sel = $("pay-plan"), inp = $("pay-monto");
+    function actualizarMontoPlanDefault(prefix = "pay") {
+      const sel = $(`${prefix}-plan`), inp = $(`${prefix}-monto`), chk = $(`${prefix}-usar-ref`), desg = $(`${prefix}-desglose-ref`);
       if (!sel || !inp) return;
       const opt = sel.options[sel.selectedIndex];
-      if (opt?.dataset?.precio) inp.value = opt.dataset.precio;
+      const base = Number(opt?.dataset?.precio || 15);
+      const descPct = (chk && chk.checked) ? Number(MY_REFERRALS?.descuento_disponible_pct ?? CURRENT_USER?.descuento_referidos_pct ?? 0) : 0;
+      const descUsd = Number((base * (descPct / 100)).toFixed(2));
+      const fin = Number(Math.max(0, base - descUsd).toFixed(2));
+      inp.value = fin.toFixed(2);
+      if (desg) {
+        desg.innerHTML = descPct > 0
+          ? `Precio base: $${base.toFixed(2)} − Rebaja referidos (${descPct.toFixed(0)}%): -$${descUsd.toFixed(2)} = <b class="pos">Total a pagar: $${fin.toFixed(2)}</b>`
+          : `Precio base: <b>$${base.toFixed(2)}</b> (sin aplicar rebaja de referidos)`;
+      }
     }
 
     async function enviarLogin() {
@@ -3545,6 +4001,7 @@
     async function enviarRegistro() {
       const msg = $("auth-msg");
       try {
+        const refIn = ($("in-reg-ref")?.value || REF_CODE_URL || "").trim().toUpperCase();
         const res = await fetch("/api/auth/register", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -3555,10 +4012,12 @@
             password: $("in-reg-pass").value,
             bankroll: parseFloat($("in-reg-banca").value || "100"),
             plan_solicitado: $("in-reg-plan").value,
+            referral_code: refIn,
           }),
         });
         const d = await res.json();
         if (!res.ok) throw new Error(_extraerErrorMsg(d, res.status));
+        sessionStorage.removeItem("fpl_ref_code");
         // Auto-login para mostrar inmediatamente la pantalla de reporte de pago
         const r2 = await fetch("/api/auth/login", {
           method: "POST",
@@ -3581,26 +4040,35 @@
       }
     }
 
-    async function enviarReportePago() {
-      const msg = $("pay-msg");
-      const addons = Array.from(document.querySelectorAll(".pay-addon-chk:checked")).map(x => x.value);
+    async function enviarReportePago(prefix = "pay") {
+      const msg = $(`${prefix}-msg`);
+      const addons = prefix === "pay" ? Array.from(document.querySelectorAll(".pay-addon-chk:checked")).map(x => x.value) : [];
+      const chkRef = $(`${prefix}-usar-ref`);
+      const aplicarRef = chkRef ? Boolean(chkRef.checked) : true;
       try {
         await apiJson("/api/billing/report_payment", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            plan_code: $("pay-plan").value,
-            metodo: $("pay-metodo").value,
-            monto_usd: parseFloat($("pay-monto").value),
-            referencia: $("pay-ref").value,
-            comprobante_nota: $("pay-nota").value,
+            plan_code: $(`${prefix}-plan`).value,
+            metodo: $(`${prefix}-metodo`).value,
+            monto_usd: parseFloat($(`${prefix}-monto`).value),
+            referencia: $(`${prefix}-ref`).value,
+            comprobante_nota: $(`${prefix}-nota`).value,
             dias_solicitados: 30,
             addons_solicitados: addons,
+            aplicar_descuento_referidos: aplicarRef,
           }),
         });
         await cargarPlanesYMisPagos();
-        const m2 = $("pay-msg");
-        if (m2) { m2.className = "alert ok"; m2.textContent = "✅ Pago reportado. El administrador lo revisará para activar tu cuenta."; }
+        if (prefix === "acc") {
+          ACCOUNT_SHOW_RENEW = false;
+          renderModalCuenta();
+          mostrarBanner("alert-ok", "✅ Renovación / cambio de plan reportado. El administrador lo revisará pronto.");
+        } else {
+          const m2 = $("pay-msg");
+          if (m2) { m2.className = "alert ok"; m2.textContent = "✅ Pago reportado. El administrador lo revisará para activar tu cuenta."; }
+        }
       } catch (e) {
         if (msg) { msg.className = "alert bad"; msg.textContent = e.message; }
       }
@@ -3627,29 +4095,131 @@
       mostrarAuthGate();
     }
 
-    function abrirModalCuenta() {
+    async function abrirModalCuenta() {
       if (!CURRENT_USER) return;
-      const m = $("account-modal"), card = $("account-modal-card");
+      ACCOUNT_SHOW_RENEW = false;
+      const m = $("account-modal");
       m.classList.remove("hide");
       m.style.display = "flex";
+      renderModalCuenta();
+      try {
+        const [mr, mq, bp] = await Promise.all([
+          apiJson("/api/referrals/me").catch(() => null),
+          apiJson("/api/chat/quota").catch(() => null),
+          BILLING_PLANS ? Promise.resolve(BILLING_PLANS) : fetch("/api/billing/plans").then(r => r.json()).catch(() => null),
+        ]);
+        if (mr) MY_REFERRALS = mr;
+        if (mq) CHAT_QUOTA = mq;
+        if (bp) BILLING_PLANS = bp;
+        renderModalCuenta();
+      } catch (_) {}
+    }
+
+    function copiarLinkReferido() {
+      const code = MY_REFERRALS?.referral_code || CURRENT_USER?.referral_code || "";
+      if (!code) return;
+      const url = `${location.origin}/?ref=${encodeURIComponent(code)}`;
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(url).then(() => mostrarBanner("alert-ok", `Enlace de referido copiado: ${url}`)).catch(() => prompt("Copia tu enlace de referido:", url));
+      } else {
+        prompt("Copia tu enlace de referido:", url);
+      }
+    }
+
+    function renderModalCuenta() {
+      const card = $("account-modal-card");
+      if (!card || !CURRENT_USER) return;
+      card.style.maxWidth = "560px";
       const sub = CURRENT_USER.subscription || {};
       const exp = sub.expires_at ? sub.expires_at.slice(0, 10) : "Sin vencimiento";
+      const refCode = MY_REFERRALS?.referral_code || CURRENT_USER.referral_code || "—";
+      const refUrl = refCode && refCode !== "—" ? `${location.origin}/?ref=${encodeURIComponent(refCode)}` : "";
+      const refDesc = Number(MY_REFERRALS?.descuento_disponible_pct ?? CURRENT_USER.descuento_referidos_pct ?? 0);
+      const refCfg = MY_REFERRALS?.config || { reward_pct: 15, welcome_pct: 10, max_discount_pct: 60 };
+      const q = CHAT_QUOTA;
+      const iaLbl = !q ? `${sub.ai_monthly_limit || 15}/mes` : (q.ilimitado ? "Ilimitado" : `${q.restantes}/${q.limite_plan + (q.extra_creditos || 0)}`);
+      const planes = BILLING_PLANS?.planes || [];
+      const metodos = BILLING_PLANS?.metodos_pago || ["PAGO_MOVIL", "BINANCE", "ZELLE", "TRANSFERENCIA"];
+      const planDef = planes.find(p => p.code === (sub.plan_code || "pro")) || planes[0] || { precio_mensual_usd: 29 };
+      const baseDef = Number(planDef.precio_mensual_usd || 29);
+      const descUsd = Number((baseDef * (refDesc / 100)).toFixed(2));
+      const finDef = Number(Math.max(0, baseDef - descUsd).toFixed(2));
+
       card.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-          <h3 style="margin:0">👤 Mi Cuenta y Banca Privada</h3>
+          <h3 style="margin:0">👤 Mi Cuenta, Suscripción y Referidos</h3>
           <button class="btn btn-xs btn-ghost" onclick="$('account-modal').classList.add('hide');$('account-modal').style.display='none'">✕</button>
         </div>
         <div class="kpi-row" style="margin-bottom:12px">
-          <div class="kpi-box"><div class="k-l">Plan</div><div class="k-v" style="font-size:15px">${esc((sub.plan_nombre || sub.plan_code || "Básico").toUpperCase())}</div></div>
-          <div class="kpi-box"><div class="k-l">Vence</div><div class="k-v" style="font-size:14px">${esc(exp)}</div></div>
-          <div class="kpi-box"><div class="k-l">Créditos IA Extra</div><div class="k-v" style="font-size:15px">${sub.extra_ai_credits ?? 0}</div></div>
+          <div class="kpi-box"><div class="k-l">Plan</div><div class="k-v" style="font-size:14px">${esc((sub.plan_nombre || sub.plan_code || "Básico").toUpperCase())}</div><div class="k-s">${LIGAS_META.length} ligas activas</div></div>
+          <div class="kpi-box"><div class="k-l">Vence</div><div class="k-v" style="font-size:13.5px">${esc(exp)}</div></div>
+          <div class="kpi-box"><div class="k-l">Chat IA</div><div class="k-v" style="font-size:14px">${esc(iaLbl)}</div><div class="k-s">Restantes mes</div></div>
+          <div class="kpi-box"><div class="k-l">Rebaja Ref.</div><div class="k-v pos" style="font-size:15px">${refDesc.toFixed(0)}%</div><div class="k-s">Tope ${refCfg.max_discount_pct}%</div></div>
         </div>
+
+        <div class="ref-box" style="margin-bottom:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <b style="font-size:13px;color:#fff">🎁 Invita y ahorra en tu suscripción</b>
+            <span class="tag ok">Código: ${esc(refCode)}</span>
+          </div>
+          <div class="mut" style="font-size:11.5px">
+            Cada amigo que se registre con tu enlace y apruebe su primer pago te suma <b class="pos">${refCfg.reward_pct}%</b> de rebaja en tu mensualidad (acumulable hasta <b>${refCfg.max_discount_pct}%</b>), y tu amigo recibe <b>${refCfg.welcome_pct}%</b> de bienvenida.
+          </div>
+          ${refUrl ? `
+            <div style="display:flex;gap:6px;align-items:center">
+              <input type="text" readonly value="${esc(refUrl)}" style="flex:1;min-width:0;font-size:11.5px" onclick="this.select()">
+              <button type="button" class="btn btn-xs btn-ok" onclick="copiarLinkReferido()">📋 Copiar enlace</button>
+            </div>
+          ` : ""}
+          <div style="display:flex;gap:12px;font-size:11.5px" class="mut">
+            <span>Aprobados: <b class="pos">${MY_REFERRALS?.aprobados ?? 0}</b></span>
+            <span>Pendientes de pago: <b style="color:var(--warn)">${MY_REFERRALS?.pendientes ?? 0}</b></span>
+            <span>Rebaja disponible: <b class="pos">${refDesc.toFixed(0)}%</b></span>
+          </div>
+        </div>
+
         <form onsubmit="event.preventDefault();guardarMiBanca()" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
           <label style="font-size:12px">Mi Banca Personal ($ USD) — Solo afecta tu cálculo Kelly y tu límite diario del 5%
             <input id="inp-mi-banca" type="number" min="1" max="1000000" step="0.01" value="${Number(CURRENT_USER.bankroll || 100).toFixed(2)}" class="search-box" style="width:100%;margin-top:4px">
           </label>
-          <button type="submit" class="btn btn-ok" style="justify-content:center">💾 Actualizar mi banca</button>
+          <div style="display:flex;gap:8px">
+            <button type="submit" class="btn btn-ok" style="flex:1;justify-content:center">💾 Actualizar mi banca</button>
+            <button type="button" class="btn btn-acc" onclick="ACCOUNT_SHOW_RENEW=!ACCOUNT_SHOW_RENEW;renderModalCuenta()">🔄 ${ACCOUNT_SHOW_RENEW ? "Ocultar" : "Renovar / Cambiar Plan"}</button>
+          </div>
         </form>
+
+        ${ACCOUNT_SHOW_RENEW && planes.length ? `
+          <div style="border-top:1px solid var(--brd);padding-top:10px;margin-bottom:8px">
+            <div id="acc-msg" class="hide" style="margin-bottom:8px"></div>
+            <form onsubmit="event.preventDefault();enviarReportePago('acc')" style="display:flex;flex-direction:column;gap:8px">
+              <div class="split-2">
+                <label style="font-size:12px">Plan
+                  <select id="acc-plan" class="search-box" style="width:100%;margin-top:3px" onchange="actualizarMontoPlanDefault('acc')">
+                    ${planes.map(p => `<option value="${esc(p.code)}" data-precio="${p.precio_mensual_usd}" ${p.code === planDef.code ? "selected" : ""}>${esc(_etiquetaPlanResumen(p))}</option>`).join("")}
+                  </select>
+                </label>
+                <label style="font-size:12px">Método
+                  <select id="acc-metodo" class="search-box" style="width:100%;margin-top:3px">
+                    ${metodos.map(m => `<option value="${esc(m)}">${esc(m.replace("_", " "))}</option>`).join("")}
+                  </select>
+                </label>
+              </div>
+              ${refDesc > 0 ? `
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+                  <input id="acc-usar-ref" type="checkbox" checked onchange="actualizarMontoPlanDefault('acc')">
+                  <span>Aplicar mi rebaja de referidos (${refDesc.toFixed(0)}%)</span>
+                </label>
+                <div id="acc-desglose-ref" class="mut" style="font-size:11.5px">Precio base: $${baseDef.toFixed(2)} − Rebaja: -$${descUsd.toFixed(2)} = <b class="pos">$${finDef.toFixed(2)}</b></div>
+              ` : ""}
+              <div class="split-2">
+                <label style="font-size:12px">Monto pagado ($)<input id="acc-monto" type="number" min="0.5" step="0.01" required value="${finDef.toFixed(2)}" class="search-box" style="width:100%;margin-top:3px"></label>
+                <label style="font-size:12px">Referencia / Hash<input id="acc-ref" type="text" required minlength="3" class="search-box" style="width:100%;margin-top:3px" placeholder="Ej. 00482910"></label>
+              </div>
+              <input id="acc-nota" type="text" class="search-box" style="width:100%" placeholder="Nota / banco origen (opcional)">
+              <button type="submit" class="btn btn-ok" style="justify-content:center">📤 Reportar Pago de Renovación / Cambio</button>
+            </form>
+          </div>
+        ` : ""}
         <div class="mut" style="font-size:11.5px">Add-ons activos: ${(sub.addons || []).length ? esc(sub.addons.join(", ")) : "Ninguno"}</div>
       `;
     }
@@ -3676,20 +4246,68 @@
     async function cargarDatosAdmin() {
       if (CURRENT_USER?.role !== "admin") return;
       try {
-        const [met, usrs, pays, aud] = await Promise.all([
+        const [met, usrs, pays, aud, plans, refs] = await Promise.all([
           apiJson("/api/admin/metrics"),
           apiJson(`/api/admin/users?status=${encodeURIComponent(ADMIN_USER_FILTRO)}&q=${encodeURIComponent(ADMIN_USER_BUSQ)}`),
           apiJson(`/api/admin/payments?status=${encodeURIComponent(ADMIN_PAY_FILTRO)}`),
           apiJson("/api/admin/audit?limit=40"),
+          fetch("/api/billing/plans").then(r => r.json()).catch(() => BILLING_PLANS),
+          apiJson("/api/admin/referrals").catch(() => null),
         ]);
         ADMIN_METRICS = met;
         ADMIN_USERS = usrs.users || [];
         ADMIN_PAYMENTS = pays.payments || [];
         ADMIN_AUDIT = aud.logs || [];
+        if (plans) BILLING_PLANS = plans;
+        if (refs) ADMIN_REFERRALS = refs;
       } catch (e) {
         mostrarBanner("alert-bad", `Error cargando panel admin: ${e.message}`);
       }
       renderAdminPanel();
+    }
+
+    async function adminGuardarConfigReferidos() {
+      try {
+        await apiJson("/api/admin/referrals/config", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            reward_pct: parseFloat($("adm-ref-reward").value),
+            welcome_pct: parseFloat($("adm-ref-welcome").value),
+            max_discount_pct: parseFloat($("adm-ref-max").value),
+          }),
+        });
+        mostrarBanner("alert-ok", "Configuración de rebajas por referidos actualizada.");
+        await cargarDatosAdmin();
+      } catch (e) { mostrarBanner("alert-bad", e.message); }
+    }
+
+    async function adminGuardarPlan(code) {
+      try {
+        const precio = parseFloat($(`adm-plan-precio-${code}`).value);
+        const aiLim = parseInt($(`adm-plan-ai-${code}`).value, 10);
+        const todas = $(`adm-plan-all-${code}`)?.checked;
+        const ligasSel = todas
+          ? ["ALL"]
+          : Array.from(document.querySelectorAll(`.adm-plan-lg-${code}:checked`)).map(x => x.value);
+        if (!todas && !ligasSel.length) {
+          mostrarBanner("alert-warn", "Selecciona al menos 1 liga o marca 'Todas las ligas'.");
+          return;
+        }
+        await apiJson(`/api/admin/plans/${encodeURIComponent(code)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            precio_mensual_usd: precio,
+            ai_monthly_limit: aiLim,
+            ligas_permitidas: ligasSel,
+          }),
+        });
+        mostrarBanner("alert-ok", `Plan ${code.toUpperCase()} actualizado en vivo.`);
+        await cargarDatosAdmin();
+        await cargarConfigLigas();
+        renderSidebarLigas();
+      } catch (e) { mostrarBanner("alert-bad", e.message); }
     }
 
     function renderAdminPanel() {
@@ -3715,6 +4333,7 @@
           <div class="pill-tabs">
             <button class="pill-tab ${ADMIN_TAB === "pagos" ? "on" : ""}" onclick="ADMIN_TAB='pagos';renderAdminPanel()">💳 Pagos por Revisar (${ADMIN_PAYMENTS.length})</button>
             <button class="pill-tab ${ADMIN_TAB === "usuarios" ? "on" : ""}" onclick="ADMIN_TAB='usuarios';renderAdminPanel()">👥 Suscriptores (${ADMIN_USERS.length})</button>
+            <button class="pill-tab ${ADMIN_TAB === "planes" ? "on" : ""}" onclick="ADMIN_TAB='planes';renderAdminPanel()">⚙️ Planes y Referidos</button>
             <button class="pill-tab ${ADMIN_TAB === "auditoria" ? "on" : ""}" onclick="ADMIN_TAB='auditoria';renderAdminPanel()">📋 Auditoría</button>
           </div>
 
@@ -3731,7 +4350,7 @@
               ${ADMIN_PAYMENTS.length ? ADMIN_PAYMENTS.map(p => `
                 <div class="card card-pad" style="background:var(--bg-elev);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
                   <div>
-                    <div><b>${esc(p.user_nombre)}</b> (${esc(p.user_email)}) · <span class="tag info">${esc(p.plan_code.toUpperCase())}</span></div>
+                    <div><b>${esc(p.user_nombre)}</b> (${esc(p.user_email)}) · <span class="tag info">${esc(p.plan_code.toUpperCase())}</span>${Number(p.descuento_referidos_usd || 0) > 0 ? ` <span class="tag ok">🎁 Base $${Number(p.precio_base_usd || p.monto_usd).toFixed(2)} − Desc. $${Number(p.descuento_referidos_usd).toFixed(2)}</span>` : ""}</div>
                     <div class="mut" style="font-size:11.5px">$${Number(p.monto_usd).toFixed(2)} · ${esc(p.metodo)} · Ref: <b>${esc(p.referencia)}</b> · ${p.dias_solicitados} días ${p.comprobante_nota ? `· "${esc(p.comprobante_nota)}"` : ""}</div>
                   </div>
                   <div style="display:flex;gap:6px;align-items:center">
@@ -3744,6 +4363,61 @@
                 </div>
               `).join("") : `<div class="mut">No hay pagos en este filtro.</div>`}
             </div>
+          ` : ADMIN_TAB === "planes" ? `
+            ${(() => {
+              const cfgR = ADMIN_REFERRALS?.config || { reward_pct: 15, welcome_pct: 10, max_discount_pct: 60 };
+              const planes = BILLING_PLANS?.planes || [];
+              const catL = BILLING_PLANS?.catalogo_ligas || CATALOGO_LIGAS_ALL;
+              return `
+                <div class="card card-pad" style="background:var(--bg-elev);display:flex;flex-direction:column;gap:10px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                    <b>🎁 Programa de Referidos y Rebajas</b>
+                    <div style="display:flex;gap:8px;font-size:11.5px">
+                      <span class="tag ok">Aprobados: ${ADMIN_REFERRALS?.total_aprobados ?? 0}</span>
+                      <span class="tag warn">Pendientes: ${ADMIN_REFERRALS?.total_pendientes ?? 0}</span>
+                      <span class="tag info">Rebajas otorgadas: ${fmtUsd(ADMIN_REFERRALS?.descuentos_otorgados_usd ?? 0)}</span>
+                    </div>
+                  </div>
+                  <div class="split-3">
+                    <label style="font-size:11.5px">Rebaja al invitador (%)<input id="adm-ref-reward" type="number" min="0" max="100" step="1" value="${cfgR.reward_pct}" style="width:100%;margin-top:3px"></label>
+                    <label style="font-size:11.5px">Bienvenida al invitado (%)<input id="adm-ref-welcome" type="number" min="0" max="100" step="1" value="${cfgR.welcome_pct}" style="width:100%;margin-top:3px"></label>
+                    <label style="font-size:11.5px">Tope acumulable (%)<input id="adm-ref-max" type="number" min="0" max="100" step="1" value="${cfgR.max_discount_pct}" style="width:100%;margin-top:3px"></label>
+                  </div>
+                  <div><button class="btn btn-xs btn-ok" onclick="adminGuardarConfigReferidos()">💾 Guardar Reglas de Referidos</button></div>
+                </div>
+
+                <div style="display:flex;flex-direction:column;gap:10px">
+                  ${planes.map(p => {
+                    const todas = Boolean(p.todas_las_ligas);
+                    const setL = new Set(p.ligas_permitidas || []);
+                    return `
+                      <div class="card card-pad" style="background:var(--bg-elev);display:flex;flex-direction:column;gap:9px">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                          <b>${esc(p.nombre)} <span class="tag info">${esc(p.code.toUpperCase())}</span></b>
+                          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                            <label style="font-size:11.5px">Precio $ <input id="adm-plan-precio-${esc(p.code)}" type="number" min="0" step="1" value="${Number(p.precio_mensual_usd).toFixed(2)}" style="width:82px"></label>
+                            <label style="font-size:11.5px">Chats IA/mes <input id="adm-plan-ai-${esc(p.code)}" type="number" min="0" step="5" value="${p.ai_monthly_limit || 15}" style="width:76px"></label>
+                            <button class="btn btn-xs btn-ok" onclick="adminGuardarPlan('${esc(p.code)}')">💾 Guardar Plan</button>
+                          </div>
+                        </div>
+                        <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+                          <input id="adm-plan-all-${esc(p.code)}" type="checkbox" ${todas ? "checked" : ""}>
+                          <b>Incluir TODAS las ligas activas y futuras</b>
+                        </label>
+                        <div style="display:flex;flex-wrap:wrap;gap:6px">
+                          ${catL.map(l => `
+                            <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;background:var(--panel);padding:3px 7px;border-radius:6px;border:1px solid var(--brd);cursor:pointer">
+                              <input type="checkbox" class="adm-plan-lg-${esc(p.code)}" value="${esc(l.slug)}" ${(todas || setL.has(l.slug)) ? "checked" : ""}>
+                              ${esc(l.nombre)}
+                            </label>
+                          `).join("")}
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              `;
+            })()}
           ` : ADMIN_TAB === "usuarios" ? `
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <select class="search-box" onchange="ADMIN_USER_FILTRO=this.value;cargarDatosAdmin()">
@@ -3896,6 +4570,16 @@
 
     // INICIALIZACIÓN Y SINCRONIZACIÓN ASÍNCRONA EN VIVO (PLAN V10 + MULTI-TENANT AUTH)
     window.addEventListener("DOMContentLoaded", () => {
+      try {
+        const qp = new URLSearchParams(location.search);
+        const refParam = (qp.get("ref") || sessionStorage.getItem("fpl_ref_code") || "").trim().toUpperCase();
+        if (refParam) {
+          REF_CODE_URL = refParam;
+          sessionStorage.setItem("fpl_ref_code", refParam);
+          if (!getAccessToken()) AUTH_TAB = "register";
+          validarCodigoRefVivo(refParam);
+        }
+      } catch (_) {}
       $("fecha-sel").value = isoLocalDate(0);
       actualizarPillsFecha();
       verificarSesionInicial(true).then((ok) => {

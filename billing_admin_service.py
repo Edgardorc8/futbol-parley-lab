@@ -6,7 +6,9 @@ import json
 import sqlite3
 
 import auth_service as AUTH
+import catalogo_ligas as CL
 import historial as H
+import referral_service as REF
 
 ADDONS_DISPONIBLES = (
     {"code": "addon_chatbot_ia", "nombre": "Chatbot IA Conversacional", "descripcion": "Consultas interactivas sobre el motor real"},
@@ -36,16 +38,73 @@ def _registrar_auditoria(c: sqlite3.Connection, admin_id: int, target_uid: int |
 def listar_planes() -> dict:
     with H._conn() as c:
         rows = [dict(r) for r in c.execute("SELECT * FROM plans WHERE activo=1 ORDER BY precio_mensual_usd ASC").fetchall()]
+        cfg_ref = REF.obtener_config_referidos(c)
+    activas_map = {x["slug"]: x["nombre"] for x in CL.ligas_activas()}
     for r in rows:
         try:
-            r["features"] = json.loads(r.pop("features_json", "{}"))
+            feats = json.loads(r.pop("features_json", "{}"))
         except Exception:
-            r["features"] = {}
+            feats = {}
+        r["features"] = feats
+        lp = feats.get("ligas_permitidas")
+        if isinstance(lp, list) and any(str(x).upper() == "ALL" for x in lp):
+            slugs_p = list(activas_map.keys())
+            r["todas_las_ligas"] = True
+        elif isinstance(lp, list) and lp:
+            slugs_p = [s for s in lp if s in activas_map]
+            r["todas_las_ligas"] = False
+        else:
+            slugs_p = CL.slugs_por_tier(r["code"])
+            r["todas_las_ligas"] = r["code"] == "vip"
+        r["ligas_permitidas"] = slugs_p
+        r["ligas_nombres"] = [activas_map[s] for s in slugs_p if s in activas_map]
+        r["total_ligas"] = len(slugs_p)
     return {
         "planes": rows,
         "addons": list(ADDONS_DISPONIBLES),
         "metodos_pago": sorted(AUTH.METODOS_PAGO),
+        "referidos_config": cfg_ref,
+        "catalogo_ligas": CL.ligas_activas(),
     }
+
+
+def actualizar_plan_admin(
+    admin_id: int,
+    plan_code: str,
+    *,
+    nombre: str | None = None,
+    precio_mensual_usd: float | None = None,
+    ai_monthly_limit: int | None = None,
+    ligas_permitidas: list[str] | None = None,
+) -> dict:
+    pcode = str(plan_code or "").strip().lower()
+    with H._conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT * FROM plans WHERE code=?", (pcode,)).fetchone()
+        if not row:
+            raise ValueError(f"Plan no encontrado: {pcode}")
+        try:
+            feats = json.loads(row["features_json"] or "{}")
+        except Exception:
+            feats = {}
+        nom_f = str(nombre).strip() if nombre is not None and str(nombre).strip() else row["nombre"]
+        pre_f = round(max(0.0, float(precio_mensual_usd)), 2) if precio_mensual_usd is not None else float(row["precio_mensual_usd"])
+        ai_f = max(0, int(ai_monthly_limit)) if ai_monthly_limit is not None else int(row["ai_monthly_limit"])
+        if ligas_permitidas is not None:
+            activas = {x["slug"] for x in CL.ligas_activas()}
+            if any(str(x).strip().upper() == "ALL" for x in ligas_permitidas):
+                feats["ligas_permitidas"] = ["ALL"]
+            else:
+                feats["ligas_permitidas"] = [str(x).strip() for x in ligas_permitidas if str(x).strip() in activas]
+        c.execute(
+            "UPDATE plans SET nombre=?, precio_mensual_usd=?, ai_monthly_limit=?, features_json=? WHERE code=?",
+            (nom_f, pre_f, ai_f, json.dumps(feats, ensure_ascii=False), pcode),
+        )
+        _registrar_auditoria(
+            c, admin_id, None, "UPDATE_PLAN",
+            {"plan_code": pcode, "precio_mensual_usd": pre_f, "ai_monthly_limit": ai_f, "ligas_permitidas": feats.get("ligas_permitidas")},
+        )
+    return listar_planes()
 
 
 def reportar_pago_usuario(
@@ -58,6 +117,7 @@ def reportar_pago_usuario(
     comprobante_nota: str = "",
     dias_solicitados: int = 30,
     addons_solicitados: list[str] | None = None,
+    aplicar_descuento_referidos: bool = True,
 ) -> dict:
     met = str(metodo or "").strip().upper()
     if met not in AUTH.METODOS_PAGO:
@@ -80,23 +140,36 @@ def reportar_pago_usuario(
         u = c.execute("SELECT id FROM users WHERE id=?", (int(user_id),)).fetchone()
         if not u:
             raise ValueError("Usuario no encontrado.")
-        p = c.execute("SELECT code FROM plans WHERE code=? AND activo=1", (pcode,)).fetchone()
+        p = c.execute("SELECT code, precio_mensual_usd FROM plans WHERE code=? AND activo=1", (pcode,)).fetchone()
         if not p:
             raise ValueError(f"Plan no encontrado: {pcode}")
+        precio_base = round(float(p["precio_mensual_usd"] or monto) * (dias / 30.0), 2)
+        desc_usd = 0.0
+        reward_ids: list[int] = []
+        if aplicar_descuento_referidos and precio_base > 0:
+            desc_info = REF.calcular_descuento_disponible_en_conn(c, int(user_id), precio_base)
+            desc_usd = float(desc_info["descuento_usd"])
+            reward_ids = list(desc_info["reward_ids"])
+
         cur = c.execute(
             """INSERT INTO payment_records
-               (user_id, plan_code, monto_usd, metodo, referencia, comprobante_nota,
-                dias_solicitados, addons_solicitados_json, status, created_at)
-               VALUES (?,?,?,?,?,?,?,?,'PENDING',?)""",
+               (user_id, plan_code, monto_usd, precio_base_usd, descuento_referidos_usd, reward_ids_json,
+                metodo, referencia, comprobante_nota, dias_solicitados, addons_solicitados_json, status, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,'PENDING',?)""",
             (
-                int(user_id), pcode, monto, met, ref,
+                int(user_id), pcode, monto, precio_base, desc_usd,
+                json.dumps(reward_ids, ensure_ascii=False),
+                met, ref,
                 str(comprobante_nota or "").strip()[:300],
                 dias, json.dumps(addons_clean, ensure_ascii=False), ahora,
             ),
         )
         pid = int(cur.lastrowid)
+        if reward_ids:
+            REF.reservar_recompensas_en_pago_en_conn(c, reward_ids, pid)
         row = dict(c.execute("SELECT * FROM payment_records WHERE id=?", (pid,)).fetchone())
     row["addons_solicitados"] = json.loads(row.pop("addons_solicitados_json", "[]"))
+    row["reward_ids"] = json.loads(row.pop("reward_ids_json", "[]") or "[]")
     return row
 
 
@@ -388,9 +461,10 @@ def revisar_pago_admin(
                 "UPDATE payment_records SET status='APPROVED', reviewed_by=?, reviewed_at=? WHERE id=?",
                 (int(admin_id), ahora, int(payment_id)),
             )
+            ref_cred = REF.acreditar_referido_al_aprobar_pago_en_conn(c, uid)
             _registrar_auditoria(
                 c, admin_id, uid, "APPROVE_PAYMENT",
-                {"payment_id": int(payment_id), "monto_usd": float(pr["monto_usd"]), "plan_code": pcode, "dias": dias},
+                {"payment_id": int(payment_id), "monto_usd": float(pr["monto_usd"]), "plan_code": pcode, "dias": dias, "referido_acreditado": ref_cred},
             )
         else:
             motivo = str(rejection_reason or "Referencia no verificada").strip()[:300]
@@ -398,6 +472,7 @@ def revisar_pago_admin(
                 "UPDATE payment_records SET status='REJECTED', reviewed_by=?, reviewed_at=?, rejection_reason=? WHERE id=?",
                 (int(admin_id), ahora, motivo, int(payment_id)),
             )
+            REF.liberar_recompensas_de_pago_en_conn(c, int(payment_id))
             _registrar_auditoria(
                 c, admin_id, uid, "REJECT_PAYMENT",
                 {"payment_id": int(payment_id), "motivo": motivo},

@@ -651,9 +651,9 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
         )""")
 
         for p_code, p_nom, p_usd, p_ai, p_tks, p_feat in (
-            ("basico", "Plan Básico", 15.0, 15, 10, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":false,"excel":false,"combinadas_ia":false}'),
-            ("pro", "Plan Pro", 29.0, 60, 30, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":true,"excel":true,"combinadas_ia":true}'),
-            ("vip", "Plan VIP Syndicate", 59.0, 300, 100, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":true,"excel":true,"combinadas_ia":true,"alertas":true}'),
+            ("basico", "Plan Básico", 15.0, 15, 10, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":false,"excel":false,"combinadas_ia":false,"ligas_permitidas":["eng.1","esp.1","ita.1"]}'),
+            ("pro", "Plan Pro", 29.0, 80, 30, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":true,"excel":true,"combinadas_ia":true,"ligas_permitidas":["eng.1","esp.1","ita.1","ger.1","fra.1","uefa.champions","uefa.europa","por.1","ned.1"]}'),
+            ("vip", "Plan VIP Syndicate", 59.0, 300, 100, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":true,"excel":true,"combinadas_ia":true,"alertas":true,"ligas_permitidas":["ALL"]}'),
         ):
             c.execute(
                 """INSERT OR IGNORE INTO plans
@@ -661,6 +661,55 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
                    VALUES (?,?,?,?,?,?,1)""",
                 (p_code, p_nom, p_usd, p_ai, p_tks, p_feat),
             )
+            # Backfill no destructivo: si un plan existente aún no tiene `ligas_permitidas`, agregarlo sin pisar cambios del admin
+            row_p = c.execute("SELECT features_json FROM plans WHERE code=?", (p_code,)).fetchone()
+            if row_p:
+                try:
+                    fj = json.loads(row_p["features_json"] or "{}")
+                except Exception:
+                    fj = {}
+                if "ligas_permitidas" not in fj:
+                    fj["ligas_permitidas"] = json.loads(p_feat)["ligas_permitidas"]
+                    c.execute("UPDATE plans SET features_json=? WHERE code=?", (json.dumps(fj, ensure_ascii=False), p_code))
+
+        # --- Tablas y columnas de Referidos con Rebaja en Suscripción ---
+        cols_usr = {r[1] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+        if "referral_code" not in cols_usr:
+            c.execute("ALTER TABLE users ADD COLUMN referral_code TEXT")
+        if "referred_by_user_id" not in cols_usr:
+            c.execute("ALTER TABLE users ADD COLUMN referred_by_user_id INTEGER")
+
+        cols_pr = {r[1] for r in c.execute("PRAGMA table_info(payment_records)").fetchall()}
+        if "precio_base_usd" not in cols_pr:
+            c.execute("ALTER TABLE payment_records ADD COLUMN precio_base_usd REAL")
+        if "descuento_referidos_usd" not in cols_pr:
+            c.execute("ALTER TABLE payment_records ADD COLUMN descuento_referidos_usd REAL NOT NULL DEFAULT 0.0")
+        if "reward_ids_json" not in cols_pr:
+            c.execute("ALTER TABLE payment_records ADD COLUMN reward_ids_json TEXT NOT NULL DEFAULT '[]'")
+
+        c.execute("""CREATE TABLE IF NOT EXISTS referrals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            referrer_user_id INTEGER NOT NULL,
+            referred_user_id INTEGER NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'PENDING_PAYMENT',
+            reward_pct REAL NOT NULL DEFAULT 15.0,
+            reward_usd REAL NOT NULL DEFAULT 0.0,
+            qualified_at TEXT,
+            created_at TEXT NOT NULL
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS referral_rewards (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            referral_id INTEGER,
+            tipo TEXT NOT NULL DEFAULT 'PCT',
+            valor REAL NOT NULL DEFAULT 15.0,
+            origen TEXT NOT NULL DEFAULT 'referido_aprobado',
+            usado_en_payment_id INTEGER,
+            estado TEXT NOT NULL DEFAULT 'DISPONIBLE',
+            created_at TEXT NOT NULL
+        )""")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_ref_code ON users(referral_code) WHERE referral_code IS NOT NULL")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_ref_rewards_user ON referral_rewards(user_id, estado)")
 
         # Aislamiento user_id en tablas operativas existentes
         cols_tk2 = {r[1] for r in c.execute("PRAGMA table_info(tickets)").fetchall()}

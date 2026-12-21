@@ -16,7 +16,9 @@ import secrets
 import sqlite3
 from pathlib import Path
 
+import catalogo_ligas as CL
 import historial as H
+import referral_service as REF
 
 _RE_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _ACCESS_TTL_SEG = 3600 * 12  # 12 horas
@@ -266,7 +268,14 @@ def _construir_resumen_usuario(c: sqlite3.Connection, row_u: sqlite3.Row) -> dic
         and sub_dict["status"] == "ACTIVE"
         and exp_ok
     )
-    return {
+    ref_code = row_u["referral_code"] if "referral_code" in row_u.keys() else None
+    if not ref_code:
+        try:
+            ref_code = REF.asegurar_codigo_referido_en_conn(c, uid, row_u["nombre"])
+        except Exception:
+            ref_code = ""
+    desc_info = REF.calcular_descuento_disponible_en_conn(c, uid, float(sub["precio_mensual_usd"] or 0.0) if sub else 0.0)
+    usr_out = {
         "id": uid,
         "email": row_u["email"],
         "nombre": row_u["nombre"],
@@ -274,6 +283,8 @@ def _construir_resumen_usuario(c: sqlite3.Connection, row_u: sqlite3.Row) -> dic
         "role": row_u["role"],
         "status": row_u["status"],
         "acceso_activo": acceso_activo,
+        "referral_code": ref_code or "",
+        "descuento_referidos_pct": desc_info["descuento_pct"],
         "created_at": row_u["created_at"],
         "last_login_at": row_u["last_login_at"],
         "subscription": sub_dict,
@@ -281,6 +292,8 @@ def _construir_resumen_usuario(c: sqlite3.Connection, row_u: sqlite3.Row) -> dic
         "cap_diario_pct": float(risk["cap_diario_pct"]) if risk else 0.05,
         "kelly_fraction": float(risk["kelly_fraction"]) if risk else 0.25,
     }
+    usr_out["ligas_permitidas"] = sorted(CL.resolver_ligas_permitidas_usuario(usr_out))
+    return usr_out
 
 
 def obtener_usuario_completo(user_id: int) -> dict | None:
@@ -306,6 +319,7 @@ def registrar_usuario(
     role: str = "user",
     status: str = "PENDING_APPROVAL",
     bankroll_inicial: float = 100.0,
+    referral_code: str = "",
 ) -> dict:
     em = normalizar_email(email)
     nom = str(nombre or "").strip()
@@ -348,6 +362,9 @@ def registrar_usuario(
                VALUES (?,?,?,?,?)""",
             (uid, banca, 0.05, 0.25, ahora),
         )
+        REF.asegurar_codigo_referido_en_conn(c, uid, nom)
+        if referral_code:
+            REF.vincular_referido_en_conn(c, uid, referral_code)
         row = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
         return _construir_resumen_usuario(c, row)
 

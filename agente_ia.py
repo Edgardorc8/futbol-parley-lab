@@ -1677,39 +1677,81 @@ def responder_chat_usuario(
     riesgo_usuario: dict | None = None,
     bajas_por_partido: dict[str, dict] | None = None,
     memoria_sistema: dict | None = None,
+    boleta_usuario: list[dict] | None = None,
+    ligas_permitidas: set[str] | None = None,
     liga: str = "TODAS",
-    modo: str = "auto",
+    modo: str = "consenso",
+    usar_doble_agente: bool = True,
 ) -> dict:
-    """Chatbot IA Grounded: responde preguntas del usuario usando EXCLUSIVAMENTE el catálogo real del motor."""
+    """Chatbox Interactivo Doble IA (Analista + Auditor Escéptico) 100% conectado al motor matemático, V11 y V12."""
     q = str(pregunta or "").strip()
     if len(q) < 2:
         raise ValueError("Escribe una pregunta válida para el analista IA.")
     q = q[:600]
 
-    modo_norm = str(modo or _leer_env("AGENTE_MODO", "auto")).lower().strip()
+    modo_norm = str(modo or _leer_env("AGENTE_MODO", "consenso")).lower().strip()
     if modo_norm not in MODOS_AGENTE:
-        modo_norm = "auto"
+        modo_norm = "consenso"
 
     estado_provs = detectar_proveedores_disponibles(check_local=(modo_norm in ("consenso", "auto", "local", "ollama", "lmstudio")))
     if not estado_provs["activos"]:
         raise ValueError("No hay ningún proveedor IA configurado en el servidor (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY u Ollama/LM Studio).")
 
+    # Filtrar estrictamente el centro a las ligas permitidas por la suscripción del usuario
+    centro_eff = centro
+    if ligas_permitidas is not None:
+        cards_all = centro.get("partidos_cards") or []
+        centro_eff = dict(centro, partidos_cards=[c for c in cards_all if str(c.get("liga") or "") in ligas_permitidas])
+
     dossier, catalogo = _construir_dossier_jornada(
-        centro,
+        centro_eff,
         None,
         liga=liga,
         perfil="equilibrado",
         bajas_por_partido=bajas_por_partido,
         memoria_sistema=memoria_sistema,
     )
-    if not catalogo:
+    if not catalogo and not boleta_usuario:
         return {
             "ok": True,
-            "respuesta": "No hay partidos pre-partido con cuotas directas disponibles para esa fecha o liga en este momento.",
+            "respuesta": "No hay partidos abiertos con cuotas directas disponibles en tus ligas para esa fecha (los partidos a menos de 30 minutos o ya iniciados están cerrados).",
             "picks": [],
             "combinada": None,
+            "validacion_boleta": None,
+            "auditoria_doble_ia": None,
             "modelo_ia": "motor_sin_catalogo",
         }
+
+    # Enriquecer cada pata de la boleta enviada por el usuario con datos reales del motor + V11 + V12
+    boleta_ctx: list[dict] = []
+    if boleta_usuario:
+        import centro_pronosticos as CP
+        mem_mkt = (memoria_sistema or {}).get("por_mercado_global") or {}
+        cards_by_p = {str(c.get("partido") or "").strip().upper(): c for c in (centro_eff.get("partidos_cards") or [])}
+        for pt in boleta_usuario[:8]:
+            p_nom = str(pt.get("partido") or "").strip()
+            mkt_p = str(pt.get("mercado") or "").strip()
+            sel_p = str(pt.get("seleccion") or "").strip()
+            card_m = cards_by_p.get(p_nom.upper())
+            mkt_real = None
+            if card_m:
+                for mm in card_m.get("mercados") or []:
+                    if str(mm.get("mercado") or "").upper() == mkt_p.upper() and (not sel_p or str(mm.get("seleccion") or "").upper() == sel_p.upper()):
+                        mkt_real = mm
+                        break
+            st_v11 = (mem_mkt.get(CP._mercado_memoria_key(mkt_p)) or {}).get("estado_acierto", "NEUTRO") if hasattr(CP, "_mercado_memoria_key") else "NEUTRO"
+            boleta_ctx.append({
+                "partido": p_nom,
+                "mercado": mkt_p,
+                "seleccion": sel_p,
+                "cuota_usuario": pt.get("cuota") or (mkt_real.get("cuota_ejecutable") if mkt_real else None),
+                "prob_modelo_pct": round(float(mkt_real["probabilidad"]) * 100, 1) if (mkt_real and mkt_real.get("probabilidad") is not None) else None,
+                "ev_pct": round(float(mkt_real["ev_real"]) * 100, 1) if (mkt_real and mkt_real.get("ev_real") is not None) else None,
+                "coherencia": (mkt_real.get("coherencia") or {}).get("estado") if mkt_real else None,
+                "estado_mercado_v11": st_v11,
+                "partido_cerrado_o_fin": bool(card_m and (card_m.get("completado") or card_m.get("en_juego_o_finalizado"))),
+                "pick_oficial_motor": (card_m.get("pick_duro") or {}).get("seleccion") if (card_m and (card_m.get("pick_duro") or {}).get("disponible")) else None,
+            })
 
     ctx_riesgo = {
         "bankroll": (riesgo_usuario or {}).get("bankroll"),
@@ -1722,41 +1764,52 @@ def responder_chat_usuario(
     ]
 
     prompt = (
-        "Eres el Analista Cuantitativo Asistente de Fútbol Parley Lab. "
-        "Responde la consulta del usuario en español basándote ÚNICAMENTE en los hechos reales del DOSSIER "
-        "y en el CATÁLOGO cerrado (IDs M1..Mn). "
+        "Eres el Analista Cuantitativo Interactivo de Fútbol Parley Lab. "
+        "Responde al usuario en español claro y directo basándote EXCLUSIVAMENTE en los hechos reales del DOSSIER, "
+        "la memoria histórica V11 (`ALTO_ACIERTO` / `CUARENTENA` / `patrones_fallo_7d`), la BOLETA_USUARIO (si existe) "
+        "y el CATÁLOGO cerrado (IDs M1..Mn).\n"
         "REGLAS INVIOLABLES:\n"
         "1. JAMÁS inventes partidos, equipos, lesiones, cuotas ni probabilidades fuera del DOSSIER.\n"
-        "2. Toda selección o combinada debe devolverse EXCLUSIVAMENTE mediante sus IDs exactos (ej. 'M1', 'M4').\n"
-        "3. En 'combinada_ids', NUNCA incluyas dos IDs del mismo partido ni más de 4 selecciones.\n"
-        "4. Ten en cuenta la banca y exposición disponible del usuario si pregunta cuánto apostar.\n"
+        "2. Toda selección, aprobación o reemplazo recomendado debe usar EXCLUSIVAMENTE IDs exactos del catálogo (ej. 'M1', 'M4').\n"
+        "3. En 'combinada_ids', NUNCA repitas dos IDs del mismo partido ni pongas más de 4 selecciones.\n"
+        "4. Si viene BOLETA_USUARIO (o el usuario escribe picks para validar), evalúa CADA pata en 'evaluacion_patas' "
+        "con veredicto 'APROBADO', 'PRECAUCION' o 'CAMBIAR' usando probabilidad real, coherencia, estado V11 y correlación; "
+        "si una pata es débil o está en CUARENTENA, propón un 'reemplazo_id' exacto del catálogo.\n"
+        "5. Usa SIEMPRE español ('Más de'/'Menos de', nunca 'Over'/'Under').\n"
+        "6. Prioriza mercados en estado 'ALTO_ACIERTO' y evita 'CUARENTENA' al recomendar picks o combinadas.\n"
         "Devuelve SOLO un objeto JSON con esta estructura exacta:\n"
         "{\n"
-        '  "respuesta": "Explicación clara, directa y fundamentada con los datos del dossier.",\n'
+        '  "respuesta": "Explicación clara y directa con los números reales del motor.",\n'
+        '  "veredicto_boleta": "APROBADO | PRECAUCION | CAMBIAR_PATAS | null",\n'
+        '  "evaluacion_patas": [\n'
+        '    {"partido": "CHE vs AST", "mercado": "Total OVER 2.5", "seleccion": "Más de 2.5 Goles", "veredicto": "APROBADO", "motivo": "1 frase con datos reales.", "reemplazo_id": null}\n'
+        "  ],\n"
         '  "picks_ids": ["M1", "M2"],\n'
-        '  "combinada_ids": ["M1", "M3", "M5"],\n'
-        '  "nota_combinada": "Breve explicación de riesgo/correlación de la combinada o vacío si no aplica."\n'
+        '  "combinada_ids": ["M1", "M3"],\n'
+        '  "nota_combinada": "Breve opinión de solidez/riesgo o vacío si no aplica."\n'
         "}\n\n"
         f"BANCA_Y_RIESGO_USUARIO: {json.dumps(ctx_riesgo, ensure_ascii=False)}\n"
+        f"BOLETA_USUARIO_A_VALIDAR: {json.dumps(boleta_ctx, ensure_ascii=False)}\n"
         f"HISTORIAL_RECIENTE: {json.dumps(hist_corto, ensure_ascii=False)}\n"
         f"PREGUNTA_USUARIO: {q}\n"
         f"DOSSIER_Y_CATALOGO_REAL: {json.dumps(dossier, ensure_ascii=False)}"
     )
 
-    cadena, _ = _resolver_cadenas_router(modo_norm, estado_provs)
+    cadena_an, cadena_au = _resolver_cadenas_router(modo_norm, estado_provs)
     raw, modelo_usado, prov_usado = _llamar_router_json(
         prompt,
-        cadena=cadena,
+        cadena=cadena_an,
         rol="analista",
-        temperatura=0.25,
+        temperatura=0.22,
     )
 
     def _hidratar_item(mid: str) -> dict | None:
-        it = catalogo.get(str(mid or "").strip())
+        it = catalogo.get(str(mid or "").strip().upper())
         if not it:
             return None
         return {
-            "id": mid,
+            "id": str(mid).strip().upper(),
+            "pick_id": str(mid).strip().upper(),
             "game_id": it.get("game_id"),
             "liga": it.get("liga"),
             "partido": it.get("partido"),
@@ -1768,6 +1821,8 @@ def responder_chat_usuario(
             "probabilidad": float(it.get("probabilidad") or 0.0),
             "ev_real": it.get("ev_real"),
             "bookmaker": it.get("bookmaker"),
+            "auditoria_estado": "APROBADO",
+            "auditoria_nota": "",
         }
 
     picks_ok: list[dict] = []
@@ -1790,6 +1845,77 @@ def responder_chat_usuario(
         partidos_comb.add(p_key)
         piernas_comb.append(it)
 
+    # Evaluacion estructurada de boleta del usuario (si aplica)
+    validacion_boleta = None
+    ev_patas_raw = raw.get("evaluacion_patas") or []
+    verd_bol = str(raw.get("veredicto_boleta") or "").strip().upper()
+    if boleta_ctx or ev_patas_raw:
+        patas_val = []
+        for ep in ev_patas_raw[:8]:
+            if not isinstance(ep, dict):
+                continue
+            v_p = str(ep.get("veredicto") or "PRECAUCION").strip().upper()
+            if v_p not in ("APROBADO", "PRECAUCION", "CAMBIAR"):
+                v_p = "PRECAUCION"
+            rep_id = str(ep.get("reemplazo_id") or "").strip().upper()
+            rep_item = _hidratar_item(rep_id) if rep_id else None
+            patas_val.append({
+                "partido": str(ep.get("partido") or ""),
+                "mercado": str(ep.get("mercado") or ""),
+                "seleccion": str(ep.get("seleccion") or ""),
+                "veredicto": v_p,
+                "motivo": str(ep.get("motivo") or "").strip(),
+                "reemplazo": rep_item,
+            })
+        if verd_bol not in ("APROBADO", "PRECAUCION", "CAMBIAR_PATAS"):
+            if any(x["veredicto"] == "CAMBIAR" for x in patas_val):
+                verd_bol = "CAMBIAR_PATAS"
+            elif any(x["veredicto"] == "PRECAUCION" for x in patas_val):
+                verd_bol = "PRECAUCION"
+            else:
+                verd_bol = "APROBADO"
+        validacion_boleta = {
+            "veredicto": verd_bol,
+            "patas": patas_val,
+        }
+
+    # Paso 2 (DOBLE MODELO IA): Auditor Escéptico independiente sobre picks/combinada propuestos
+    auditoria_doble_ia = None
+    cands_audit_map: dict[str, dict] = {}
+    for p in picks_ok + piernas_comb:
+        cands_audit_map[p["id"]] = p
+    if usar_doble_agente and cands_audit_map and cadena_au:
+        try:
+            comb_tmp = {"piernas": piernas_comb} if len(piernas_comb) >= 2 else None
+            verds_aud, mdl_aud, tipo_aud = _ejecutar_auditor_esceptico(
+                dossier=dossier,
+                candidatos_auditar=list(cands_audit_map.values()),
+                combinada_ia=comb_tmp,
+                cadena_auditor=cadena_au,
+                prov_analista=prov_usado,
+                modelo_analista=modelo_usado,
+            )
+            vetados_ids: set[str] = set()
+            for p in picks_ok + piernas_comb:
+                va = verds_aud.get(p["id"])
+                if va:
+                    p["auditoria_estado"] = va["veredicto"]
+                    p["auditoria_nota"] = va.get("nota") or ""
+                    if va["veredicto"] == "VETADO":
+                        vetados_ids.add(p["id"])
+            if vetados_ids:
+                piernas_comb = [p for p in piernas_comb if p["id"] not in vetados_ids]
+            nota_aud_c = (verds_aud.get("_COMBINADA") or {}).get("nota") or ""
+            auditoria_doble_ia = {
+                "activo": True,
+                "tipo": tipo_aud,
+                "modelo_auditor": mdl_aud,
+                "vetados": len(vetados_ids),
+                "nota_combinada": nota_aud_c,
+            }
+        except Exception:
+            auditoria_doble_ia = {"activo": False, "tipo": "UNICO", "vetados": 0, "nota_combinada": ""}
+
     combinada = None
     if len(piernas_comb) >= 2:
         ct = 1.0
@@ -1797,24 +1923,29 @@ def responder_chat_usuario(
         for p in piernas_comb:
             ct *= float(p["cuota_ejecutable"])
             pc *= float(p["probabilidad"] or 0.5)
+        nota_c = str(raw.get("nota_combinada") or "").strip()
+        if auditoria_doble_ia and auditoria_doble_ia.get("nota_combinada"):
+            nota_c = f"{nota_c} · Auditor: {auditoria_doble_ia['nota_combinada']}".strip(" ·")
         combinada = {
             "num_piernas": len(piernas_comb),
             "cuota_total": round(ct, 2),
             "probabilidad_conjunta": round(pc, 4),
             "ev_estimado": round(pc * ct - 1.0, 4),
-            "nota": str(raw.get("nota_combinada") or "").strip(),
+            "nota": nota_c,
             "piernas": piernas_comb,
         }
 
     resp_txt = str(raw.get("respuesta") or "").strip()
     if not resp_txt:
-        resp_txt = "Aquí tienes las selecciones respaldadas por las estadísticas y cuotas directas del motor."
+        resp_txt = "Aquí tienes el análisis respaldado por las estadísticas y cuotas directas del motor."
 
     return {
         "ok": True,
         "respuesta": resp_txt,
         "picks": picks_ok,
         "combinada": combinada,
+        "validacion_boleta": validacion_boleta,
+        "auditoria_doble_ia": auditoria_doble_ia,
         "modelo_ia": f"{prov_usado}:{modelo_usado}",
     }
 

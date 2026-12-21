@@ -13,6 +13,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import catalogo_ligas as CL
+
 CACHE = Path(__file__).parent / "cache"
 CACHE.mkdir(exist_ok=True)
 UA = {"User-Agent": "Mozilla/5.0 (uso personal; Futbol Parley Lab)"}
@@ -20,36 +22,10 @@ ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 ESPN_V2 = "https://site.api.espn.com/apis/v2/sports/soccer"
 VET = dt.timezone(dt.timedelta(hours=-4))
 
-LIGAS = {
-    "eng.1": ("Premier League", 1.60, 1.30),
-    "esp.1": ("LaLiga", 1.45, 1.12),
-    "ita.1": ("Serie A", 1.46, 1.16),
-    "ger.1": ("Bundesliga", 1.72, 1.36),
-    "fra.1": ("Ligue 1", 1.50, 1.18),
-    "uefa.champions": ("Champions League", 1.65, 1.25),
-    "uefa.europa": ("Europa League", 1.58, 1.22),
-}
-
-# Identificadores oficiales verificados en las 7 competiciones objetivo
-ODDS_SPORT_KEY = {
-    "eng.1": "soccer_epl",
-    "esp.1": "soccer_spain_la_liga",
-    "ita.1": "soccer_italy_serie_a",
-    "ger.1": "soccer_germany_bundesliga",
-    "fra.1": "soccer_france_ligue_one",
-    "uefa.champions": "soccer_uefa_champs_league",
-    "uefa.europa": "soccer_uefa_europa_league",
-}
-
-BZZOIRO_LEAGUE_ID = {
-    "eng.1": 1,
-    "esp.1": 3,
-    "ita.1": 4,
-    "ger.1": 5,
-    "fra.1": 6,
-    "uefa.champions": 7,
-    "uefa.europa": 8,
-}
+# Fuente única de verdad (catalogo_ligas.py): agregar una liga nueva allí la habilita en todo el sistema
+LIGAS = CL.mapa_ligas_legacy()
+ODDS_SPORT_KEY = CL.mapa_odds_sport_key()
+BZZOIRO_LEAGUE_ID = CL.mapa_bzzoiro_league_id()
 
 # Prioridad de operadores de referencia (sharpness) cuando el mercado está completo
 BOOKMAKER_PRIORIDAD = (
@@ -94,7 +70,7 @@ CREDITS_FILE = CACHE / "oddsapi_credits.json"
 _LOCK_TABLA = threading.Lock()
 _LOCKS_CLAVE: dict[str, threading.Lock] = {}
 _ESPN_BLOCKED_UNTIL: float = 0.0
-_BZZ_ID_TO_SLUG: dict[int, str] = {v: k for k, v in BZZOIRO_LEAGUE_ID.items()}
+_BZZ_ID_TO_SLUG: dict[int, str] = CL.mapa_bzzoiro_id_a_slug()
 _BZZ_SEASON_MEM: dict[str, tuple[float, list[dict]]] = {}
 LOGOS_FILE = Path(__file__).parent / "logos_equipos.json"
 _LOGOS_CACHE: dict[str, str] | None = None
@@ -896,13 +872,14 @@ def _num(x):
 
 
 def partidos(fecha):
-    """Descarga todos los partidos del día en las 7 competiciones europeas desde ESPN."""
-    out = []
-    for slug, (nombre_liga, _, _) in LIGAS.items():
+    """Descarga todos los partidos del día en las competiciones activas (ESPN en paralelo + respaldo automático Bzzoiro v2)."""
+    def _fetch_liga_espn(slug_item):
+        slug, (nombre_liga, _, _) = slug_item
         try:
             s = http(f"{ESPN}/{slug}/scoreboard?dates={fecha:%Y%m%d}", ttl=900)
         except Exception:
-            continue
+            return []
+        res_lg = []
         for e in s.get("events", []):
             c = e["competitions"][0]
             teams = {x["homeAway"]: x for x in c["competitors"]}
@@ -945,7 +922,15 @@ def partidos(fecha):
                 captured_at_utc=_ahora_utc().isoformat(timespec="seconds"),
                 es_ejecutable_prepartido=False,
             )
-            out.append(g)
+            res_lg.append(g)
+        return res_lg
+
+    out = []
+    if time.monotonic() >= _ESPN_BLOCKED_UNTIL:
+        items_lg = list(LIGAS.items())
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(items_lg)))) as ex:
+            for bloque in ex.map(_fetch_liga_espn, items_lg):
+                out.extend(bloque)
     out.sort(key=lambda x: x["hora"])
     if not out:
         try:
