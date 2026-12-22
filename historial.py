@@ -733,6 +733,26 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             congelado_at TEXT NOT NULL,
             PRIMARY KEY (fecha, game_id)
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS errores_sistema (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            firma TEXT NOT NULL,
+            fecha TEXT NOT NULL,
+            origen TEXT NOT NULL,
+            severidad TEXT NOT NULL DEFAULT 'ERROR',
+            codigo TEXT NOT NULL,
+            endpoint_o_vista TEXT NOT NULL DEFAULT '',
+            mensaje_tecnico TEXT NOT NULL,
+            stack_resumido TEXT NOT NULL DEFAULT '',
+            user_id INTEGER,
+            contexto_json TEXT NOT NULL DEFAULT '{}',
+            ocurrencias INTEGER NOT NULL DEFAULT 1,
+            primera_vez_at TEXT NOT NULL,
+            ultima_vez_at TEXT NOT NULL,
+            estado TEXT NOT NULL DEFAULT 'ABIERTO',
+            nota_resolucion TEXT NOT NULL DEFAULT ''
+        )""")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_err_sis_firma_fecha ON errores_sistema(firma, fecha, estado)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_err_sis_estado_ult ON errores_sistema(estado, ultima_vez_at)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_odds_game ON odds_snapshots(game_id)")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_capture_id ON odds_snapshots(capture_id) WHERE capture_id IS NOT NULL")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_odds_snap_dedup ON odds_snapshots(game_id, mercado, seleccion, COALESCE(linea, -999.0), bookmaker, captured_at_utc) WHERE mercado IS NOT NULL")

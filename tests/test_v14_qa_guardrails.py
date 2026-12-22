@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 import agente_ia as AI
 import auth_service as AUTH
 import billing_admin_service as BILL
+import error_telemetry as ERR
 import fuentes as F
 import historial as H
 import server as S
@@ -361,6 +362,157 @@ def test_05_bug03_sse_backoff_y_stream_activo():
             assert "event: connected" in r.text
         finally:
             H.DB, H.BACKUPS = orig_db, orig_bkp
+
+
+def test_06_telemetria_errores_dedup_sanitizacion_y_admin_only():
+    """Telemetría interna: persiste en SQLite + JSONL, sanitiza secretos, deduplica y restringe consulta a admin."""
+    with tempfile.TemporaryDirectory() as tmp:
+        orig_db, orig_bkp = H.DB, H.BACKUPS
+        orig_log = ERR.LOG_FILE
+        try:
+            H.DB = Path(tmp) / "v14_tel.db"
+            H.BACKUPS = Path(tmp) / "backups"
+            ERR.LOG_FILE = Path(tmp) / "logs" / "errores_sistema.jsonl"
+            with ERR._RL_LOCK:
+                ERR._FRONTEND_RL.clear()
+
+            c_adm, _ = _auth_client_user("adm_tel@parley.local", role="admin", plan="vip")
+            c_usr, _ = _auth_client_user("usr_tel@parley.local", role="user", plan="vip")
+
+            # 1. Reporte frontend con secretos simulados -> debe sanitizar en SQLite y JSONL
+            sec_msg = "TypeError en Bearer eyJhbGciOiJIUzI1NiJ9.eyJ1aWQiOjF9.abc123456 con api_key=sk-or-v1-secretkey999999999999 y password=ClaveSecreta99"
+            r1 = c_usr.post("/api/telemetria/error", json={
+                "codigo": "JS_WINDOW_ERROR",
+                "mensaje": sec_msg,
+                "stack": "at renderTodo (index.html:120)",
+                "vista": "centro",
+                "contexto": {"fecha": "2026-12-22", "token": "supersecreto123"},
+            })
+            assert r1.status_code == 200 and r1.json()["ok"] is True
+
+            # 2. Repetir mismo error -> deduplica (ocurrencias == 2, 1 sola fila abierta)
+            r2 = c_usr.post("/api/telemetria/error", json={
+                "codigo": "JS_WINDOW_ERROR",
+                "mensaje": sec_msg,
+                "vista": "centro",
+            })
+            assert r2.status_code == 200 and r2.json()["id"] == r1.json()["id"]
+
+            # 3. Usuario normal NO puede ver el registro interno (403)
+            assert c_usr.get("/api/admin/errores").status_code == 403
+
+            # 4. Admin consulta errores -> sanitizado y deduplicado
+            ra = c_adm.get("/api/admin/errores?estado=ABIERTO&origen=frontend")
+            assert ra.status_code == 200
+            body = ra.json()
+            assert body["abiertos"] == 1 and len(body["errores"]) == 1
+            err_row = body["errores"][0]
+            assert err_row["ocurrencias"] == 2
+            assert "ClaveSecreta99" not in err_row["mensaje_tecnico"]
+            assert "sk-or-v1-secretkey" not in err_row["mensaje_tecnico"]
+            assert "eyJhbGciOiJIUzI1NiJ9" not in err_row["mensaje_tecnico"]
+            assert err_row["contexto"].get("token") == "[REDACTED]"
+
+            # 5. Archivo JSONL rotativo persistido y sin secretos
+            assert ERR.LOG_FILE.exists()
+            raw_jsonl = ERR.LOG_FILE.read_text(encoding="utf-8")
+            assert "ClaveSecreta99" not in raw_jsonl
+            assert "sk-or-v1-secretkey" not in raw_jsonl
+            assert "JS_WINDOW_ERROR" in raw_jsonl
+
+            # 6. Admin marca resuelto
+            rr = c_adm.post(f"/api/admin/errores/{err_row['id']}/resolver", json={"nota": "Fix desplegado"})
+            assert rr.status_code == 200 and rr.json()["estado"] == "RESUELTO"
+            assert c_adm.get("/api/admin/errores?estado=ABIERTO").json()["abiertos"] == 0
+        finally:
+            H.DB, H.BACKUPS = orig_db, orig_bkp
+            ERR.LOG_FILE = orig_log
+
+
+def test_07_usuario_final_nunca_ve_errores_tecnicos():
+    """Verifica en Node.js y FastAPI que jamás se filtran errores técnicos al usuario final."""
+    html = HTML_PATH.read_text(encoding="utf-8")
+    m_re = re.search(r"const _RE_ERR_TECNICO\s*=\s*.*?;", html)
+    m_fn = re.search(r"function\s+mensajeAmigableError\s*\([^)]*\)\s*\{[\s\S]*?\n    \}", html)
+    assert m_re and m_fn, "Faltan _RE_ERR_TECNICO o mensajeAmigableError en static/index.html"
+
+    harness = f"""
+"use strict";
+let _reported = [];
+function reportarErrorInterno(cod, err) {{ _reported.push({{ cod, msg: String(err?.message || err || "") }}); }}
+{m_re.group(0)}
+{m_fn.group(0)}
+
+const tecnicos = [
+  new ReferenceError("BUSQ is not defined"),
+  new TypeError("Cannot read properties of undefined (reading 'liga')"),
+  new Error("HTTP 504"),
+  new Error("Not Found"),
+  new Error("Failed to fetch"),
+  new Error("Unexpected token < in JSON at position 0"),
+  new Error("sqlite3.OperationalError: database is locked"),
+  Object.assign(new Error("Detalle interno cualquiera"), {{ _esTecnico: true }}),
+];
+const fb = "No pudimos completar esta acción en este momento.";
+for (const e of tecnicos) {{
+  const out = mensajeAmigableError(e, fb, "TEST_TEC");
+  if (out !== fb) throw new Error("Se filtró error técnico al usuario: " + out);
+}}
+if (_reported.length !== tecnicos.length) {{
+  throw new Error("No se reportaron todos los errores técnicos internamente: " + _reported.length);
+}}
+
+const negocio = [
+  "Correo o contraseña incorrectos.",
+  "Tu suscripción ha vencido o no se encuentra activa.",
+  "El monto debe ser mayor a $0.00.",
+  "Este partido no está disponible para la fecha seleccionada.",
+];
+for (const m of negocio) {{
+  const out = mensajeAmigableError(new Error(m), fb, "TEST_NEG");
+  if (out !== m) throw new Error("Se alteró mensaje legítimo de negocio: " + m + " -> " + out);
+}}
+console.log("NODE_ERR_FILTER_OK");
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        js_file = Path(tmp) / "test_err_filter.js"
+        js_file.write_text(harness, encoding="utf-8")
+        proc = subprocess.run(["node", str(js_file)], capture_output=True, text=True, timeout=15)
+        assert proc.returncode == 0, f"Fallo filtro errores Node:\n{proc.stderr}\n{proc.stdout}"
+        assert "NODE_ERR_FILTER_OK" in proc.stdout
+
+    # Verificar backend: error interno en Chat IA devuelve mensaje humano y guarda error sanitizado en BD
+    with tempfile.TemporaryDirectory() as tmp:
+        orig_db, orig_bkp = H.DB, H.BACKUPS
+        orig_log = ERR.LOG_FILE
+        orig_proc = S._procesar_consulta_chat
+        try:
+            H.DB = Path(tmp) / "v14_be_err.db"
+            H.BACKUPS = Path(tmp) / "backups"
+            ERR.LOG_FILE = Path(tmp) / "logs" / "errores_sistema.jsonl"
+            c_adm, _ = _auth_client_user("adm_be_err@parley.local", role="admin", plan="vip")
+            c_usr, _ = _auth_client_user("usr_be_err@parley.local", role="user", plan="vip")
+
+            def _boom(payload, user):
+                raise RuntimeError("sqlite3 crash con key AIzaSySecretKey123456789012345678")
+
+            S._procesar_consulta_chat = _boom
+            r_chat = c_usr.post("/api/chat/preguntar", json={"mensaje": "Hola"})
+            assert r_chat.status_code == 502
+            det = str(r_chat.json().get("detail") or "")
+            assert "sqlite3" not in det and "AIzaSy" not in det and "RuntimeError" not in det
+            assert "asistente IA está ocupado" in det
+
+            # Confirmar que internamente SÍ se guardó (sanitizado) para corrección
+            errs = c_adm.get("/api/admin/errores?origen=backend").json()["errores"]
+            assert any(e["codigo"] == "CHAT_IA_ERROR" for e in errs)
+            chat_err = next(e for e in errs if e["codigo"] == "CHAT_IA_ERROR")
+            assert "AIzaSySecretKey" not in chat_err["mensaje_tecnico"]
+            assert "[KEY_REDACTED]" in chat_err["mensaje_tecnico"]
+        finally:
+            H.DB, H.BACKUPS = orig_db, orig_bkp
+            ERR.LOG_FILE = orig_log
+            S._procesar_consulta_chat = orig_proc
 
 
 if __name__ == "__main__":

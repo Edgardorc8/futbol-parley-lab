@@ -954,18 +954,108 @@
       }
     }
 
+    // =========================================================================
+    // TELEMETRÍA INTERNA SILENCIOSA + SANITIZACIÓN DE ERRORES PARA USUARIO FINAL
+    // =========================================================================
+    const _ERR_TEL_CACHE = new Map();
+    let _ERR_TEL_MIN_COUNT = 0, _ERR_TEL_MIN_WIN = 0;
+    const _RE_ERR_TECNICO = /\b(ReferenceError|TypeError|SyntaxError|RangeError|URIError|EvalError|is not defined|Cannot read|Cannot set|undefined|null is not|Failed to fetch|NetworkError|Load failed|AbortError|Unexpected token|JSON|HTTP\s*\d{3}|Not Found|Internal Server Error|Bad Gateway|Gateway Time-?out|Service Unavailable|Method Not Allowed|Unprocessable Entity|Traceback|sqlite3|OperationalError|IntegrityError|ECONN|ETIMEDOUT|socket|timeout)\b/i;
+
+    function reportarErrorInterno(codigo, err, contexto = {}) {
+      try {
+        const msg = String(err?.message || err || codigo || "error").slice(0, 800);
+        const stack = String(err?.stack || "").slice(0, 1500);
+        const now = Date.now();
+        if (now - _ERR_TEL_MIN_WIN > 60000) {
+          _ERR_TEL_MIN_WIN = now;
+          _ERR_TEL_MIN_COUNT = 0;
+        }
+        if (_ERR_TEL_MIN_COUNT >= 10) return;
+        const firma = `${codigo}|${msg.slice(0, 140)}`;
+        const prev = _ERR_TEL_CACHE.get(firma) || 0;
+        if (now - prev < 60000) return;
+        _ERR_TEL_CACHE.set(firma, now);
+        if (_ERR_TEL_CACHE.size > 40) _ERR_TEL_CACHE.clear();
+        _ERR_TEL_MIN_COUNT += 1;
+
+        const hdrs = { "Content-Type": "application/json" };
+        const tok = localStorage.getItem("fpl_access_token") || "";
+        if (tok) hdrs["Authorization"] = `Bearer ${tok}`;
+        fetch("/api/telemetria/error", {
+          method: "POST",
+          headers: hdrs,
+          keepalive: true,
+          body: JSON.stringify({
+            codigo: String(codigo || "FRONTEND_ERROR").slice(0, 60),
+            mensaje: msg,
+            stack,
+            vista: String(contexto?.vista || (typeof VISTA !== "undefined" ? VISTA : "") || location.pathname),
+            severidad: String(contexto?.severidad || "ERROR"),
+            contexto: {
+              ...contexto,
+              fecha: $("fecha-sel")?.value || "",
+              liga: typeof LIGA_FILTRO !== "undefined" ? LIGA_FILTRO : "",
+              hash: location.hash || "",
+              ua: (navigator.userAgent || "").slice(0, 140),
+            },
+          }),
+        }).catch(() => {});
+      } catch (_) {}
+    }
+
+    function mensajeAmigableError(err, fallback = "Ocurrió un inconveniente temporal. Intenta de nuevo en unos segundos.", codigoReporte = "UI_ERROR", contexto = {}) {
+      const raw = String(err?.message || (typeof err === "string" ? err : "") || "").trim();
+      const esTec = Boolean(err?._esTecnico) || !raw || _RE_ERR_TECNICO.test(raw) || raw.length > 260;
+      if (esTec) {
+        console.error(`[${codigoReporte}]`, err);
+        reportarErrorInterno(codigoReporte, err || raw || fallback, contexto);
+        return fallback;
+      }
+      return raw;
+    }
+
+    window.addEventListener("error", (ev) => {
+      if (!ev) return;
+      reportarErrorInterno("JS_WINDOW_ERROR", ev.error || ev.message || "Error de script", {
+        archivo: ev.filename || "",
+        linea: ev.lineno || 0,
+        col: ev.colno || 0,
+      });
+    });
+
+    window.addEventListener("unhandledrejection", (ev) => {
+      const rsn = ev?.reason;
+      reportarErrorInterno("JS_UNHANDLED_REJECTION", rsn || "Promesa rechazada sin manejar", {});
+    });
+
     function _extraerErrorMsg(d, status) {
-      if (!d) return `HTTP ${status}`;
-      if (typeof d.detail === "string") return d.detail;
-      if (d.detail && typeof d.detail === "object") return d.detail.message || d.detail.code || `HTTP ${status}`;
-      return d.motivo || `HTTP ${status}`;
+      let msg = "";
+      if (d) {
+        if (typeof d.detail === "string") msg = d.detail;
+        else if (d.detail && typeof d.detail === "object") msg = d.detail.message || "";
+        else if (typeof d.motivo === "string") msg = d.motivo;
+      }
+      msg = String(msg || "").trim();
+      if (!msg || /^(Not Found|Internal Server Error|Bad Gateway|Gateway Time-?out|Service Unavailable|Method Not Allowed|Unprocessable Entity)$/i.test(msg)) {
+        return "";
+      }
+      return msg;
     }
 
     async function apiJson(url, opts = {}, _retried = false) {
       const headers = new Headers(opts.headers || {});
       const tok = getAccessToken();
       if (tok && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${tok}`);
-      const r = await fetch(url, { ...opts, headers });
+      let r;
+      try {
+        r = await fetch(url, { ...opts, headers });
+      } catch (netErr) {
+        const e = new Error(netErr?.message || "Failed to fetch");
+        e._esTecnico = true;
+        e._httpStatus = 0;
+        e._url = url;
+        throw e;
+      }
       let d = null;
       try { d = await r.json(); } catch (_) {}
       if (r.status === 401 && !_retried && !url.startsWith("/api/auth/")) {
@@ -979,7 +1069,18 @@
         await verificarSesionInicial(false);
         mostrarAuthGate();
       }
-      if (!r.ok) throw new Error(_extraerErrorMsg(d, r.status));
+      if (!r.ok) {
+        const msgLimpio = _extraerErrorMsg(d, r.status);
+        const esTec = r.status >= 500 || r.status === 408 || !msgLimpio;
+        const e = new Error(msgLimpio || `HTTP ${r.status}`);
+        e._httpStatus = r.status;
+        e._url = url;
+        e._esTecnico = esTec;
+        if (r.status >= 500 && !url.startsWith("/api/telemetria/")) {
+          reportarErrorInterno(`API_HTTP_${r.status}`, e, { url, status: r.status });
+        }
+        throw e;
+      }
       return d;
     }
 
@@ -1090,7 +1191,7 @@
         DETALLE_PARTIDO = await apiJson(q);
         if (VISTA === "partido" && DETALLE_ID === String(gameId)) renderVistaActual();
       } catch (err) {
-        mostrarBanner("alert-err", `No se pudo cargar el detalle del partido: ${err.message}`);
+        mostrarBanner("alert-warn", mensajeAmigableError(err, "Este partido no está disponible para la fecha seleccionada.", "PARTIDO_DETALLE_ERROR", { gameId }));
       }
     }
 
@@ -1181,13 +1282,15 @@
           else if (VISTA === "partido" && DETALLE_ID && silencioso) abrirPartido(DETALLE_ID, false);
         } catch (renderErr) {
           console.error("Error renderizando vista:", renderErr);
-          if (!silencioso) mostrarBanner("alert-warn", `Aviso visual en pantalla: ${renderErr.message}`);
+          reportarErrorInterno("RENDER_ERROR", renderErr, { vista: VISTA, liga: LIGA_FILTRO });
         }
       } catch (err) {
         if (!silencioso) {
-          $("srv-estado").className = "tag bad";
-          $("srv-estado").textContent = "● ERROR";
-          mostrarBanner("alert-err", `Error conectando con el servidor: ${err.message}`);
+          $("srv-estado").className = "tag warn";
+          $("srv-estado").textContent = "● RECONECTANDO";
+          mostrarBanner("alert-warn", mensajeAmigableError(err, "No pudimos actualizar los datos en este momento. Intenta de nuevo en unos segundos.", "CARGAR_TODO_ERROR"));
+        } else {
+          reportarErrorInterno("CARGAR_TODO_BG_ERROR", err, { silencioso: true, severidad: "WARN" });
         }
       } finally {
         BUSY = false;
@@ -1215,7 +1318,7 @@
         CLASIF_CACHE.set(target, d);
         renderVistaActual();
       } catch (err) {
-        $("main-stage").innerHTML = `<div class="alert alert-err">Error cargando clasificación: ${esc(err.message)}</div>`;
+        $("main-stage").innerHTML = `<div class="alert alert-warn">${esc(mensajeAmigableError(err, "No pudimos cargar la clasificación en este momento. Intenta nuevamente en unos segundos.", "CLASIFICACION_ERROR", { slug: target }))}</div>`;
       }
     }
 
@@ -1227,7 +1330,7 @@
         RESULTADOS_DATA = await apiJson(q);
         renderVistaActual();
       } catch (err) {
-        $("main-stage").innerHTML = `<div class="alert alert-err">Error cargando resultados: ${esc(err.message)}</div>`;
+        $("main-stage").innerHTML = `<div class="alert alert-warn">${esc(mensajeAmigableError(err, "No pudimos cargar los resultados recientes en este momento. Intenta nuevamente en unos segundos.", "RESULTADOS_ERROR"))}</div>`;
       }
     }
 
@@ -1472,9 +1575,9 @@
         const j = await apiJson(`/api/agente/job/${encodeURIComponent(jid)}`);
         if (jid !== AGENTE_JOB_ID) return;
         if (j?.status === "DONE") {
-          _finalizarJobAgente(j.result || { ok: false, motivo: "Respuesta vacía del Agente IA." });
+          _finalizarJobAgente(j.result || { ok: false, motivo: "No pudimos completar el análisis en este momento. Intenta de nuevo." });
         } else if (j?.status === "ERROR") {
-          _finalizarJobAgente({ ok: false, motivo: j.error || "No se pudo completar el análisis." });
+          _finalizarJobAgente({ ok: false, motivo: mensajeAmigableError(j.error, "No pudimos completar el análisis en este momento. Intenta de nuevo en unos segundos.", "AGENTE_JOB_POLL_ERROR") });
         }
       } catch (_) {}
     }
@@ -1533,7 +1636,7 @@
         }
         _finalizarJobAgente(res);
       } catch (err) {
-        _finalizarJobAgente({ ok: false, motivo: err.message });
+        _finalizarJobAgente({ ok: false, motivo: mensajeAmigableError(err, "No pudimos completar el análisis en este momento. Intenta de nuevo en unos segundos.", "AGENTE_IA_UI_ERROR") });
       }
     }
 
@@ -1558,7 +1661,7 @@
         CUOTAS_DATA = await apiJson(`/api/cuotas` + (f ? `?fecha=${encodeURIComponent(f)}` : ""));
         renderVistaActual();
       } catch (err) {
-        mostrarBanner("alert-err", `Error cargando CSV: ${err.message}`);
+        mostrarBanner("alert-warn", mensajeAmigableError(err, "No pudimos cargar las cuotas en este momento. Intenta nuevamente.", "CUOTAS_CSV_ERROR"));
       }
     }
 
@@ -1684,7 +1787,7 @@
         CENTRO = await apiJson(qC).catch(() => CENTRO);
         renderTodo();
       } catch (err) {
-        mostrarBanner("alert-err", `No se pudo guardar: ${err.message}`);
+        mostrarBanner("alert-err", mensajeAmigableError(err, "No pudimos guardar tu jugada en este momento. Intenta de nuevo.", "GUARDAR_BOLETA_ERROR"));
       } finally {
         BUSY = false;
         if (btn) btn.disabled = false;
@@ -1701,7 +1804,7 @@
         });
         HIST = await apiJson("/api/historial?verificar=false&incluir_bloqueados=true");
         renderTodo();
-      } catch (err) { mostrarBanner("alert-err", err.message); }
+      } catch (err) { mostrarBanner("alert-err", mensajeAmigableError(err, "No pudimos actualizar la jugada en este momento.", "TICKET_PATCH_ERROR")); }
       finally { BUSY = false; }
     }
 
@@ -1712,7 +1815,7 @@
         await apiJson(`/api/tickets/${tid}`, { method: "DELETE" });
         HIST = await apiJson("/api/historial?verificar=false&incluir_bloqueados=true");
         renderTodo();
-      } catch (err) { mostrarBanner("alert-err", err.message); }
+      } catch (err) { mostrarBanner("alert-err", mensajeAmigableError(err, "No pudimos eliminar la jugada en este momento.", "TICKET_DELETE_ERROR")); }
       finally { BUSY = false; }
     }
 
@@ -3025,7 +3128,7 @@
       } catch (err) {
         CHAT_MESSAGES.push({
           role: "assistant",
-          contenido: `⚠️ ${err.message}`,
+          contenido: `⚠️ ${mensajeAmigableError(err, "El asistente IA está ocupado en este momento. Intenta de nuevo en unos segundos.", "CHAT_IA_UI_ERROR")}`,
           picks: [],
           combinada: null,
           created_at: new Date().toISOString(),
@@ -3953,7 +4056,11 @@
       const url = `/api/excel` + (f ? `?fecha=${encodeURIComponent(f)}` : "");
       try {
         const r = await fetch(url, { headers: { Authorization: `Bearer ${getAccessToken()}` } });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (!r.ok) {
+          const e = new Error(`HTTP ${r.status}`);
+          e._esTecnico = true;
+          throw e;
+        }
         const blob = await r.blob();
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
@@ -3962,7 +4069,7 @@
         a.click();
         a.remove();
       } catch (err) {
-        mostrarBanner("alert-err", `No se pudo descargar el Excel: ${err.message}`);
+        mostrarBanner("alert-warn", mensajeAmigableError(err, "No pudimos descargar el archivo Excel en este momento. Intenta de nuevo.", "EXCEL_DOWNLOAD_ERROR"));
       }
     }
 
@@ -4215,8 +4322,13 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: $("in-login-email").value, password: $("in-login-pass").value }),
         });
-        const d = await res.json();
-        if (!res.ok) throw new Error(_extraerErrorMsg(d, res.status));
+        const d = await res.json().catch(() => null);
+        if (!res.ok) {
+          const msgL = _extraerErrorMsg(d, res.status);
+          const e = new Error(msgL || `HTTP ${res.status}`);
+          e._esTecnico = res.status >= 500 || !msgL;
+          throw e;
+        }
         setAuthTokens(d.access_token, d.refresh_token);
         CURRENT_USER = d.user;
         renderHeaderUsuario();
@@ -4230,7 +4342,7 @@
           mostrarAuthGate();
         }
       } catch (e) {
-        if (msg) { msg.className = "alert alert-err"; msg.textContent = e.message; }
+        if (msg) { msg.className = "alert alert-err"; msg.textContent = mensajeAmigableError(e, "No pudimos iniciar sesión en este momento. Intenta de nuevo.", "AUTH_LOGIN_ERROR"); }
       }
     }
 
@@ -4251,8 +4363,13 @@
             referral_code: refIn,
           }),
         });
-        const d = await res.json();
-        if (!res.ok) throw new Error(_extraerErrorMsg(d, res.status));
+        const d = await res.json().catch(() => null);
+        if (!res.ok) {
+          const msgR = _extraerErrorMsg(d, res.status);
+          const e = new Error(msgR || `HTTP ${res.status}`);
+          e._esTecnico = res.status >= 500 || !msgR;
+          throw e;
+        }
         sessionStorage.removeItem("fpl_ref_code");
         // Auto-login para mostrar inmediatamente la pantalla de reporte de pago
         const r2 = await fetch("/api/auth/login", {
@@ -4260,8 +4377,8 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: $("in-reg-email").value, password: $("in-reg-pass").value }),
         });
-        const d2 = await r2.json();
-        if (r2.ok) {
+        const d2 = await r2.json().catch(() => null);
+        if (r2.ok && d2) {
           setAuthTokens(d2.access_token, d2.refresh_token);
           CURRENT_USER = d2.user;
           renderHeaderUsuario();
@@ -4269,10 +4386,10 @@
           renderAuthGate();
         } else if (msg) {
           msg.className = "alert alert-ok";
-          msg.textContent = d.message || "Registro exitoso.";
+          msg.textContent = d?.message || "Registro exitoso.";
         }
       } catch (e) {
-        if (msg) { msg.className = "alert alert-err"; msg.textContent = e.message; }
+        if (msg) { msg.className = "alert alert-err"; msg.textContent = mensajeAmigableError(e, "No pudimos completar tu registro en este momento. Intenta de nuevo.", "AUTH_REGISTER_ERROR"); }
       }
     }
 
@@ -4306,7 +4423,7 @@
           if (m2) { m2.className = "alert alert-ok"; m2.textContent = "✅ Pago reportado. El administrador lo revisará para activar tu cuenta."; }
         }
       } catch (e) {
-        if (msg) { msg.className = "alert alert-err"; msg.textContent = e.message; }
+        if (msg) { msg.className = "alert alert-err"; msg.textContent = mensajeAmigableError(e, "No pudimos enviar el reporte de pago en este momento. Intenta de nuevo.", "BILLING_REPORT_ERROR"); }
       }
     }
 
@@ -4477,7 +4594,7 @@
         await cargarTodo(false);
         mostrarBanner("alert-ok", `Tu banca personal se actualizó a ${fmtUsd(val)}.`);
       } catch (e) {
-        mostrarBanner("alert-err", e.message);
+        mostrarBanner("alert-err", mensajeAmigableError(e, "No pudimos actualizar tu banca en este momento.", "USER_BANCA_ERROR"));
       }
     }
 
@@ -4499,7 +4616,7 @@
         if (plans) BILLING_PLANS = plans;
         if (refs) ADMIN_REFERRALS = refs;
       } catch (e) {
-        mostrarBanner("alert-err", `Error cargando panel admin: ${e.message}`);
+        mostrarBanner("alert-warn", mensajeAmigableError(e, "No pudimos actualizar el panel en este momento. Intenta de nuevo.", "ADMIN_LOAD_ERROR"));
       }
       renderAdminPanel();
     }
@@ -4517,7 +4634,7 @@
         });
         mostrarBanner("alert-ok", "Configuración de rebajas por referidos actualizada.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-err", e.message); }
+      } catch (e) { mostrarBanner("alert-err", mensajeAmigableError(e, "No pudimos guardar la configuración de referidos.", "ADMIN_REF_CONFIG_ERROR")); }
     }
 
     async function adminGuardarPlan(code) {
@@ -4545,7 +4662,7 @@
         await cargarDatosAdmin();
         await cargarConfigLigas();
         renderSidebarLigas();
-      } catch (e) { mostrarBanner("alert-err", e.message); }
+      } catch (e) { mostrarBanner("alert-err", mensajeAmigableError(e, "No pudimos actualizar el plan en este momento.", "ADMIN_PLAN_ERROR")); }
     }
 
     function renderAdminPanel() {
@@ -4712,7 +4829,7 @@
         });
         mostrarBanner("alert-ok", aprobar ? "Pago aprobado y suscripción activada." : "Pago rechazado.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-err", e.message); }
+      } catch (e) { mostrarBanner("alert-err", mensajeAmigableError(e, "No pudimos procesar el pago en este momento.", "ADMIN_PAYMENT_REVIEW_ERROR")); }
     }
 
     async function adminActivarUsuario(uid, planActual) {
@@ -4727,7 +4844,7 @@
         });
         mostrarBanner("alert-ok", "Suscripción activada/renovada.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-err", e.message); }
+      } catch (e) { mostrarBanner("alert-err", mensajeAmigableError(e, "No pudimos actualizar la suscripción en este momento.", "ADMIN_APPROVE_ERROR")); }
     }
 
     async function adminCreditosUsuario(uid) {
@@ -4741,7 +4858,7 @@
         });
         mostrarBanner("alert-ok", "Créditos IA actualizados.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-err", e.message); }
+      } catch (e) { mostrarBanner("alert-err", mensajeAmigableError(e, "No pudimos actualizar los créditos IA en este momento.", "ADMIN_CREDITS_ERROR")); }
     }
 
     async function adminExpirarUsuario(uid) {
@@ -4750,7 +4867,7 @@
         await apiJson(`/api/admin/users/${uid}/expire`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
         mostrarBanner("alert-ok", "Acceso retirado por atraso/mora.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-err", e.message); }
+      } catch (e) { mostrarBanner("alert-err", mensajeAmigableError(e, "No pudimos actualizar el estado de la cuenta.", "ADMIN_EXPIRE_ERROR")); }
     }
 
     async function adminSuspenderUsuario(uid) {
@@ -4759,7 +4876,7 @@
         await apiJson(`/api/admin/users/${uid}/suspend`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
         mostrarBanner("alert-ok", "Cuenta suspendida.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-err", e.message); }
+      } catch (e) { mostrarBanner("alert-err", mensajeAmigableError(e, "No pudimos suspender la cuenta en este momento.", "ADMIN_SUSPEND_ERROR")); }
     }
 
     async function verificarSesionInicial(cargarAppSiOk = true) {

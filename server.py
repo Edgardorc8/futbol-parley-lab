@@ -23,7 +23,7 @@ verificar_aislamiento_entorno()
 
 import uvicorn
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 
 import agente_ia as AI
 import auth_service as AUTH
@@ -31,6 +31,7 @@ import billing_admin_service as BILL
 import catalogo_ligas as CL
 import centro_pronosticos as CP
 import diagnostico as D
+import error_telemetry as ERR
 import excel as EX
 import fuentes as F
 import gestion_riesgo as GR
@@ -40,6 +41,39 @@ import observacion_operativa as OO
 import referral_service as REF
 
 app = FastAPI(title="Fútbol Parley Lab V3")
+
+
+def _uid_opcional_request(request: Request) -> int | None:
+    try:
+        tok = _extraer_bearer_token(request)
+        if not tok:
+            return None
+        payload = AUTH.decodificar_access_token(tok)
+        return int(payload["uid"]) if (payload and payload.get("uid")) else None
+    except Exception:
+        return None
+
+
+@app.exception_handler(Exception)
+async def _global_exception_handler(request: Request, exc: Exception):
+    """Captura interna de excepciones no controladas: persiste detalle técnico y responde limpio al usuario."""
+    uid = _uid_opcional_request(request)
+    ERR.registrar_error(
+        "backend",
+        "UNHANDLED_EXCEPTION",
+        f"{type(exc).__name__}: {exc}",
+        endpoint_o_vista=f"{request.method} {request.url.path}",
+        severidad="CRITICAL",
+        user_id=uid,
+        contexto={"query": str(request.url.query)[:200]},
+        exc=exc,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Ocurrió un inconveniente temporal. Intenta de nuevo en unos segundos."},
+    )
+
+
 CACHE: dict[str, dict] = {}
 LOCKS_FECHA: dict[str, threading.Lock] = {}
 LOCK_REGISTRY = threading.Lock()
@@ -1463,7 +1497,7 @@ def api_detalle_partido(game_id: str, fecha: str = None, user: dict = Depends(re
 
     card = next((c for c in centro.get("partidos_cards") or [] if str(c.get("game_id")) == str(game_id)), None)
     if card is None:
-        raise HTTPException(404, f"Partido {game_id} no encontrado para la fecha {f}.")
+        raise HTTPException(404, "Este partido no está disponible para la fecha seleccionada.")
 
     slug = card.get("liga") or ""
     if slug and slug not in CL.resolver_ligas_permitidas_usuario(user):
@@ -1809,12 +1843,21 @@ def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(requir
                         _AGENTE_JOBS[jid]["result"] = res
                 _publicar_evento_sse("agente_job_done", {"job_id": jid, "ok": bool(res.get("ok"))})
             except Exception as exc:
-                err_txt = AI._sanitizar(exc)
+                ERR.registrar_error(
+                    "backend",
+                    "AGENTE_JOB_ERROR",
+                    f"{type(exc).__name__}: {exc}",
+                    endpoint_o_vista="/api/agente/picks",
+                    user_id=int(user_copy.get("id") or 0) or None,
+                    contexto={"fecha": str(payload.get("fecha") or ""), "liga": str(payload.get("liga") or "TODAS")},
+                    exc=exc,
+                )
+                msg_usr = "No pudimos completar el análisis de la jornada en este momento. Intenta de nuevo en unos segundos."
                 with _AGENTE_JOBS_LOCK:
                     if jid in _AGENTE_JOBS:
                         _AGENTE_JOBS[jid]["status"] = "ERROR"
-                        _AGENTE_JOBS[jid]["error"] = err_txt
-                _publicar_evento_sse("agente_job_done", {"job_id": jid, "ok": False, "error": err_txt})
+                        _AGENTE_JOBS[jid]["error"] = msg_usr
+                _publicar_evento_sse("agente_job_done", {"job_id": jid, "ok": False, "error": msg_usr})
 
         threading.Thread(target=_worker_job, daemon=True).start()
         return {"ok": True, "en_progreso": True, "job_id": jid}
@@ -1824,7 +1867,16 @@ def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(requir
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
-        raise HTTPException(502, f"Error del Agente IA: {AI._sanitizar(e)}")
+        ERR.registrar_error(
+            "backend",
+            "AGENTE_PICKS_ERROR",
+            f"{type(e).__name__}: {e}",
+            endpoint_o_vista="POST /api/agente/picks",
+            user_id=int(user.get("id") or 0) or None,
+            contexto={"fecha": str(payload.get("fecha") or ""), "liga": str(payload.get("liga") or "TODAS")},
+            exc=e,
+        )
+        raise HTTPException(502, "No pudimos completar el análisis de la jornada en este momento. Intenta de nuevo en unos segundos.")
 
 
 @app.get("/api/centro_pronosticos")
@@ -2115,7 +2167,15 @@ def api_chat_preguntar(payload: dict = Body(...), user: dict = Depends(require_a
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
-        raise HTTPException(502, f"Error en Chatbox IA: {AI._sanitizar(e)}")
+        ERR.registrar_error(
+            "backend",
+            "CHAT_IA_ERROR",
+            f"{type(e).__name__}: {e}",
+            endpoint_o_vista="POST /api/chat/preguntar",
+            user_id=int(user.get("id") or 0) or None,
+            exc=e,
+        )
+        raise HTTPException(502, "El asistente IA está ocupado en este momento. Intenta de nuevo en unos segundos.")
 
 
 @app.post("/api/chat/validar_boleta")
@@ -2135,7 +2195,15 @@ def api_chat_validar_boleta(payload: dict = Body(...), user: dict = Depends(requ
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
-        raise HTTPException(502, f"Error validando boleta con IA: {AI._sanitizar(e)}")
+        ERR.registrar_error(
+            "backend",
+            "CHAT_VALIDAR_BOLETA_ERROR",
+            f"{type(e).__name__}: {e}",
+            endpoint_o_vista="POST /api/chat/validar_boleta",
+            user_id=int(user.get("id") or 0) or None,
+            exc=e,
+        )
+        raise HTTPException(502, "No pudimos validar tu boleta con la IA en este momento. Intenta de nuevo en unos segundos.")
 
 
 @app.post("/api/tickets/evaluar")
@@ -2178,7 +2246,8 @@ def api_observacion_resumen(admin: dict = Depends(require_admin)):
     try:
         return OO.generar_informe_observacion(persistir=False)
     except (sqlite3.Error, FileNotFoundError) as e:
-        raise HTTPException(500, f"Error al consultar observación operativa: {F._sanitizar_texto(e)}")
+        ERR.registrar_error("backend", "OBSERVACION_RESUMEN_ERROR", str(e), endpoint_o_vista="/api/observacion/resumen", user_id=int(admin.get("id") or 0) or None, exc=e)
+        raise HTTPException(500, "No pudimos consultar el resumen operativo en este momento.")
 
 
 @app.get("/api/observacion/capturas")
@@ -2190,7 +2259,8 @@ def api_observacion_capturas(game_id: str = None, fecha: str = None, admin: dict
             "capturas": H.listar_capturas_prediccion(game_id=game_id, fecha=fecha),
         }
     except (sqlite3.Error, FileNotFoundError) as e:
-        raise HTTPException(500, f"Error al consultar capturas inmutables: {F._sanitizar_texto(e)}")
+        ERR.registrar_error("backend", "OBSERVACION_CAPTURAS_ERROR", str(e), endpoint_o_vista="/api/observacion/capturas", user_id=int(admin.get("id") or 0) or None, exc=e)
+        raise HTTPException(500, "No pudimos consultar las capturas operativas en este momento.")
 
 
 @app.get("/api/observacion/exclusiones")
@@ -2203,7 +2273,8 @@ def api_observacion_exclusiones(admin: dict = Depends(require_admin)):
             "cobertura": {k: v for k, v in cob.items() if k != "observaciones_evaluables"},
         }
     except (sqlite3.Error, FileNotFoundError) as e:
-        raise HTTPException(500, f"Error al consultar exclusiones: {F._sanitizar_texto(e)}")
+        ERR.registrar_error("backend", "OBSERVACION_EXCLUSIONES_ERROR", str(e), endpoint_o_vista="/api/observacion/exclusiones", user_id=int(admin.get("id") or 0) or None, exc=e)
+        raise HTTPException(500, "No pudimos consultar las exclusiones en este momento.")
 
 
 @app.get("/api/observacion/madurez")
@@ -2216,7 +2287,8 @@ def api_observacion_madurez(admin: dict = Depends(require_admin)):
             "temporalidad": OO.obtener_resumen_temporalidad(),
         }
     except (sqlite3.Error, FileNotFoundError) as e:
-        raise HTTPException(500, f"Error al consultar madurez estadística: {F._sanitizar_texto(e)}")
+        ERR.registrar_error("backend", "OBSERVACION_MADUREZ_ERROR", str(e), endpoint_o_vista="/api/observacion/madurez", user_id=int(admin.get("id") or 0) or None, exc=e)
+        raise HTTPException(500, "No pudimos consultar la madurez estadística en este momento.")
 
 
 @app.post("/api/config/activar_capturas")
@@ -2242,7 +2314,54 @@ def api_observacion_monitor(admin: dict = Depends(require_admin)):
     try:
         return OO.obtener_monitorizacion_operativa()
     except (sqlite3.Error, FileNotFoundError) as e:
-        raise HTTPException(500, f"Error al consultar monitorización operativa: {F._sanitizar_texto(e)}")
+        ERR.registrar_error("backend", "OBSERVACION_MONITOR_ERROR", str(e), endpoint_o_vista="/api/observacion/monitor", user_id=int(admin.get("id") or 0) or None, exc=e)
+        raise HTTPException(500, "No pudimos consultar la monitorización operativa en este momento.")
+
+
+@app.post("/api/telemetria/error")
+def api_telemetria_error(request: Request, payload: dict = Body(default={})):
+    """Recepción silenciosa interna de errores técnicos del frontend (sin impacto al usuario final)."""
+    uid = _uid_opcional_request(request)
+    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "") or "anon").split(",")[0].strip()
+    rl_key = f"u:{uid}" if uid else f"ip:{ip}"
+    if not ERR.permitir_reporte_frontend(rl_key, max_por_min=20):
+        return {"ok": True, "throttled": True}
+    data = payload if isinstance(payload, dict) else {}
+    rec = ERR.registrar_error(
+        "frontend",
+        str(data.get("codigo") or "FRONTEND_ERROR"),
+        str(data.get("mensaje") or "Error técnico no especificado"),
+        stack=str(data.get("stack") or ""),
+        endpoint_o_vista=str(data.get("vista") or data.get("endpoint") or ""),
+        severidad=str(data.get("severidad") or "ERROR"),
+        user_id=uid,
+        contexto=data.get("contexto") if isinstance(data.get("contexto"), dict) else {},
+    )
+    return {"ok": True, "id": (rec or {}).get("id")}
+
+
+@app.get("/api/admin/errores")
+def api_admin_listar_errores(
+    estado: str = None,
+    origen: str = None,
+    limite: int = 80,
+    admin: dict = Depends(require_admin),
+):
+    """Consulta interna (solo admin) de errores capturados en SQLite + ruta de log JSONL."""
+    return ERR.listar_errores(estado=estado, origen=origen, limite=limite)
+
+
+@app.post("/api/admin/errores/{error_id}/resolver")
+def api_admin_resolver_error(
+    error_id: int,
+    payload: dict = Body(default={}),
+    admin: dict = Depends(require_admin),
+):
+    """Marca internamente un error como RESUELTO (solo admin)."""
+    nota = str((payload or {}).get("nota") or "Corregido")
+    if not ERR.resolver_error(error_id, nota=nota):
+        raise HTTPException(404, "Registro de error no encontrado.")
+    return {"ok": True, "id": error_id, "estado": "RESUELTO"}
 
 
 @app.get("/api/sync/estado")
@@ -2437,17 +2556,17 @@ def programador():
                 if liq and int(liq) > 0:
                     _marcar_nueva_version()
             except Exception as e_v:
-                print("Error en liquidación automática:", F._sanitizar_texto(e_v))
+                ERR.registrar_error("worker", "WORKER_LIQUIDACION_ERROR", str(e_v), endpoint_o_vista="programador.verificar_resultados", severidad="WARN", exc=e_v)
             try:
                 _reanalizar_agente_bg_si_cambio(hoy, banca)
             except Exception as e_ag:
-                print("Aviso en sincronización de agente:", F._sanitizar_texto(e_ag))
+                ERR.registrar_error("worker", "WORKER_AGENTE_ERROR", str(e_ag), endpoint_o_vista="programador.reanalizar_agente", severidad="WARN", exc=e_ag)
             try:
                 AUTH.sincronizar_expiraciones_mora()
             except Exception as e_exp:
-                print("Aviso en sincronización de expiraciones:", F._sanitizar_texto(e_exp))
+                ERR.registrar_error("worker", "WORKER_MORA_ERROR", str(e_exp), endpoint_o_vista="programador.sincronizar_expiraciones", severidad="WARN", exc=e_exp)
         except Exception as e:
-            print("Error en actualización automática:", F._sanitizar_texto(e))
+            ERR.registrar_error("worker", "WORKER_CICLO_ERROR", str(e), endpoint_o_vista="programador", severidad="ERROR", exc=e)
         finally:
             _set_sincronizando(False)
 
