@@ -670,6 +670,60 @@ def api_auth_login(payload: dict = Body(...)):
         raise HTTPException(403, {"code": "ACCOUNT_SUSPENDED", "message": "Tu cuenta ha sido suspendida por el administrador."})
 
 
+def _es_local_autologin_permitido(request: Request) -> bool:
+    """Triple candado: solo activo si FPL_LOCAL_AUTOLOGIN_ADMIN=1 en entorno/.env local,
+    sin cabeceras de proxy reverso, conexión loopback directa (127.0.0.1/::1) y Host local."""
+    raw_flag = (
+        os.environ["FPL_LOCAL_AUTOLOGIN_ADMIN"]
+        if "FPL_LOCAL_AUTOLOGIN_ADMIN" in os.environ
+        else AUTH._leer_env("FPL_LOCAL_AUTOLOGIN_ADMIN", "")
+    )
+    if str(raw_flag or "").strip().lower() not in ("1", "true", "yes", "on"):
+        return False
+    for h_proxy in ("x-forwarded-for", "x-real-ip", "cf-connecting-ip", "forwarded"):
+        if (request.headers.get(h_proxy) or "").strip():
+            return False
+    client_ip = (request.client.host if request.client else "").strip()
+    if client_ip not in ("127.0.0.1", "::1"):
+        return False
+    host_hdr = (request.headers.get("host") or "").strip().lower()
+    host_only = (host_hdr.split("]", 1)[0] + "]") if host_hdr.startswith("[") else host_hdr.split(":", 1)[0]
+    return host_only in ("127.0.0.1", "localhost", "[::1]")
+
+
+@app.post("/api/auth/local_autologin")
+def api_auth_local_autologin(request: Request):
+    """Auto-login exclusivo para equipo local del administrador (desactivado y 404 en VPS/proxy)."""
+    if not _es_local_autologin_permitido(request):
+        raise HTTPException(404, "No encontrado.")
+    H.migrar_esquema(H.DB)
+    adm = None
+    with H._conn() as c:
+        row = c.execute(
+            "SELECT id FROM users WHERE role='admin' AND status='ACTIVE' ORDER BY id ASC LIMIT 1"
+        ).fetchone()
+        if row:
+            adm = AUTH.obtener_usuario_completo(int(row["id"]))
+    if adm is None:
+        try:
+            adm = AUTH.asegurar_admin_env()
+        except Exception:
+            adm = None
+    if adm is None:
+        import secrets
+        adm = AUTH.registrar_usuario(
+            email="admin@local.parley",
+            nombre="Admin Local",
+            password=secrets.token_urlsafe(24),
+            role="admin",
+            status="ACTIVE",
+            plan_solicitado="vip",
+        )
+    acc = AUTH.crear_access_token(adm)
+    ref = AUTH.crear_refresh_token(int(adm["id"]))
+    return {"ok": True, "access_token": acc, "refresh_token": ref, "user": adm}
+
+
 @app.post("/api/auth/refresh")
 def api_auth_refresh(payload: dict = Body(...)):
     raw_ref = str(payload.get("refresh_token") or "").strip()

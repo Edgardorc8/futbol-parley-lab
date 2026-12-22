@@ -200,8 +200,61 @@ def test_03_ui_limpia_sin_banca_y_seguimiento_tickets():
     html = HTML_PATH.read_text(encoding="utf-8")
     for prohibido in ("Banca canónica (solo lectura)", "Riesgo y Banca", "Disp. hoy:", "in-reg-banca", "inp-mi-banca"):
         assert prohibido not in html, f"Texto de banca aún presente en UI: {prohibido}"
-    for requerido in ("Modo seguimiento", "Solo seguimiento", "Progreso del ticket", "fpl_boleta_draft_v1", "HIST_TK_FILTRO"):
+    for requerido in ("Modo seguimiento", "Solo seguimiento", "Progreso del ticket", "fpl_boleta_draft_v1", "HIST_TK_FILTRO", "_intentarAutoLoginLocal"):
         assert requerido in html, f"Falta funcionalidad V15 en UI: {requerido}"
+
+
+def test_04_local_autologin_triple_candado_seguro():
+    """Auto-login Admin local solo funciona con flag=1 + loopback 127.0.0.1 + Host local + sin cabeceras proxy."""
+    import os
+    with tempfile.TemporaryDirectory() as tmp:
+        orig_db, orig_bkp = H.DB, H.BACKUPS
+        had_env = "FPL_LOCAL_AUTOLOGIN_ADMIN" in os.environ
+        orig_env = os.environ.get("FPL_LOCAL_AUTOLOGIN_ADMIN")
+        try:
+            H.DB = Path(tmp) / "v15_autologin.db"
+            H.BACKUPS = Path(tmp) / "backups"
+            H.migrar_esquema(H.DB)
+
+            def _asgi_con_ip(ip: str):
+                async def _wrapped(scope, receive, send):
+                    sc = dict(scope)
+                    if sc.get("type") == "http":
+                        sc["client"] = (ip, 51234)
+                    await S.app(sc, receive, send)
+                return _wrapped
+
+            # 1. Flag apagado -> 404 incluso desde 127.0.0.1
+            os.environ["FPL_LOCAL_AUTOLOGIN_ADMIN"] = "0"
+            c_loc = TestClient(_asgi_con_ip("127.0.0.1"), base_url="http://127.0.0.1:8001")
+            assert c_loc.post("/api/auth/local_autologin").status_code == 404
+
+            # 2. Flag encendido, pero detrás de proxy (X-Forwarded-For / X-Real-IP) -> 404
+            os.environ["FPL_LOCAL_AUTOLOGIN_ADMIN"] = "1"
+            assert c_loc.post("/api/auth/local_autologin", headers={"X-Forwarded-For": "190.120.1.5"}).status_code == 404
+            assert c_loc.post("/api/auth/local_autologin", headers={"X-Real-IP": "190.120.1.5"}).status_code == 404
+
+            # 3. Flag encendido, pero Host público (ej. VPS) -> 404
+            c_vps = TestClient(_asgi_con_ip("127.0.0.1"), base_url="https://parley.luminacore.tech")
+            assert c_vps.post("/api/auth/local_autologin").status_code == 404
+
+            # 4. Flag encendido, pero IP externa no loopback -> 404
+            c_ext = TestClient(_asgi_con_ip("190.120.1.5"), base_url="http://127.0.0.1:8001")
+            assert c_ext.post("/api/auth/local_autologin").status_code == 404
+
+            # 5. Todos los candados OK (local puro 127.0.0.1 + Host local + sin proxy + flag=1) -> 200 Admin real
+            r_ok = c_loc.post("/api/auth/local_autologin")
+            assert r_ok.status_code == 200, r_ok.text
+            body = r_ok.json()
+            assert body["ok"] is True and body["user"]["role"] == "admin" and body["access_token"]
+            r_adm = c_loc.get("/api/admin/metrics", headers={"Authorization": f"Bearer {body['access_token']}"})
+            assert r_adm.status_code == 200
+        finally:
+            H.DB, H.BACKUPS = orig_db, orig_bkp
+            if had_env:
+                os.environ["FPL_LOCAL_AUTOLOGIN_ADMIN"] = orig_env
+            else:
+                os.environ.pop("FPL_LOCAL_AUTOLOGIN_ADMIN", None)
 
 
 if __name__ == "__main__":

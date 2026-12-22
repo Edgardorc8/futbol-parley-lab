@@ -4553,6 +4553,7 @@
     }
 
     async function cerrarSesion() {
+      _LOCAL_LOGOUT_MANUAL = true;
       const ref = getRefreshToken();
       if (ref) fetch("/api/auth/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: ref }) }).catch(() => {});
       setAuthTokens("", "");
@@ -4971,8 +4972,34 @@
       } catch (e) { mostrarBanner("alert-err", mensajeAmigableError(e, "No pudimos suspender la cuenta en este momento.", "ADMIN_SUSPEND_ERROR")); }
     }
 
+    let _LOCAL_LOGOUT_MANUAL = false;
+
+    async function _intentarAutoLoginLocal() {
+      if (_LOCAL_LOGOUT_MANUAL) return false;
+      const hn = String(location.hostname || "").toLowerCase();
+      if (hn !== "127.0.0.1" && hn !== "localhost" && hn !== "[::1]") return false;
+      try {
+        const r = await fetch("/api/auth/local_autologin", { method: "POST" });
+        if (!r.ok) return false;
+        const d = await r.json().catch(() => null);
+        if (!d?.ok || !d?.access_token || !d?.user) return false;
+        setAuthTokens(d.access_token, d.refresh_token || "");
+        CURRENT_USER = d.user;
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
     async function verificarSesionInicial(cargarAppSiOk = true) {
       if (!getAccessToken()) {
+        const okLoc = await _intentarAutoLoginLocal();
+        if (okLoc && CURRENT_USER?.acceso_activo) {
+          renderHeaderUsuario();
+          ocultarAuthGate();
+          if (cargarAppSiOk) await cargarTodo(false);
+          return true;
+        }
         CURRENT_USER = null;
         renderHeaderUsuario();
         await cargarPlanesYMisPagos();
@@ -4992,6 +5019,13 @@
         mostrarAuthGate();
         return false;
       } catch (_) {
+        const okLoc = await _intentarAutoLoginLocal();
+        if (okLoc && CURRENT_USER?.acceso_activo) {
+          renderHeaderUsuario();
+          ocultarAuthGate();
+          if (cargarAppSiOk) await cargarTodo(false);
+          return true;
+        }
         CURRENT_USER = null;
         renderHeaderUsuario();
         await cargarPlanesYMisPagos();
