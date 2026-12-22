@@ -1580,7 +1580,7 @@ def construir_centro_pronosticos(
         snap = cong_map.get(gid_str) if gid_str else None
         if isinstance(snap, dict) and isinstance(snap.get("card_motor"), dict) and snap["card_motor"].get("game_id"):
             card_f = copy.deepcopy(snap["card_motor"])
-            # Actualizar únicamente estado/marcador real del partido (nunca cuotas, probabilidades ni pick_duro)
+            # Actualizar únicamente estado/marcador real del partido y escudos visuales faltantes (nunca cuotas, probabilidades ni pick_duro)
             card_f["estado"] = g.get("estado", card_f.get("estado"))
             card_f["hora"] = g.get("hora", card_f.get("hora"))
             card_f["completado"] = bool(g.get("completado"))
@@ -1589,6 +1589,52 @@ def construir_centro_pronosticos(
             card_f["congelado_prepartido"] = True
             card_f["en_juego_o_finalizado"] = en_juego_o_fin
             card_f["congelado_at"] = snap.get("congelado_at")
+            for side_k in ("home", "away"):
+                if isinstance(card_f.get(side_k), dict) and isinstance(g.get(side_k), dict):
+                    if not card_f[side_k].get("logo") and g[side_k].get("logo"):
+                        card_f[side_k]["logo"] = g[side_k]["logo"]
+                    if not card_f[side_k].get("logo_alt") and g[side_k].get("logo_alt"):
+                        card_f[side_k]["logo_alt"] = g[side_k]["logo_alt"]
+            if not card_f.get("proyecciones_tarjetas"):
+                ctx_f = a.get("contexto_ampliado") or M.proyectar_contexto_ampliado(a.get("proy") or {}, a.get("contexto_bzzoiro"), liga=g.get("liga"))
+                card_f["contexto_ampliado"] = ctx_f
+                if isinstance(card_f.get("resumen_tabla"), dict):
+                    card_f["resumen_tabla"].update({
+                        "tarjetas_esperadas": ctx_f.get("tarjetas_esperadas"),
+                        "tarjetas_local": ctx_f.get("tarjetas_local"),
+                        "tarjetas_visita": ctx_f.get("tarjetas_visita"),
+                        "p_tarjetas_o35": round(float(ctx_f.get("p_tarjetas_o35") or 0.5) * 100),
+                        "p_tarjetas_u35": round(float(ctx_f.get("p_tarjetas_u35") or 0.5) * 100),
+                        "p_tarjetas_o45": round(float(ctx_f.get("p_tarjetas_o45") or 0.5) * 100),
+                        "p_tarjetas_u45": round(float(ctx_f.get("p_tarjetas_u45") or 0.5) * 100),
+                        "p_tarjetas_o55": round(float(ctx_f.get("p_tarjetas_o55") or 0.5) * 100),
+                        "p_tarjetas_u55": round(float(ctx_f.get("p_tarjetas_u55") or 0.5) * 100),
+                        "p_roja_si": round(float(ctx_f.get("p_roja_si") or 0.15) * 100),
+                    })
+                pt_f = []
+                for mkt_t, sel_t, ln_t, pr_t in (
+                    ("Tarjetas OVER 3.5", "Más de 3.5 Tarjetas", 3.5, ctx_f.get("p_tarjetas_o35")),
+                    ("Tarjetas UNDER 3.5", "Menos de 3.5 Tarjetas", 3.5, ctx_f.get("p_tarjetas_u35")),
+                    ("Tarjetas OVER 4.5", "Más de 4.5 Tarjetas", 4.5, ctx_f.get("p_tarjetas_o45")),
+                    ("Tarjetas UNDER 4.5", "Menos de 4.5 Tarjetas", 4.5, ctx_f.get("p_tarjetas_u45")),
+                    ("Tarjetas OVER 5.5", "Más de 5.5 Tarjetas", 5.5, ctx_f.get("p_tarjetas_o55")),
+                    ("Tarjetas UNDER 5.5", "Menos de 5.5 Tarjetas", 5.5, ctx_f.get("p_tarjetas_u55")),
+                    ("Tarjeta Roja", "Tarjeta Roja — SÍ", 0.5, ctx_f.get("p_roja_si")),
+                    ("Tarjeta Roja", "Tarjeta Roja — NO", 0.5, ctx_f.get("p_roja_no")),
+                ):
+                    if pr_t is not None:
+                        pt_f.append({
+                            "game_id": card_f.get("game_id"), "partido": card_f.get("partido"),
+                            "home_nombre": card_f.get("home_nombre"), "away_nombre": card_f.get("away_nombre"),
+                            "partido_completo": card_f.get("partido_completo"), "liga": card_f.get("liga"),
+                            "liga_nombre": card_f.get("liga_nombre"), "hora": card_f.get("hora"),
+                            "mercado": mkt_t, "seleccion": sel_t, "linea": ln_t,
+                            "probabilidad": round(float(pr_t), 4), "cuota_ejecutable": None,
+                            "tipo_cuota": "PROYECCION_MODELO", "proyeccion_solo_modelo": True,
+                            "nota_disciplina": f"Proy. {float(ctx_f.get('tarjetas_esperadas') or 4.2):.1f} tarj.",
+                        })
+                pt_f.sort(key=lambda x: -(float(x.get("probabilidad") or 0.0)))
+                card_f["proyecciones_tarjetas"] = pt_f
             if not en_juego_o_fin:
                 for m_f in card_f.get("mercados") or []:
                     if m_f.get("tiene_valor_real"):
