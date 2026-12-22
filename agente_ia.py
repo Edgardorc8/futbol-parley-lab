@@ -78,6 +78,7 @@ PERFILES_AGENTE = {
     "1x2": "Enfócate en mercados de Ganador Directo (1X2) y Apuesta Sin Empate con mayor respaldo estadístico.",
     "goles": "Enfócate en mercados de Goles (Más/Menos 1.5, Más/Menos 2.5 y Ambos Anotan), prefiriendo Más de 2.5 sobre líneas extremas.",
     "corners": "Enfócate en mercados de Córners (Más/Menos 8.5/9.5/10.5 y Córners 1X2) con respaldo ofensivo.",
+    "tarjetas": "Enfócate en mercados y proyecciones de Tarjetas (Más/Menos 3.5, 4.5, 5.5 y Tarjeta Roja) usando el perfil disciplinario de ambos equipos, faltas, árbitro real y derbis.",
 }
 
 MODOS_AGENTE = ("consenso", "auto", "local", "gemini", "groq", "openrouter", "ollama", "lmstudio")
@@ -546,6 +547,8 @@ def _filtrar_por_perfil(mkt_name: str, perfil: str) -> bool:
         return u.startswith("TOTAL ") or "AMBOS MARCAN" in u
     if perfil == "corners":
         return "CÓRNERS" in u or "CORNERS" in u
+    if perfil == "tarjetas":
+        return "TARJETA" in u or "ROJA" in u
     return True
 
 
@@ -711,6 +714,10 @@ def _construir_dossier_jornada(
         pf = c.get("perfil") or {}
         ca = c.get("contexto_ampliado") or {}
         arb = ca.get("arbitro") or {}
+        hd_c = ca.get("home_discipline") if isinstance(ca.get("home_discipline"), dict) else {}
+        ad_c = ca.get("away_discipline") if isinstance(ca.get("away_discipline"), dict) else {}
+        proys_t_c = c.get("proyecciones_tarjetas") or []
+        mejor_t_c = proys_t_c[0] if proys_t_c else None
         sh_c = c.get("sh") or {}
         sa_c = c.get("sa") or {}
         rc_loc = loc.get("rendimiento_condicion") or {}
@@ -718,6 +725,7 @@ def _construir_dossier_jornada(
         w_bzz = bzz.get("weather") if isinstance(bzz.get("weather"), dict) else {}
         h2h_bzz = bzz.get("head_to_head") if isinstance(bzz.get("head_to_head"), dict) else {}
         item_p = {
+            "game_id": gid_s,
             "partido": c.get("partido"),
             "equipos": f"{(c.get('home') or {}).get('nombre', '')} vs {(c.get('away') or {}).get('nombre', '')}",
             "liga": c.get("liga_nombre"),
@@ -729,6 +737,18 @@ def _construir_dossier_jornada(
             "goles_esp": pf.get("goles_esperados_totales"),
             "corners_esp": ca.get("corners_total"),
             "tarjetas_esp": ca.get("tarjetas_esperadas"),
+            "tarjetas_modelo": {
+                "esperadas": ca.get("tarjetas_esperadas"),
+                "local": ca.get("tarjetas_local"),
+                "visita": ca.get("tarjetas_visita"),
+                "p_o35_pct": round(float(ca.get("p_tarjetas_o35") or 0.0) * 100, 1),
+                "p_o45_pct": round(float(ca.get("p_tarjetas_o45") or 0.0) * 100, 1),
+                "p_o55_pct": round(float(ca.get("p_tarjetas_o55") or 0.0) * 100, 1),
+                "p_roja_pct": round(float(ca.get("p_roja_si") or 0.0) * 100, 1),
+                "disc_local": f"{hd_c.get('tarjetas_pp')} tarj/p ({hd_c.get('faltas_pp')} faltas/p)" if hd_c.get("tarjetas_pp") is not None else None,
+                "disc_visita": f"{ad_c.get('tarjetas_pp')} tarj/p ({ad_c.get('faltas_pp')} faltas/p)" if ad_c.get("tarjetas_pp") is not None else None,
+                "mejor_linea": f"{mejor_t_c.get('seleccion')} ({round(float(mejor_t_c.get('probabilidad') or 0)*100,1)}%)" if mejor_t_c else None,
+            },
             "arbitro": f"{arb.get('nombre')} ({arb.get('amarillas_pp')} am/p)" if arb.get("nombre") else None,
             "es_derbi": bool(bzz.get("is_local_derby")),
             "viaje_km": bzz.get("travel_distance_km"),
@@ -1605,6 +1625,21 @@ DATOS REALES DE LA JORNADA:
         for bd, it_sel in elegidos_bucket_p.items():
             por_mercado_consenso[bd].append(it_sel)
 
+        # Si el partido no fue evitado y no hubo cuota directa de tarjetas, incorporar la mejor proyección estadística calibrada en TARJETAS
+        if not es_evitar and "TARJETAS" not in elegidos_bucket_p and gid_p:
+            card_ref_t = next((cc for cc in (centro.get("partidos_cards") or []) if str(cc.get("game_id") or "") == gid_p), None)
+            if card_ref_t:
+                proys_t_ok = [
+                    dict(pt)
+                    for pt in (card_ref_t.get("proyecciones_tarjetas") or [])
+                    if float(pt.get("probabilidad") or 0.0) >= 0.56
+                ]
+                if proys_t_ok:
+                    top_t = proys_t_ok[0]
+                    top_t.setdefault("veredicto_conjunto", "APROBADO")
+                    top_t.setdefault("nota_mercado", top_t.get("nota_disciplina") or "")
+                    por_mercado_consenso["TARJETAS"].append(top_t)
+
         # Ordenar mercados evaluados del partido: oficial primero, luego APROBADO, PRECAUCION, DESCARTADO
         ord_v = {"APROBADO": 0, "PRECAUCION": 1, "DESCARTADO": 2}
         mercados_eval_p.sort(
@@ -1680,6 +1715,7 @@ def responder_chat_usuario(
     boleta_usuario: list[dict] | None = None,
     ligas_permitidas: set[str] | None = None,
     liga: str = "TODAS",
+    partido_actual: str | None = None,
     modo: str = "consenso",
     usar_doble_agente: bool = True,
 ) -> dict:
@@ -1763,6 +1799,14 @@ def responder_chat_usuario(
         for m in (historial_chat or [])[-6:]
     ]
 
+    partido_enfoque = None
+    if partido_actual:
+        pa_s = str(partido_actual).strip()
+        for p_doc in dossier.get("partidos") or []:
+            if str(p_doc.get("game_id") or "") == pa_s or str(p_doc.get("partido") or "").upper() == pa_s.upper():
+                partido_enfoque = {"game_id": p_doc.get("game_id"), "equipos": p_doc.get("equipos"), "liga": p_doc.get("liga")}
+                break
+
     prompt = (
         "Eres el Analista Cuantitativo Interactivo de Fútbol Parley Lab. "
         "Responde al usuario en español claro y directo basándote EXCLUSIVAMENTE en los hechos reales del DOSSIER, "
@@ -1775,8 +1819,8 @@ def responder_chat_usuario(
         "4. Si viene BOLETA_USUARIO (o el usuario escribe picks para validar), evalúa CADA pata en 'evaluacion_patas' "
         "con veredicto 'APROBADO', 'PRECAUCION' o 'CAMBIAR' usando probabilidad real, coherencia, estado V11 y correlación; "
         "si una pata es débil o está en CUARENTENA, propón un 'reemplazo_id' exacto del catálogo.\n"
-        "5. Usa SIEMPRE español ('Más de'/'Menos de', nunca 'Over'/'Under').\n"
-        "6. Prioriza mercados en estado 'ALTO_ACIERTO' y evita 'CUARENTENA' al recomendar picks o combinadas.\n"
+        "5. Si el usuario pregunta por TARJETAS, usa los datos reales de 'tarjetas_modelo' (tarjetas esperadas, disciplina de cada equipo, faltas, árbitro y probabilidades de Más/Menos 3.5, 4.5, 5.5 y Roja); aclara si la línea es proyección estadística del modelo cuando no haya cuota publicada.\n"
+        "6. Usa SIEMPRE español ('Más de'/'Menos de', nunca 'Over'/'Under') y prioriza mercados 'ALTO_ACIERTO' evitando 'CUARENTENA'.\n"
         "Devuelve SOLO un objeto JSON con esta estructura exacta:\n"
         "{\n"
         '  "respuesta": "Explicación clara y directa con los números reales del motor.",\n'
@@ -1788,6 +1832,7 @@ def responder_chat_usuario(
         '  "combinada_ids": ["M1", "M3"],\n'
         '  "nota_combinada": "Breve opinión de solidez/riesgo o vacío si no aplica."\n'
         "}\n\n"
+        f"PARTIDO_EN_PANTALLA_USUARIO: {json.dumps(partido_enfoque, ensure_ascii=False)}\n"
         f"BANCA_Y_RIESGO_USUARIO: {json.dumps(ctx_riesgo, ensure_ascii=False)}\n"
         f"BOLETA_USUARIO_A_VALIDAR: {json.dumps(boleta_ctx, ensure_ascii=False)}\n"
         f"HISTORIAL_RECIENTE: {json.dumps(hist_corto, ensure_ascii=False)}\n"

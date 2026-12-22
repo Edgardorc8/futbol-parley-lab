@@ -51,7 +51,16 @@ _META_CAMPO_CSV = {
     "under35": ("totals", 3.5, "Under 3.5 Goles"),
     "btts_si": ("btts", None, "Ambos Marcan — SÍ"),
     "btts_no": ("btts", None, "Ambos Marcan — NO"),
+    "tarjetas_over35": ("tarjetas", 3.5, "Más de 3.5 Tarjetas"),
+    "tarjetas_under35": ("tarjetas", 3.5, "Menos de 3.5 Tarjetas"),
+    "tarjetas_over45": ("tarjetas", 4.5, "Más de 4.5 Tarjetas"),
+    "tarjetas_under45": ("tarjetas", 4.5, "Menos de 4.5 Tarjetas"),
+    "tarjetas_over55": ("tarjetas", 5.5, "Más de 5.5 Tarjetas"),
+    "tarjetas_under55": ("tarjetas", 5.5, "Menos de 5.5 Tarjetas"),
+    "red_card_si": ("tarjetas", 0.5, "Tarjeta Roja — SÍ"),
+    "red_card_no": ("tarjetas", 0.5, "Tarjeta Roja — NO"),
 }
+_CAMPOS_CONOCIDOS = set(_META_CAMPO_CSV.keys())
 
 
 def archivo_cuotas(fecha):

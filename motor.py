@@ -5,6 +5,8 @@ import datetime as dt
 import math
 import re
 
+import catalogo_ligas as CL
+
 # Parámetros estadísticos congelados por restricción de calibración
 RHO_DC = -0.11         # Correlación Dixon-Coles para marcadores bajos (0-0, 1-0, 0-1, 1-1)
 LOW_LINE = 2.25        # Umbral de partido cerrado para mercados Over estándar/altos (línea >= 2.25)
@@ -36,6 +38,12 @@ MERCADOS_AUTORIZABLES = frozenset({
     "Córners UNDER 10.5",
     "Córners 1X2",
     "Tarjeta Roja",
+    "Tarjetas OVER 3.5",
+    "Tarjetas UNDER 3.5",
+    "Tarjetas OVER 4.5",
+    "Tarjetas UNDER 4.5",
+    "Tarjetas OVER 5.5",
+    "Tarjetas UNDER 5.5",
 })
 
 _RE_AH_KEY = re.compile(r"^ah_(home|away)_([+-]?\d+(?:\.\d+)?)$", re.IGNORECASE)
@@ -239,38 +247,79 @@ def calcular_ajuste_contextual_goles(ctx_bzz: dict | None) -> tuple[float, float
     return adj_h, adj_a
 
 
-def proyectar_contexto_ampliado(proy: dict, ctx_bzz: dict | None = None) -> dict:
-    """Sub-modelos cuantitativos V4: Córners (NB2), Tarjetas (Factor Árbitro + Derbi) y ajuste contextual acotado."""
+def proyectar_contexto_ampliado(proy: dict, ctx_bzz: dict | None = None, *, liga: str | None = None) -> dict:
+    """Sub-modelos cuantitativos V4/V13: Córners (NB2), Tarjetas (Equipos + Árbitro + Liga + Derbi) y ajuste contextual."""
     ctx = ctx_bzz or {}
     cal_h = float(proy.get("cal_h") or 1.40)
     cal_a = float(proy.get("cal_a") or 1.15)
-    tot_g = max(1.2, cal_h + cal_a)
+    liga_eff = str(liga or ctx.get("liga") or "").strip()
 
     # 1. Córners esperados (NB2, r=6.5) anclados al volumen ofensivo proyectado y localía europea
-    # Media europea ~9.65 córners/partido (54% local, 46% visita) escalada con suavidad por xG
     c_h = max(2.6, min(8.2, 5.15 * (0.65 + 0.35 * (cal_h / 1.45))))
     c_a = max(2.2, min(7.5, 4.45 * (0.65 + 0.35 * (cal_a / 1.18))))
     c_tot = round(c_h + c_a, 2)
     p_c_o85 = round(nb2_over(9, c_tot, r=6.5), 4)
     p_c_o95 = round(nb2_over(10, c_tot, r=6.5), 4)
     p_c_o105 = round(nb2_over(11, c_tot, r=6.5), 4)
-    # Probabilidad aproximada de quién saca más córners usando Skellam/Poisson sobre c_h vs c_a
     m_c = matriz_dixon_coles(c_h, c_a, rho=0.0, max_g=16)
     pc_h = sum(m_c[i][j] for i in range(len(m_c)) for j in range(len(m_c)) if i > j)
     pc_d = sum(m_c[i][i] for i in range(len(m_c)))
     pc_a = max(0.01, 1.0 - pc_h - pc_d)
 
-    # 2. Tarjetas esperadas (NB2 con árbitro real de Bzzoiro v2 + factor derbi)
+    # 2. Tarjetas esperadas V13 (NB2: 45% disciplina real de ambos equipos + 35% árbitro + 20% media liga + derbi/copa)
     ref = ctx.get("referee") if isinstance(ctx.get("referee"), dict) else None
-    base_am = float(ref["amarillas_pp"]) if (ref and ref.get("amarillas_pp")) else 4.10
-    base_rj = float(ref["rojas_pp"]) if (ref and ref.get("rojas_pp")) else 0.16
-    es_derbi = bool(ctx.get("is_local_derby"))
-    mult_derbi = 1.12 if es_derbi else 1.0
-    tarj_esp = round(max(2.0, min(7.5, base_am * mult_derbi)), 2)
-    roja_lam = max(0.05, min(0.45, base_rj * mult_derbi))
-    p_roja_si = round(max(0.04, min(0.38, 1.0 - math.exp(-roja_lam))), 4)
+    hd = ctx.get("home_discipline") if isinstance(ctx.get("home_discipline"), dict) else None
+    ad = ctx.get("away_discipline") if isinstance(ctx.get("away_discipline"), dict) else None
+    media_lg = CL.media_tarjetas_liga(liga_eff)
+    ref_am = float(ref["amarillas_pp"]) if (ref and ref.get("amarillas_pp")) else None
+    ref_rj = float(ref["rojas_pp"]) if (ref and ref.get("rojas_pp")) else None
 
-    # 3. Factores contextuales informativos (clima extremo, desplazamiento >1800 km, árbitro)
+    eq_tot = None
+    if hd and ad and hd.get("tarjetas_pp") is not None and ad.get("tarjetas_pp") is not None:
+        eq_tot = float(hd["tarjetas_pp"]) + float(ad["tarjetas_pp"])
+    elif hd and hd.get("tarjetas_pp") is not None:
+        eq_tot = float(hd["tarjetas_pp"]) + (media_lg * 0.50)
+    elif ad and ad.get("tarjetas_pp") is not None:
+        eq_tot = (media_lg * 0.50) + float(ad["tarjetas_pp"])
+
+    if eq_tot is not None and ref_am is not None:
+        base_tot = 0.45 * eq_tot + 0.35 * ref_am + 0.20 * media_lg
+        fuente_tarj = "equipos+arbitro+liga"
+    elif eq_tot is not None:
+        base_tot = 0.65 * eq_tot + 0.35 * media_lg
+        fuente_tarj = "equipos+liga"
+    elif ref_am is not None:
+        base_tot = 0.65 * ref_am + 0.35 * media_lg
+        fuente_tarj = "arbitro+liga"
+    else:
+        base_tot = media_lg
+        fuente_tarj = "liga+contexto"
+
+    # Paridad competitiva (partidos cerrados generan +4% más fricción/tarjetas) + derbi + copa eliminatoria
+    es_derbi = bool(ctx.get("is_local_derby"))
+    es_copa = CL.es_copa_eliminatoria(liga_eff)
+    mult_ctx = (1.12 if es_derbi else 1.0) * (1.06 if es_copa else 1.0) * (1.04 if abs(cal_h - cal_a) < 0.32 else 1.0)
+    tarj_esp = round(max(2.0, min(7.8, base_tot * mult_ctx)), 2)
+
+    if hd and ad and (float(hd.get("tarjetas_pp") or 0) + float(ad.get("tarjetas_pp") or 0)) > 0.2:
+        s_eq = float(hd["tarjetas_pp"]) + float(ad["tarjetas_pp"])
+        t_loc = round(tarj_esp * (float(hd["tarjetas_pp"]) / s_eq), 2)
+        t_vis = round(max(0.4, tarj_esp - t_loc), 2)
+    else:
+        t_loc = round(tarj_esp * 0.47, 2)
+        t_vis = round(tarj_esp - t_loc, 2)
+
+    base_rj = ref_rj if ref_rj is not None else 0.16
+    if hd and ad and (hd.get("rojas_pp") is not None or ad.get("rojas_pp") is not None):
+        rj_eq = float(hd.get("rojas_pp") or 0.08) + float(ad.get("rojas_pp") or 0.08)
+        base_rj = 0.50 * base_rj + 0.50 * rj_eq
+    roja_lam = max(0.05, min(0.48, base_rj * mult_ctx))
+    p_roja_si = round(max(0.04, min(0.40, 1.0 - math.exp(-roja_lam))), 4)
+
+    p_t_o35 = round(nb2_over(4, tarj_esp, r=5.2), 4)
+    p_t_o45 = round(nb2_over(5, tarj_esp, r=5.2), 4)
+    p_t_o55 = round(nb2_over(6, tarj_esp, r=5.2), 4)
+
     notas_ctx = []
     dist_km = ctx.get("travel_distance_km")
     if dist_km is not None and float(dist_km) >= 1800:
@@ -283,8 +332,10 @@ def proyectar_contexto_ampliado(proy: dict, ctx_bzz: dict | None = None) -> dict
             notas_ctx.append("Condición climática exigente")
     if es_derbi:
         notas_ctx.append("Derbi local (mayor intensidad y tarjetas)")
+    if es_copa:
+        notas_ctx.append("Eliminatoria de copa (mayor tensión disciplinaria)")
     if ref and ref.get("nombre"):
-        notas_ctx.append(f"Árbitro {ref['nombre']} ({float(base_am):.2f} amarillas/p)")
+        notas_ctx.append(f"Árbitro {ref['nombre']} ({float(ref_am or media_lg):.2f} amarillas/p)")
 
     adj_ctx_h, adj_ctx_a = calcular_ajuste_contextual_goles(ctx_bzz)
     return {
@@ -300,13 +351,21 @@ def proyectar_contexto_ampliado(proy: dict, ctx_bzz: dict | None = None) -> dict
         "p_corners_home": round(pc_h, 4),
         "p_corners_draw": round(pc_d, 4),
         "p_corners_away": round(pc_a, 4),
+        "tarjetas_local": t_loc,
+        "tarjetas_visita": t_vis,
         "tarjetas_esperadas": tarj_esp,
-        "p_tarjetas_o35": round(nb2_over(4, tarj_esp, r=5.0), 4),
-        "p_tarjetas_o45": round(nb2_over(5, tarj_esp, r=5.0), 4),
-        "p_tarjetas_o55": round(nb2_over(6, tarj_esp, r=5.0), 4),
+        "p_tarjetas_o35": p_t_o35,
+        "p_tarjetas_u35": round(1.0 - p_t_o35, 4),
+        "p_tarjetas_o45": p_t_o45,
+        "p_tarjetas_u45": round(1.0 - p_t_o45, 4),
+        "p_tarjetas_o55": p_t_o55,
+        "p_tarjetas_u55": round(1.0 - p_t_o55, 4),
         "p_roja_si": p_roja_si,
         "p_roja_no": round(1.0 - p_roja_si, 4),
         "arbitro": ref,
+        "home_discipline": hd,
+        "away_discipline": ad,
+        "fuente_tarjetas": fuente_tarj,
         "notas_contexto": notas_ctx,
         "ajuste_contextual_h": adj_ctx_h,
         "ajuste_contextual_a": adj_ctx_a,
@@ -1179,7 +1238,7 @@ def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None, 
         ))
 
     # 7. Mercados ampliados V4 (solo si existen cuotas directas reales en catálogo: DNB, Córners, Roja)
-    ctx_amp = proyectar_contexto_ampliado(proy, ctx_bzz)
+    ctx_amp = proyectar_contexto_ampliado(proy, ctx_bzz, liga=g.get("liga"))
 
     # 7a. Apuesta Sin Empate (Draw No Bet)
     if "dnb_local" in cat and "dnb_visita" in cat:
@@ -1273,7 +1332,40 @@ def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None, 
                         vig=vigc,
                     ))
 
-    # 7d. Tarjeta Roja (cuando haya cuota directa real 2-way)
+    # 7d. Tarjetas Más/Menos (3.5, 4.5, 5.5) cuando haya cuota directa real 2-way (API o CSV)
+    for ln_t, suf_t, pk_to, pk_tu in (
+        (3.5, "35", "p_tarjetas_o35", "p_tarjetas_u35"),
+        (4.5, "45", "p_tarjetas_o45", "p_tarjetas_u45"),
+        (5.5, "55", "p_tarjetas_o55", "p_tarjetas_u55"),
+    ):
+        kto, ktu = f"tarjetas_over{suf_t}", f"tarjetas_under{suf_t}"
+        if kto in cat and ktu in cat:
+            par_t = resolver_par_2way(cat, kto, ktu, lado_op_a="over", lado_op_b="under", linea_esperada=ln_t)
+            if par_t["completo"]:
+                for kt_s, tipo_t, lbl_t, pt_m, pnv_t, oref_t in (
+                    (kto, f"Tarjetas OVER {ln_t:g}", f"Más de {ln_t:g} Tarjetas", ctx_amp[pk_to], par_t["p_a"], par_t["o_ref_a"]),
+                    (ktu, f"Tarjetas UNDER {ln_t:g}", f"Menos de {ln_t:g} Tarjetas", ctx_amp[pk_tu], par_t["p_b"], par_t["o_ref_b"]),
+                ):
+                    sel.append(_armar_registro_seleccion(
+                        tipo=tipo_t,
+                        seleccion=lbl_t,
+                        categoria_regla="tarjetas",
+                        linea_principal=ctx_amp["tarjetas_esperadas"],
+                        linea_mercado=ln_t,
+                        p_esc1=pt_m,
+                        p_esc2=pt_m,
+                        prob_novig=pnv_t,
+                        w_mod=round(w_mod * 0.72, 4),
+                        cot=cat.get(kt_s),
+                        cot_obs=obs_map.get(kt_s),
+                        bookmaker_ref=par_t.get("bookmaker_ref"),
+                        cuota_ref=oref_t,
+                        metodo_devig=par_t.get("metodo"),
+                        mercado_completo_devig=True,
+                        vig=par_t.get("vig"),
+                    ))
+
+    # 7e. Tarjeta Roja (cuando haya cuota directa real 2-way)
     if "red_card_si" in cat and "red_card_no" in cat:
         par_r = resolver_par_2way(cat, "red_card_si", "red_card_no", lado_op_a="si", lado_op_b="no", linea_esperada=None)
         if par_r["completo"]:

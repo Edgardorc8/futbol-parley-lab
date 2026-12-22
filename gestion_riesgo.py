@@ -52,6 +52,7 @@ ESTADOS_TERMINALES = frozenset({
 _RE_TOTAL = re.compile(r"^Total\s+(OVER|UNDER)(?:\s+(\d+(?:\.\d+)?))?$", re.IGNORECASE)
 _RE_AH = re.compile(r"^H[áa]ndicap\s+([+-]?\d+(?:\.\d+)?)$", re.IGNORECASE)
 _RE_CORNERS_TOTAL = re.compile(r"^C[óo]rners\s+(OVER|UNDER|M[ÁA]S|MENOS)(?:\s+(\d+(?:\.\d+)?))?$", re.IGNORECASE)
+_RE_TARJETAS_TOTAL = re.compile(r"^Tarjetas\s+(OVER|UNDER|M[ÁA]S|MENOS)(?:\s+(\d+(?:\.\d+)?))?$", re.IGNORECASE)
 
 
 def fecha_operativa_hoy(ahora_utc: dt.datetime | None = None) -> dt.date:
@@ -765,7 +766,31 @@ def liquidar_mercado_asiatico(
             return _resultado_simple_liquidador("GANADA" if ca > ch else "PERDIDA", o, stake)
         return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
 
-    # 8. Tarjeta Roja (requiere estadísticas reales del evento)
+    # 8a. Tarjetas Más/Menos (requiere estadísticas reales de amarillas/rojas del evento)
+    mt = _RE_TARJETAS_TOTAL.match(mkt)
+    if mt:
+        if not isinstance(stats_final, dict) or stats_final.get("yellow_home") is None or stats_final.get("yellow_away") is None:
+            return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        try:
+            tot_t = (
+                int(stats_final["yellow_home"])
+                + int(stats_final["yellow_away"])
+                + int(stats_final.get("red_home") or 0)
+                + int(stats_final.get("red_away") or 0)
+            )
+            if tot_t < 0:
+                return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+            lado_t = mt.group(1).upper()
+            ln_t = float(mt.group(2)) if mt.group(2) else float(linea)
+        except Exception:
+            return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)
+        es_over_t = lado_t in ("OVER", "MÁS", "MAS")
+        dif_t = (tot_t - ln_t) if es_over_t else (ln_t - tot_t)
+        if abs(dif_t) < 1e-9:
+            return _resultado_simple_liquidador("PUSH", o, stake)
+        return _resultado_simple_liquidador("GANADA" if dif_t > 0 else "PERDIDA", o, stake)
+
+    # 8b. Tarjeta Roja (requiere estadísticas reales del evento)
     if mkt.lower() in ("tarjeta roja", "red card"):
         if not isinstance(stats_final, dict) or stats_final.get("red_home") is None or stats_final.get("red_away") is None:
             return _resultado_simple_liquidador("REVISION_MANUAL", o, stake)

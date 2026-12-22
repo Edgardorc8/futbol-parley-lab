@@ -500,6 +500,62 @@
       border: 1px solid var(--ok-bd); display: flex; flex-direction: column; gap: 8px;
     }
 
+    /* SIDEBAR POR PAÍSES CON BANDERAS HD */
+    .country-group { border-bottom: 1px solid rgba(31, 43, 64, .55); }
+    .country-group:last-child { border-bottom: none; }
+    .country-hdr {
+      width: 100%; border: none; background: transparent; color: var(--txt);
+      padding: 8px 11px; font-size: 12px; font-weight: 700;
+      display: flex; align-items: center; justify-content: space-between; gap: 7px;
+      cursor: pointer; text-align: left; transition: background .14s;
+    }
+    .country-hdr:hover { background: var(--panel2); }
+    .country-hdr-l { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .country-hdr-l span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .country-flag {
+      width: 20px; height: 14px; object-fit: cover; border-radius: 3px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, .45); flex-shrink: 0;
+    }
+    .country-body { background: rgba(9, 14, 26, .42); padding: 2px 0 4px; }
+    .country-body .side-item { padding: 6px 12px 6px 24px; font-size: 12px; }
+    .comp-type-pill {
+      font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+      padding: 1px 5px; border-radius: 4px; background: rgba(245, 158, 11, .14);
+      color: #fcd34d; border: 1px solid rgba(245, 158, 11, .35); flex-shrink: 0;
+    }
+
+    /* WIDGET CHATBOX FLOTANTE GLOBAL (DOBLE IA) */
+    .fchat-fab {
+      position: fixed; bottom: 20px; right: 20px; z-index: 68;
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 11px 16px; border-radius: 999px; border: 1px solid var(--ok-bd);
+      background: linear-gradient(135deg, #10b981, #0ea5e9); color: #052e16;
+      font-weight: 800; font-size: 13px; cursor: pointer;
+      box-shadow: 0 10px 28px rgba(16, 185, 129, .38);
+      transition: transform .15s, box-shadow .15s;
+    }
+    .fchat-fab:hover { transform: translateY(-2px); box-shadow: 0 14px 34px rgba(16, 185, 129, .5); }
+    .fchat-panel {
+      position: fixed; bottom: 20px; right: 20px; z-index: 70;
+      width: 420px; max-width: calc(100vw - 20px); height: 610px; max-height: calc(100vh - 84px);
+      background: var(--panel); border: 1px solid var(--brd-hi); border-radius: 16px;
+      box-shadow: 0 20px 52px rgba(0, 0, 0, .65);
+      display: flex; flex-direction: column; overflow: hidden;
+      animation: fadeSlide .16s ease-out;
+    }
+    .fchat-hdr {
+      padding: 11px 13px; background: linear-gradient(135deg, #0f1b2e, #111827);
+      border-bottom: 1px solid var(--brd); display: flex; align-items: center;
+      justify-content: space-between; gap: 8px; flex-shrink: 0;
+    }
+    .fchat-panel .chat-feed {
+      flex: 1; max-height: none; border: none; border-radius: 0; background: #0a101d; padding: 11px;
+    }
+    .fchat-foot {
+      padding: 10px 11px; border-top: 1px solid var(--brd); background: var(--panel);
+      display: flex; flex-direction: column; gap: 7px; flex-shrink: 0;
+    }
+
     /* RESPONSIVE */
     @media (max-width: 1180px) {
       .fb-shell { grid-template-columns: 200px minmax(0, 1fr); }
@@ -537,7 +593,6 @@
         </div>
         <input type="date" id="fecha-sel" aria-label="Fecha de jornada" onchange="alCambiarFecha()">
         <input type="text" id="busq-global" class="search-box" placeholder="🔍 Buscar equipo o liga..." oninput="BUSQ_TXT=this.value.trim().toLowerCase();renderVistaActual()">
-        <button id="btn-refrescar" class="btn btn-ghost" title="Recargar jornada" onclick="cargarTodo(true)">⟳</button>
         <button class="btn btn-ghost" onclick="descargarExcel()" title="Exportar jornada a Excel">⬇ Excel</button>
         <div id="user-pill" style="display:flex;align-items:center;gap:6px"></div>
       </div>
@@ -642,6 +697,9 @@
     </aside>
   </div>
 
+  <!-- CHATBOX FLOTANTE GLOBAL (DOBLE IA) -->
+  <div id="floating-chat-root"></div>
+
   <script>
     // =========================================================================
     // ESTADO DE SOLO LECTURA (sin cálculos de Kelly, EV, CLV ni liquidación en JS)
@@ -658,36 +716,44 @@
     let TICKET_EVAL = null, STAKE_INPUT = "2.00", NOTAS_INPUT = "";
 
     const CATALOGO_LIGAS_ALL = [
-      { slug: "uefa.champions", nombre: "Champions League", code: "UCL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/2.png" },
-      { slug: "uefa.europa", nombre: "Europa League", code: "UEL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/2310.png" },
-      { slug: "eng.1", nombre: "Premier League", code: "EPL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/23.png" },
-      { slug: "esp.1", nombre: "LaLiga", code: "LAL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/15.png" },
-      { slug: "ita.1", nombre: "Serie A", code: "SA", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/12.png" },
-      { slug: "ger.1", nombre: "Bundesliga", code: "BUN", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/10.png" },
-      { slug: "fra.1", nombre: "Ligue 1", code: "L1", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/9.png" },
-      { slug: "por.1", nombre: "Liga Portugal", code: "LP", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/14.png" },
-      { slug: "ned.1", nombre: "Eredivisie", code: "ERE", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/11.png" },
-      { slug: "eng.2", nombre: "Championship", code: "CHA", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/24.png" },
-      { slug: "bra.1", nombre: "Brasileirão", code: "BRA", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/85.png" },
-      { slug: "mex.1", nombre: "Liga MX", code: "LMX", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/22.png" },
-      { slug: "usa.1", nombre: "MLS", code: "MLS", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/19.png" },
-      { slug: "conmebol.libertadores", nombre: "Copa Libertadores", code: "LIB", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/13.png" },
-      { slug: "eng.fa", nombre: "FA Cup", code: "FAC", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/40.png" },
-      { slug: "esp.copa_del_rey", nombre: "Copa del Rey", code: "CDR", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/80.png" },
-      { slug: "fra.coupe_de_france", nombre: "Copa de Francia", code: "CDF", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/182.png" },
+      { slug: "uefa.champions", nombre: "Champions League", pais: "Europa", pais_code: "eu", pais_flag: "https://flagcdn.com/w40/eu.png", pais_orden: 1, tipo: "copa", code: "UCL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/2.png" },
+      { slug: "uefa.europa", nombre: "Europa League", pais: "Europa", pais_code: "eu", pais_flag: "https://flagcdn.com/w40/eu.png", pais_orden: 1, tipo: "copa", code: "UEL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/2310.png" },
+      { slug: "eng.1", nombre: "Premier League", pais: "Inglaterra", pais_code: "gb-eng", pais_flag: "https://flagcdn.com/w40/gb-eng.png", pais_orden: 2, tipo: "liga", code: "EPL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/23.png" },
+      { slug: "eng.2", nombre: "Championship", pais: "Inglaterra", pais_code: "gb-eng", pais_flag: "https://flagcdn.com/w40/gb-eng.png", pais_orden: 2, tipo: "liga", code: "CHA", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/24.png" },
+      { slug: "eng.fa", nombre: "FA Cup", pais: "Inglaterra", pais_code: "gb-eng", pais_flag: "https://flagcdn.com/w40/gb-eng.png", pais_orden: 2, tipo: "copa", code: "FAC", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/40.png" },
+      { slug: "esp.1", nombre: "LaLiga", pais: "España", pais_code: "es", pais_flag: "https://flagcdn.com/w40/es.png", pais_orden: 3, tipo: "liga", code: "LAL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/15.png" },
+      { slug: "esp.copa_del_rey", nombre: "Copa del Rey", pais: "España", pais_code: "es", pais_flag: "https://flagcdn.com/w40/es.png", pais_orden: 3, tipo: "copa", code: "CDR", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/80.png" },
+      { slug: "ita.1", nombre: "Serie A", pais: "Italia", pais_code: "it", pais_flag: "https://flagcdn.com/w40/it.png", pais_orden: 4, tipo: "liga", code: "SA", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/12.png" },
+      { slug: "ger.1", nombre: "Bundesliga", pais: "Alemania", pais_code: "de", pais_flag: "https://flagcdn.com/w40/de.png", pais_orden: 5, tipo: "liga", code: "BUN", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/10.png" },
+      { slug: "fra.1", nombre: "Ligue 1", pais: "Francia", pais_code: "fr", pais_flag: "https://flagcdn.com/w40/fr.png", pais_orden: 6, tipo: "liga", code: "L1", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/9.png" },
+      { slug: "fra.coupe_de_france", nombre: "Copa de Francia", pais: "Francia", pais_code: "fr", pais_flag: "https://flagcdn.com/w40/fr.png", pais_orden: 6, tipo: "copa", code: "CDF", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/182.png" },
+      { slug: "por.1", nombre: "Liga Portugal", pais: "Portugal", pais_code: "pt", pais_flag: "https://flagcdn.com/w40/pt.png", pais_orden: 7, tipo: "liga", code: "LP", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/14.png" },
+      { slug: "ned.1", nombre: "Eredivisie", pais: "Países Bajos", pais_code: "nl", pais_flag: "https://flagcdn.com/w40/nl.png", pais_orden: 8, tipo: "liga", code: "ERE", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/11.png" },
+      { slug: "bra.1", nombre: "Brasileirão", pais: "Brasil", pais_code: "br", pais_flag: "https://flagcdn.com/w40/br.png", pais_orden: 9, tipo: "liga", code: "BRA", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/85.png" },
+      { slug: "mex.1", nombre: "Liga MX", pais: "México", pais_code: "mx", pais_flag: "https://flagcdn.com/w40/mx.png", pais_orden: 10, tipo: "liga", code: "LMX", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/22.png" },
+      { slug: "usa.1", nombre: "MLS", pais: "Estados Unidos", pais_code: "us", pais_flag: "https://flagcdn.com/w40/us.png", pais_orden: 11, tipo: "liga", code: "MLS", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/19.png" },
+      { slug: "conmebol.libertadores", nombre: "Copa Libertadores", pais: "Sudamérica", pais_code: "conmebol", pais_flag: "https://a.espncdn.com/i/leaguelogos/soccer/500/13.png", pais_orden: 12, tipo: "copa", code: "LIB", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/13.png" },
     ];
-    let LIGAS_META = CATALOGO_LIGAS_ALL.slice(2, 5);
+    let LIGAS_META = CATALOGO_LIGAS_ALL.filter(l => ["eng.1", "esp.1", "ita.1"].includes(l.slug));
     let LIGAS_MAP = Object.fromEntries(CATALOGO_LIGAS_ALL.map(l => [l.slug, l]));
+    let PAISES_TOGGLED = new Map(); // pais -> boolean (override manual del usuario)
 
     function _aplicarLigasConfig(lista) {
       if (!Array.isArray(lista) || !lista.length) return;
-      LIGAS_META = lista.map(l => ({
-        slug: l.slug,
-        nombre: l.nombre || l.slug,
-        code: l.code || String(l.slug || "").slice(0, 3).toUpperCase(),
-        logo: l.logo || (LIGAS_MAP[l.slug]?.logo || ""),
-        pais: l.pais || "",
-      }));
+      LIGAS_META = lista.map(l => {
+        const fb = LIGAS_MAP[l.slug] || {};
+        return {
+          slug: l.slug,
+          nombre: l.nombre || fb.nombre || l.slug,
+          code: l.code || fb.code || String(l.slug || "").slice(0, 3).toUpperCase(),
+          logo: l.logo || fb.logo || "",
+          pais: l.pais || fb.pais || "Internacional",
+          pais_code: l.pais_code || fb.pais_code || "eu",
+          pais_flag: l.pais_flag || fb.pais_flag || "",
+          pais_orden: l.pais_orden ?? fb.pais_orden ?? 99,
+          tipo: l.tipo || fb.tipo || "liga",
+        };
+      });
       LIGAS_META.forEach(l => { LIGAS_MAP[l.slug] = l; });
       if (LIGA_FILTRO !== "TODAS" && !LIGAS_META.some(l => l.slug === LIGA_FILTRO)) {
         LIGA_FILTRO = "TODAS";
@@ -701,10 +767,22 @@
       } catch (_) {}
     }
 
-    // Estado del Chatbox Interactivo Doble IA
-    let AGENTE_SUBTAB = "chat"; // "chat" | "jornada"
+    // Estado del Chatbox Flotante Global (Doble IA) y SSE
+    let CHAT_OPEN = false;
     let CHAT_SESSIONS = [], CHAT_SESSION_ID = null, CHAT_MESSAGES = [], CHAT_QUOTA = null, CHAT_LOADING = false, CHAT_INPUT = "";
     let MY_REFERRALS = null, ADMIN_REFERRALS = null, REF_CODE_URL = "", REF_VALIDACION = null, ACCOUNT_SHOW_RENEW = false;
+    let SSE_SRC = null, SSE_CONNECTED = false;
+
+    function teamLogoHtml(team, sz = 15) {
+      if (!team) return "";
+      const u1 = team.logo || team.logo_alt || "";
+      const u2 = (team.logo_alt && team.logo_alt !== u1) ? team.logo_alt : "";
+      if (!u1) return "";
+      const onerr = u2
+        ? `if(!this.dataset.fb){this.dataset.fb='1';this.src='${esc(u2)}';}else{this.style.display='none';}`
+        : `this.style.display='none';`;
+      return `<img src="${esc(u1)}" width="${sz}" height="${sz}" style="object-fit:contain" alt="" onerror="${onerr}">`;
+    }
     const $ = id => document.getElementById(id);
 
     function esc(v) {
@@ -974,20 +1052,17 @@
         cargarCuotasCsv();
       } else if (v === "agente") {
         renderVistaActual();
-        cargarChatInicial();
-        if (AGENTE_SUBTAB === "jornada") {
-          const fAct = $("fecha-sel").value || JORNADA?.fecha || "";
-          const tieneLigaEnCons = (() => {
-            const cons = _consensoActivo();
-            if (!cons) return false;
-            if (LIGA_FILTRO === "TODAS") return Object.keys(cons.por_partido || {}).length > 0 || (cons.picks_oficiales || []).length > 0;
-            const cardsLg = (CENTRO?.partidos_cards || []).filter(c => c.liga === LIGA_FILTRO);
-            if (!cardsLg.length) return true;
-            return cardsLg.some(c => Boolean(cons.por_partido?.[String(c.game_id)]) || (cons.picks_oficiales || []).some(p => p.liga === LIGA_FILTRO));
-          })();
-          const kAct = `${fAct}|${LIGA_FILTRO}|${AGENTE_PERFIL}|${AGENTE_PROMPT}`;
-          if (!tieneLigaEnCons && AGENTE_KEY_LAST !== kAct) consultarAgenteIA(false);
-        }
+        const fAct = $("fecha-sel").value || JORNADA?.fecha || "";
+        const tieneLigaEnCons = (() => {
+          const cons = _consensoActivo();
+          if (!cons) return false;
+          if (LIGA_FILTRO === "TODAS") return Object.keys(cons.por_partido || {}).length > 0 || (cons.picks_oficiales || []).length > 0;
+          const cardsLg = (CENTRO?.partidos_cards || []).filter(c => c.liga === LIGA_FILTRO);
+          if (!cardsLg.length) return true;
+          return cardsLg.some(c => Boolean(cons.por_partido?.[String(c.game_id)]) || (cons.picks_oficiales || []).some(p => p.liga === LIGA_FILTRO));
+        })();
+        const kAct = `${fAct}|${LIGA_FILTRO}|${AGENTE_PERFIL}|${AGENTE_PROMPT}`;
+        if (!tieneLigaEnCons && AGENTE_KEY_LAST !== kAct) consultarAgenteIA(false);
       } else if (v === "hist" || v === "apos" || v === "liq") {
         renderVistaActual();
         sincronizarHistorialAuto();
@@ -1040,8 +1115,6 @@
       }
       BUSY = true;
       const seq = ++REQ_SEQ;
-      const btn = $("btn-refrescar");
-      if (btn && !silencioso) { btn.disabled = true; btn.textContent = "⏳"; }
       if (!silencioso) {
         $("srv-estado").className = "tag warn";
         $("srv-estado").textContent = "⏳ Sincronizando...";
@@ -1102,7 +1175,7 @@
         renderTodo();
         if (VISTA === "res") cargarResultados();
         else if (VISTA === "clasif") cargarClasificacion(LIGA_FILTRO === "TODAS" ? (CENTRO?.partidos_cards?.[0]?.liga || LIGAS_META[0]?.slug || "eng.1") : LIGA_FILTRO);
-        else if (VISTA === "agente" && AGENTE_SUBTAB === "jornada" && !silencioso) consultarAgenteIA(false);
+        else if (VISTA === "agente" && !silencioso) consultarAgenteIA(false);
         else if (VISTA === "partido" && DETALLE_ID && silencioso) abrirPartido(DETALLE_ID, false);
       } catch (err) {
         if (!silencioso) {
@@ -1112,7 +1185,6 @@
         }
       } finally {
         BUSY = false;
-        if (btn) { btn.disabled = false; btn.textContent = "⟳"; }
         if (PENDING_LOAD) {
           const nxt = PENDING_LOAD;
           PENDING_LOAD = null;
@@ -1622,6 +1694,20 @@
       renderCalendario();
       renderDestacado();
       renderVistaActual();
+      renderChatFlotante();
+    }
+
+    function togglePaisSidebar(pais) {
+      const cur = PAISES_TOGGLED.has(pais) ? PAISES_TOGGLED.get(pais) : _paisAbiertoDefault(pais);
+      PAISES_TOGGLED.set(pais, !cur);
+      renderSidebarLigas();
+    }
+
+    function _paisAbiertoDefault(pais) {
+      const cards = CENTRO?.partidos_cards || [];
+      const ligasPais = LIGAS_META.filter(l => (l.pais || "Internacional") === pais);
+      if (ligasPais.some(l => l.slug === LIGA_FILTRO)) return true;
+      return ligasPais.some(l => cards.some(c => c.liga === l.slug));
     }
 
     function renderSidebarLigas() {
@@ -1632,16 +1718,66 @@
       const mejoresCnt = fu.picksOficiales.length;
       if ($("cnt-mejores")) $("cnt-mejores").textContent = mejoresCnt;
 
+      // Agrupar las ligas permitidas del usuario por País (con bandera HD, ligas primero y copas debajo)
+      const gruposMap = new Map();
+      LIGAS_META.forEach(l => {
+        const pais = l.pais || "Internacional";
+        if (!gruposMap.has(pais)) {
+          gruposMap.set(pais, {
+            pais,
+            flag: l.pais_flag || "",
+            orden: l.pais_orden ?? 99,
+            totalPartidos: 0,
+            items: [],
+          });
+        }
+        const gr = gruposMap.get(pais);
+        gr.totalPartidos += (counts[l.slug] || 0);
+        gr.items.push(l);
+      });
+      const grupos = [...gruposMap.values()].sort((a, b) =>
+        (b.totalPartidos > 0 ? 1 : 0) - (a.totalPartidos > 0 ? 1 : 0)
+        || (a.orden - b.orden)
+        || a.pais.localeCompare(b.pais)
+      );
+
       $("sidebar-ligas").innerHTML = `
         <button class="side-item ${LIGA_FILTRO === "TODAS" ? "on" : ""}" onclick="seleccionarLiga('TODAS')">
-          <span class="side-item-l">🌍 <span>Todas las ligas</span></span>
+          <span class="side-item-l">🌍 <span>Todas las competiciones</span></span>
           <span class="cnt-pill">${cards.length}</span>
         </button>
-        ${LIGAS_META.map(l => `
-          <button class="side-item ${LIGA_FILTRO === l.slug ? "on" : ""}" onclick="seleccionarLiga('${l.slug}')">
-            <span class="side-item-l">${ligaImg(l.slug, 15)} <span>${esc(l.nombre)}</span></span>
-            ${counts[l.slug] ? `<span class="cnt-pill">${counts[l.slug]}</span>` : ""}
-          </button>`).join("")}
+        ${grupos.map(gr => {
+          const abierto = PAISES_TOGGLED.has(gr.pais) ? PAISES_TOGGLED.get(gr.pais) : _paisAbiertoDefault(gr.pais);
+          const itemsOrd = gr.items.slice().sort((x, y) => (x.tipo === "copa" ? 1 : 0) - (y.tipo === "copa" ? 1 : 0));
+          return `
+            <div class="country-group">
+              <button class="country-hdr" onclick="togglePaisSidebar('${esc(gr.pais)}')">
+                <span class="country-hdr-l">
+                  ${gr.flag ? `<img class="country-flag" src="${esc(gr.flag)}" alt="" onerror="this.style.display='none'">` : "🏳️"}
+                  <span>${esc(gr.pais)}</span>
+                </span>
+                <span style="display:flex;align-items:center;gap:5px">
+                  ${gr.totalPartidos ? `<span class="cnt-pill">${gr.totalPartidos}</span>` : ""}
+                  <span class="mut" style="font-size:10px">${abierto ? "▾" : "▸"}</span>
+                </span>
+              </button>
+              ${abierto ? `
+                <div class="country-body">
+                  ${itemsOrd.map(l => `
+                    <button class="side-item ${LIGA_FILTRO === l.slug ? "on" : ""}" onclick="seleccionarLiga('${l.slug}')">
+                      <span class="side-item-l">
+                        ${ligaImg(l.slug, 14)}
+                        <span>${esc(l.nombre)}</span>
+                        ${l.tipo === "copa" ? `<span class="comp-type-pill">Copa</span>` : ""}
+                      </span>
+                      ${counts[l.slug] ? `<span class="cnt-pill">${counts[l.slug]}</span>` : ""}
+                    </button>
+                  `).join("")}
+                </div>
+              ` : ""}
+            </div>
+          `;
+        }).join("")}
       `;
     }
 
@@ -1938,6 +2074,21 @@
           ev: mObj?.ev_real, mktKey: mktK, selKey: selK,
         };
       }
+      if (MKT_TAB === "tarjetas") {
+        const po = rt.p_tarjetas_o45 ?? 50, pu = rt.p_tarjetas_u45 ?? 50;
+        const esOver = po >= pu;
+        const mktK = esOver ? "Tarjetas OVER 4.5" : "Tarjetas UNDER 4.5";
+        const selK = esOver ? "Más de 4.5 Tarjetas" : "Menos de 4.5 Tarjetas";
+        const mObj = mkts.find(m => m.mercado === mktK);
+        const cuoT = (esOver ? cuo.tarjetas_o45 : cuo.tarjetas_u45) ?? mObj?.cuota_ejecutable ?? null;
+        return {
+          probsHtml: `<div class="probs-trio"><span class="${!esOver?"hi":""}">${pu}%</span><span class="${esOver?"hi":""}">${po}%</span></div>`,
+          predLbl: esOver ? "+4.5" : "-4.5", predCls: Math.max(po, pu) >= 58 ? "" : "mid",
+          cuota: cuoT,
+          ev: mObj?.ev_real, mktKey: mktK, selKey: selK,
+          esProyeccionTarj: !(cuoT != null && Number(cuoT) > 1.0),
+        };
+      }
       // Mejor Pick Oficial por partido ("best") — 100% concordante con el bloque conjunto
       const infoCons = _obtenerInfoPartidoConsenso(c.game_id, c.partido);
       if (infoCons.evitar) {
@@ -1984,15 +2135,17 @@
         : MKT_TAB === "dc" ? "Prob. %<br><span style='font-weight:500'>1X · X2</span>"
         : MKT_TAB === "dnb" ? "Prob. %<br><span style='font-weight:500'>1 · 2</span>"
         : MKT_TAB === "corners" ? "Prob. %<br><span style='font-weight:500'>-9.5 · +9.5</span>"
+        : MKT_TAB === "tarjetas" ? "Prob. %<br><span style='font-weight:500'>-4.5 · +4.5</span>"
         : "Prob. Pick";
 
-      // Regla estricta (Opción A): partidos por jugar SOLO si tienen cuota real directa > 1.0; partidos ya finalizados siempre se muestran con su marcador final
+      // Regla estricta: cuotas directas > 1.0, finalizados siempre visibles y Tarjetas también muestra proyecciones calibradas del modelo (sin inventar cuota)
       const cardsConCuota = [];
       let ocultosSinCuota = 0;
       cards.forEach(c => {
         const info = _celdaMercadoFila(c);
         const tieneCuota = info.cuota != null && Number(info.cuota) > 1.0;
-        if (tieneCuota || c.completado) cardsConCuota.push({ c, info });
+        const esTarjProy = MKT_TAB === "tarjetas" && Number(c.resumen_tabla?.tarjetas_esperadas || 0) > 0;
+        if (tieneCuota || c.completado || esTarjProy) cardsConCuota.push({ c, info });
         else ocultosSinCuota++;
       });
 
@@ -2045,15 +2198,20 @@
                     : `<span class="mut" style="font-size:11px">FIN</span>`))
             : (infoCons.evitar
                 ? `<span class="tag warn" style="font-size:10px" title="${esc(infoCons.motivoEvitar || "Partido a evitar")}">⚠️</span>`
-                : `<button class="add-btn ${enCar ? "in" : ""}" title="${enCar ? "Quitar de boleta" : "Agregar a boleta"}" onclick="toggleCarrito('${esc(c.partido)}','${esc(info.mktKey)}','${esc(info.selKey)}')">${enCar ? "✓" : "+"}</button>`);
+                : (info.esProyeccionTarj
+                    ? `<span class="tag info" style="font-size:10px" title="Proyección estadística calibrada (sin cuota directa publicada)">Proy.</span>`
+                    : `<button class="add-btn ${enCar ? "in" : ""}" title="${enCar ? "Quitar de boleta" : "Agregar a boleta"}" onclick="toggleCarrito('${esc(c.partido)}','${esc(info.mktKey)}','${esc(info.selKey)}')">${enCar ? "✓" : "+"}</button>`));
+          const promColVal = MKT_TAB === "tarjetas"
+            ? Number(rt.tarjetas_esperadas || 0)
+            : (MKT_TAB === "corners" ? Number(rt.corners_total || 0) : xg);
           return `
             <tr class="match-row" style="${esDescartadoCelda ? "opacity:.68" : ""}" onclick="abrirPartido('${esc(c.game_id)}')">
               <td class="td-match">
                 <div class="m-teams">
                   <div class="m-lg-col">${ligaImg(c.liga, 17)}<span class="m-lg-code">${esc(ligaMeta(c.liga).code)}</span></div>
                   <div class="m-names">
-                    <div class="t-line">${c.home?.logo ? `<img src="${esc(c.home.logo)}" alt="">` : ""}${esc(c.home?.nombre || c.partido)}</div>
-                    <div class="t-line">${c.away?.logo ? `<img src="${esc(c.away.logo)}" alt="">` : ""}${esc(c.away?.nombre || "")}</div>
+                    <div class="t-line">${teamLogoHtml(c.home, 15)}${esc(c.home?.nombre || c.partido)}</div>
+                    <div class="t-line">${teamLogoHtml(c.away, 15)}${esc(c.away?.nombre || "")}</div>
                     <div class="m-time">${esc(c.hora || "")} · ${subHtml}</div>
                   </div>
                 </div>
@@ -2061,8 +2219,8 @@
               <td>${info.probsHtml}</td>
               <td><span class="pred-dot ${predClsFin}" title="${esc(evMkt?.nota_mercado || infoCons.motivoEvitar || "")}">${esc(predTxtFin)}</span></td>
               <td class="score-pred">${esc(rt.marcador_pred || "—")}</td>
-              <td class="xg-val ${xg < 2.4 ? "low" : ""}">${xg > 0 ? xg.toFixed(2) : "—"}</td>
-              <td><span class="odds-pill">${info.cuota ? Number(info.cuota).toFixed(2) : "—"}</span></td>
+              <td class="xg-val ${promColVal < (MKT_TAB === "tarjetas" ? 4.2 : 2.4) ? "low" : ""}">${promColVal > 0 ? promColVal.toFixed(2) : "—"}</td>
+              <td>${info.cuota ? `<span class="odds-pill">${Number(info.cuota).toFixed(2)}</span>` : `<span class="tag mut" style="font-size:10.5px">Proy.</span>`}</td>
               <td>${ftHtml}</td>
               <td onclick="event.stopPropagation()">${accionHtml}</td>
             </tr>`;
@@ -2077,6 +2235,7 @@
           <button class="mkt-tab ${MKT_TAB==="dc"?"on":""}" onclick="MKT_TAB='dc';renderPrediccionesTabla()">Doble oportunidad</button>
           <button class="mkt-tab ${MKT_TAB==="dnb"?"on":""}" onclick="MKT_TAB='dnb';renderPrediccionesTabla()">Sin Empate</button>
           <button class="mkt-tab ${MKT_TAB==="corners"?"on":""}" onclick="MKT_TAB='corners';renderPrediccionesTabla()">🚩 Córners 9.5</button>
+          <button class="mkt-tab ${MKT_TAB==="tarjetas"?"on":""}" onclick="MKT_TAB='tarjetas';renderPrediccionesTabla()">🟨 Tarjetas 4.5</button>
           <button class="mkt-tab ${MKT_TAB==="best"?"on":""}" onclick="MKT_TAB='best';renderPrediccionesTabla()">⭐ Pick del Modelo</button>
         </div>
 
@@ -2090,7 +2249,7 @@
                     <th>${thProb}</th>
                     <th>Pred.</th>
                     <th>Marcador<br>Pred.</th>
-                    <th>Prom.<br>Goles</th>
+                    <th>${MKT_TAB === "tarjetas" ? "Prom.<br>Tarj." : (MKT_TAB === "corners" ? "Prom.<br>Córn." : "Prom.<br>Goles")}</th>
                     <th>Cuota</th>
                     <th>Hora / Marcador</th>
                     <th>Boleta</th>
@@ -2243,7 +2402,7 @@
           <div class="card">
             <div class="match-hero">
               <div class="mh-team">
-                <div class="mh-crest">${card.home?.logo ? `<img src="${esc(card.home.logo)}" alt="">` : "🛡️"}</div>
+                <div class="mh-crest">${teamLogoHtml(card.home, 52) || "🛡️"}</div>
                 <div class="mh-name">${esc(card.home?.nombre || "Local")}</div>
                 <div class="form-dots">${dotsH || `<span class="mut" style="font-size:11px">Sin racha</span>`}</div>
                 <div class="mh-rank">${sh.rank ? `${sh.rank}° posición · ${sh.pts ?? 0} pts` : (card.home?.record || "")}</div>
@@ -2266,7 +2425,7 @@
               </div>
 
               <div class="mh-team">
-                <div class="mh-crest">${card.away?.logo ? `<img src="${esc(card.away.logo)}" alt="">` : "🛡️"}</div>
+                <div class="mh-crest">${teamLogoHtml(card.away, 52) || "🛡️"}</div>
                 <div class="mh-name">${esc(card.away?.nombre || "Visitante")}</div>
                 <div class="form-dots">${dotsA || `<span class="mut" style="font-size:11px">Sin racha</span>`}</div>
                 <div class="mh-rank">${sa.rank ? `${sa.rank}° posición · ${sa.pts ?? 0} pts` : (card.away?.record || "")}</div>
@@ -2343,32 +2502,41 @@
                   </tr>
                 </thead>
                 <tbody>
-                  ${mktsFil.length ? mktsFil.map(m => {
-                    const inCar = estaEnCarrito(card.partido, m.mercado, m.seleccion);
-                    const esOf = Boolean(pd.disponible && m.mercado === pd.mercado && m.seleccion === pd.seleccion);
-                    const ev = mapaEvalCons.get(`${m.mercado}|${m.seleccion}`);
-                    const esDesc = Boolean(infoCons.evitar || ev?.veredicto_conjunto === "DESCARTADO");
-                    const esApr = Boolean(!esDesc && (esOf || ev?.veredicto_conjunto === "APROBADO"));
-                    const esPre = Boolean(!esDesc && !esApr && ev?.veredicto_conjunto === "PRECAUCION");
-                    const notaRow = (esOf ? (pd.razon || ev?.nota_mercado) : ev?.nota_mercado) || "";
-                    const ico = esOf ? "⭐ " : (esApr ? "✓ " : (esPre ? "⚠️ " : ""));
-                    const rowSt = esOf
-                      ? "border-bottom:1px solid rgba(31,43,64,.6);background:rgba(16,185,129,.08);box-shadow:inset 3px 0 0 #10b981"
-                      : (esDesc ? "border-bottom:1px solid rgba(31,43,64,.6);opacity:.55" : "border-bottom:1px solid rgba(31,43,64,.6)");
-                    return `
-                      <tr style="${rowSt}">
-                        <td style="text-align:left;padding:8px 12px;font-weight:600">${esc(fmtMercadoTag(m.mercado))}</td>
-                        <td style="text-align:left;padding:8px 10px">
-                          <div style="color:${esOf ? "#6ee7b7" : "#fff"};font-weight:700">${ico}${esc(fmtSeleccionLimpia(m.mercado, m.seleccion))}</div>
-                          ${notaRow ? `<div style="font-size:11.5px;color:${esDesc ? "#fbbf24" : "#93c5fd"};margin-top:2px;font-weight:400">${esc(fmtEs(notaRow))}</div>` : ""}
-                        </td>
-                        <td style="text-align:center;padding:8px"><b>${fmtPct(m.probabilidad)}</b></td>
-                        <td style="text-align:center;padding:8px"><span class="odds-pill">${Number(m.cuota_ejecutable).toFixed(2)}</span></td>
-                        <td style="text-align:center;padding:8px">
-                          <button class="btn btn-xs ${inCar ? "btn-acc" : (esDesc ? "btn-ghost" : "btn-ok")}" onclick="toggleCarrito('${esc(card.partido)}','${esc(m.mercado)}','${esc(m.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Agregar"}</button>
-                        </td>
-                      </tr>`;
-                  }).join("") : `<tr><td colspan="5" class="mut" style="padding:18px;text-align:center">No hay cuotas directas disponibles en esta pestaña para este partido.</td></tr>`}
+                  ${(() => {
+                    const filasMkt = MATCH_MKT_TAB === "tarjetas"
+                      ? (mktsFil.length ? mktsFil : (card.proyecciones_tarjetas || []))
+                      : mktsFil;
+                    if (!filasMkt.length) return `<tr><td colspan="5" class="mut" style="padding:18px;text-align:center">No hay cuotas directas disponibles en esta pestaña para este partido.</td></tr>`;
+                    return filasMkt.map(m => {
+                      const esProyM = Boolean(m.proyeccion_solo_modelo || !(m.cuota_ejecutable != null && Number(m.cuota_ejecutable) > 1.0));
+                      const inCar = !esProyM && estaEnCarrito(card.partido, m.mercado, m.seleccion);
+                      const esOf = Boolean(!esProyM && pd.disponible && m.mercado === pd.mercado && m.seleccion === pd.seleccion);
+                      const ev = mapaEvalCons.get(`${m.mercado}|${m.seleccion}`);
+                      const esDesc = Boolean(infoCons.evitar || ev?.veredicto_conjunto === "DESCARTADO");
+                      const esApr = Boolean(!esDesc && (esOf || ev?.veredicto_conjunto === "APROBADO"));
+                      const esPre = Boolean(!esDesc && !esApr && ev?.veredicto_conjunto === "PRECAUCION");
+                      const notaRow = (esOf ? (pd.razon || ev?.nota_mercado) : (ev?.nota_mercado || m.nota_disciplina)) || "";
+                      const ico = esOf ? "⭐ " : (esApr ? "✓ " : (esPre ? "⚠️ " : ""));
+                      const rowSt = esOf
+                        ? "border-bottom:1px solid rgba(31,43,64,.6);background:rgba(16,185,129,.08);box-shadow:inset 3px 0 0 #10b981"
+                        : (esDesc ? "border-bottom:1px solid rgba(31,43,64,.6);opacity:.55" : "border-bottom:1px solid rgba(31,43,64,.6)");
+                      return `
+                        <tr style="${rowSt}">
+                          <td style="text-align:left;padding:8px 12px;font-weight:600">${esc(fmtMercadoTag(m.mercado))}</td>
+                          <td style="text-align:left;padding:8px 10px">
+                            <div style="color:${esOf ? "#6ee7b7" : "#fff"};font-weight:700">${ico}${esc(fmtSeleccionLimpia(m.mercado, m.seleccion))}</div>
+                            ${notaRow ? `<div style="font-size:11.5px;color:${esDesc ? "#fbbf24" : "#93c5fd"};margin-top:2px;font-weight:400">${esc(fmtEs(notaRow))}</div>` : ""}
+                          </td>
+                          <td style="text-align:center;padding:8px"><b>${fmtPct(m.probabilidad)}</b></td>
+                          <td style="text-align:center;padding:8px">${esProyM ? `<span class="tag info" style="font-size:10.5px">Proyección</span>` : `<span class="odds-pill">${Number(m.cuota_ejecutable).toFixed(2)}</span>`}</td>
+                          <td style="text-align:center;padding:8px">
+                            ${esProyM
+                              ? `<span class="mut" style="font-size:11px">Sin cuota API</span>`
+                              : `<button class="btn btn-xs ${inCar ? "btn-acc" : (esDesc ? "btn-ghost" : "btn-ok")}" onclick="toggleCarrito('${esc(card.partido)}','${esc(m.mercado)}','${esc(m.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Agregar"}</button>`}
+                          </td>
+                        </tr>`;
+                    }).join("");
+                  })()}
                 </tbody>
               </table>
             </div>
@@ -2440,17 +2608,24 @@
               <div class="card">
                 <div class="card-hdr"><h3>🟨 Disciplina, Tarjetas y Árbitro</h3><span class="tag warn">${Number(ctxAmp.tarjetas_esperadas || 0).toFixed(1)} tarj. esp.</span></div>
                 <div class="card-pad" style="display:flex;flex-direction:column;gap:8px">
-                  ${arb ? `
-                    <div style="font-size:12.5px"><b>👨‍⚖️ ${esc(arb.nombre)}</b> <span class="mut">(${esc(arb.pais || "")})</span></div>
-                    <div style="display:flex;justify-content:space-between;font-size:12px" class="mut">
-                      <span>Amarillas/p: <b style="color:var(--warn)">${Number(arb.amarillas_pp || 0).toFixed(2)}</b></span>
-                      <span>Rojas/p: <b class="neg">${Number(arb.rojas_pp || 0).toFixed(2)}</b></span>
-                      <span>Faltas/p: <b style="color:#fff">${Number(arb.faltas_pp || 0).toFixed(1)}</b></span>
+                  <div class="wdl-stats">
+                    <div><span class="mut">${esc(card.home?.nombre || "Local")}</span><b style="color:var(--warn)">${Number(ctxAmp.tarjetas_local || 0).toFixed(1)}</b></div>
+                    <div><span class="mut">Total esp.</span><b style="color:#fff">${Number(ctxAmp.tarjetas_esperadas || 0).toFixed(1)}</b></div>
+                    <div><span class="mut">${esc(card.away?.nombre || "Visitante")}</span><b style="color:var(--warn)">${Number(ctxAmp.tarjetas_visita || 0).toFixed(1)}</b></div>
+                  </div>
+                  ${(ctxAmp.home_discipline || ctxAmp.away_discipline) ? `
+                    <div style="display:flex;justify-content:space-between;font-size:11.5px" class="mut">
+                      <span>Media local: <b style="color:var(--txt)">${ctxAmp.home_discipline?.tarjetas_pp ?? "—"} tarj/p</b></span>
+                      <span>Media visita: <b style="color:var(--txt)">${ctxAmp.away_discipline?.tarjetas_pp ?? "—"} tarj/p</b></span>
                     </div>
-                  ` : `<div class="mut" style="font-size:12px">Árbitro aún por confirmar · Proyección basada en media competitiva.</div>`}
+                  ` : ""}
+                  ${arb ? `
+                    <div style="font-size:12px"><b>👨‍⚖️ ${esc(arb.nombre)}</b> <span class="mut">(${esc(arb.pais || "")}) · ${Number(arb.amarillas_pp || 0).toFixed(2)} am/p · ${Number(arb.rojas_pp || 0).toFixed(2)} rj/p</span></div>
+                  ` : `<div class="mut" style="font-size:11.5px">Árbitro por confirmar · Proyección combinada de clubes + liga.</div>`}
                   <div style="display:flex;justify-content:space-between;font-size:12px;padding-top:6px;border-top:1px solid var(--brd)">
-                    <span class="mut">+3.5 tarj: <b style="color:#fff">${fmtPct(ctxAmp.p_tarjetas_o35)}</b></span>
-                    <span class="mut">+4.5 tarj: <b style="color:#fff">${fmtPct(ctxAmp.p_tarjetas_o45)}</b></span>
+                    <span class="mut">+3.5: <b style="color:#fff">${fmtPct(ctxAmp.p_tarjetas_o35)}</b></span>
+                    <span class="mut">+4.5: <b style="color:#fff">${fmtPct(ctxAmp.p_tarjetas_o45)}</b></span>
+                    <span class="mut">+5.5: <b style="color:#fff">${fmtPct(ctxAmp.p_tarjetas_o55)}</b></span>
                     <span class="mut">Roja: <b class="neg">${fmtPct(ctxAmp.p_roja_si)}</b></span>
                   </div>
                 </div>
@@ -2674,8 +2849,9 @@
                 </thead>
                 <tbody>
                   ${tablaPicks.map(m => {
-                    const inCar = estaEnCarrito(m.partido, m.mercado, m.seleccion);
-                    const notaM = m.nota_mercado || m.razon || "";
+                    const esProyM = Boolean(m.proyeccion_solo_modelo || !(m.cuota_ejecutable != null && Number(m.cuota_ejecutable) > 1.0));
+                    const inCar = !esProyM && estaEnCarrito(m.partido, m.mercado, m.seleccion);
+                    const notaM = m.nota_mercado || m.nota_disciplina || m.razon || "";
                     return `<tr class="match-row" onclick="abrirPartido('${esc(m.game_id)}')">
                       <td style="text-align:left;padding:10px 12px">
                         <div>${ligaImg(m.liga, 15)} <b style="color:#fff">${esc(nombrePartido(m))}</b></div>
@@ -2683,9 +2859,11 @@
                       </td>
                       <td style="text-align:left;padding:10px"><span class="tag ${m.mercado==='1X2'?'info':'mut'}">${esc(fmtMercadoTag(m.mercado))}</span> <b style="color:#fff;margin-left:5px">${m.es_pick_oficial && BEST_MKT_FILTRO !== "TODOS" ? "⭐ " : ""}${esc(fmtSeleccionLimpia(m.mercado, m.seleccion))}</b></td>
                       <td><b class="pos">${fmtPct(m.probabilidad)}</b></td>
-                      <td><span class="odds-pill">${fmtCuota(m.cuota_ejecutable)}</span></td>
+                      <td>${esProyM ? `<span class="tag info" style="font-size:10.5px">Proyección</span>` : `<span class="odds-pill">${fmtCuota(m.cuota_ejecutable)}</span>`}</td>
                       <td onclick="event.stopPropagation()">
-                        <button class="btn btn-xs ${inCar ? "btn-acc" : "btn-ok"}" onclick="toggleCarrito('${esc(m.partido)}','${esc(m.mercado)}','${esc(m.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Agregar"}</button>
+                        ${esProyM
+                          ? `<span class="mut" style="font-size:11px">Modelo</span>`
+                          : `<button class="btn btn-xs ${inCar ? "btn-acc" : "btn-ok"}" onclick="toggleCarrito('${esc(m.partido)}','${esc(m.mercado)}','${esc(m.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Agregar"}</button>`}
                       </td>
                     </tr>`;
                   }).join("")}
@@ -2699,9 +2877,20 @@
     }
 
     // =========================================================================
-    // 3b. CHATBOX INTERACTIVO DOBLE IA + AGENTE DE JORNADA
+    // 3b. CHATBOX FLOTANTE GLOBAL (DOBLE IA) + AGENTE DE JORNADA
     // =========================================================================
+    function toggleChatFlotante(abrir = null) {
+      const next = abrir === null ? !CHAT_OPEN : Boolean(abrir);
+      CHAT_OPEN = next;
+      renderChatFlotante();
+      if (CHAT_OPEN) {
+        cargarChatInicial();
+        setTimeout(() => { const f = $("chat-feed-box"); if (f) f.scrollTop = f.scrollHeight; }, 50);
+      }
+    }
+
     async function cargarChatInicial() {
+      if (!CURRENT_USER?.acceso_activo) return;
       try {
         const res = await apiJson("/api/chat/sessions");
         CHAT_SESSIONS = res.sessions || [];
@@ -2714,7 +2903,7 @@
           const mRes = await apiJson(`/api/chat/sessions/${CHAT_SESSION_ID}/messages`);
           CHAT_MESSAGES = mRes.messages || [];
         }
-        if (VISTA === "agente") renderAgenteIA();
+        renderChatFlotante();
       } catch (_) {}
     }
 
@@ -2724,13 +2913,14 @@
         const mRes = await apiJson(`/api/chat/sessions/${CHAT_SESSION_ID}/messages`);
         CHAT_MESSAGES = mRes.messages || [];
       } catch (_) { CHAT_MESSAGES = []; }
-      if (VISTA === "agente") renderAgenteIA();
+      renderChatFlotante();
+      setTimeout(() => { const f = $("chat-feed-box"); if (f) f.scrollTop = f.scrollHeight; }, 40);
     }
 
     function nuevaSesionChat() {
       CHAT_SESSION_ID = null;
       CHAT_MESSAGES = [];
-      if (VISTA === "agente") renderAgenteIA();
+      renderChatFlotante();
     }
 
     function _serializarBoletaParaChat() {
@@ -2749,8 +2939,8 @@
         mostrarBanner("alert-warn", "Agrega al menos 1 selección a tu boleta para validarla con la IA.");
         return;
       }
-      AGENTE_SUBTAB = "chat";
-      irVista("agente");
+      CHAT_OPEN = true;
+      renderChatFlotante();
       await enviarChatIA("Valida mi boleta actual pata por pata según las estadísticas, cuotas reales y el modelo matemático. Aprueba las sólidas y sugiere reemplazo si alguna es débil.", true);
     }
 
@@ -2761,13 +2951,14 @@
       if (!msgTxt && !patas.length) return;
       if (textoOpcional === null) CHAT_INPUT = "";
 
+      CHAT_OPEN = true;
       CHAT_LOADING = true;
       CHAT_MESSAGES.push({
         role: "user",
         contenido: msgTxt + (patas.length ? ` [Boleta: ${patas.map(p => `${p.partido} · ${fmtEs(p.seleccion)}`).join(" | ")}]` : ""),
         created_at: new Date().toISOString(),
       });
-      if (VISTA === "agente") renderAgenteIA();
+      renderChatFlotante();
       setTimeout(() => { const f = $("chat-feed-box"); if (f) f.scrollTop = f.scrollHeight; }, 30);
 
       try {
@@ -2780,6 +2971,7 @@
             session_id: CHAT_SESSION_ID,
             fecha: f,
             liga: LIGA_FILTRO || "TODAS",
+            partido_actual: VISTA === "partido" && DETALLE_ID ? String(DETALLE_ID) : "",
             mensaje: msgTxt,
             boleta_actual: patas,
             modo: "consenso",
@@ -2809,7 +3001,7 @@
         });
       } finally {
         CHAT_LOADING = false;
-        if (VISTA === "agente") renderAgenteIA();
+        renderChatFlotante();
         setTimeout(() => { const f = $("chat-feed-box"); if (f) f.scrollTop = f.scrollHeight; }, 40);
       }
     }
@@ -2825,6 +3017,7 @@
       }
       renderBoleta();
       renderVistaActual();
+      renderChatFlotante();
       evaluarBoletaBackend();
       mostrarBanner("alert-ok", `Combinada del Chat IA cargada en tu boleta (${CARRITO_SELS.size} selecciones).`);
     }
@@ -2840,6 +3033,7 @@
         CARRITO_SELS.set(_keySel(partidoNuevo, found.s.tipo, found.s.seleccion), found);
         renderBoleta();
         renderVistaActual();
+        renderChatFlotante();
         evaluarBoletaBackend();
         mostrarBanner("alert-ok", `Selección reemplazada en tu boleta por ${nombrePartido(found.g)} · ${fmtEs(found.s.seleccion)}.`);
       } else {
@@ -2847,10 +3041,32 @@
       }
     }
 
-    function _renderBloqueChatboxIA(ligaLbl) {
+    function renderChatFlotante() {
+      const root = $("floating-chat-root");
+      if (!root) return;
+      if (!CURRENT_USER?.acceso_activo) {
+        root.innerHTML = "";
+        return;
+      }
       const q = CHAT_QUOTA;
-      const quotaTxt = !q ? "" : (q.ilimitado ? "∞ Ilimitado" : `${q.restantes} de ${q.limite_plan + (q.extra_creditos || 0)} consultas`);
+      const quotaTxt = !q ? "" : (q.ilimitado ? "∞" : `${q.restantes}/${q.limite_plan + (q.extra_creditos || 0)}`);
+      if (!CHAT_OPEN) {
+        root.innerHTML = `
+          <button class="fchat-fab" onclick="toggleChatFlotante(true)" title="Abrir Chat Analista IA">
+            <span style="font-size:17px">${CHAT_LOADING ? "⏳" : "🤖"}</span>
+            <span>Chat IA</span>
+            ${quotaTxt ? `<span style="background:rgba(5,46,22,.22);padding:1px 6px;border-radius:999px;font-size:11px">${esc(quotaTxt)}</span>` : ""}
+          </button>
+        `;
+        return;
+      }
+
       const boletaCnt = CARRITO_SELS.size;
+      const cardAbierta = (VISTA === "partido" && DETALLE_ID)
+        ? (DETALLE_PARTIDO?.partido || (CENTRO?.partidos_cards || []).find(x => String(x.game_id) === String(DETALLE_ID)))
+        : null;
+      const ctxPartNom = cardAbierta ? nombrePartido(cardAbierta) : "";
+
       const renderMensaje = (m, idx) => {
         if (m.role === "user") {
           return `<div class="chat-msg user">${esc(m.contenido)}</div>`;
@@ -2862,7 +3078,7 @@
         const badgeVerdBol = (v) => {
           const u = String(v || "").toUpperCase();
           if (u === "APROBADO") return `<span class="tag ok">✓ BOLETA APROBADA</span>`;
-          if (u === "CAMBIAR_PATAS") return `<span class="tag bad">🔄 AJUSTAR PATAS</span>`;
+          if (u === "CAMBIAR_PATAS") return `<span class="tag bad">🔄 AJUSTAR</span>`;
           return `<span class="tag warn">⚠️ PRECAUCIÓN</span>`;
         };
         const badgeVerdPata = (v) => {
@@ -2873,29 +3089,27 @@
         };
         return `
           <div class="chat-msg bot">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;flex-wrap:wrap">
-              <b style="font-size:12px;color:var(--acc)">🤖 Analista IA</b>
-              <div style="display:flex;gap:5px;align-items:center">
-                ${aud?.activo ? `<span class="tag ok" style="font-size:10px">✓ Doble verificación IA</span>` : ""}
-              </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap">
+              <b style="font-size:11.5px;color:var(--acc)">🤖 Analista IA</b>
+              ${aud?.activo ? `<span class="tag ok" style="font-size:9.5px">✓ Doble IA</span>` : ""}
             </div>
-            <div style="white-space:pre-line">${esc(fmtEs(m.contenido || ""))}</div>
+            <div style="white-space:pre-line;font-size:12.5px">${esc(fmtEs(m.contenido || ""))}</div>
 
             ${valBol?.patas?.length ? `
               <div class="chat-val-card">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                  <b style="font-size:12px;color:#fff">🔍 Validación de tu Boleta</b>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+                  <b style="font-size:11.5px;color:#fff">🔍 Validación Boleta</b>
                   ${badgeVerdBol(valBol.veredicto)}
                 </div>
                 ${valBol.patas.map(pt => `
                   <div class="chat-val-leg">
-                    <div style="flex:1;min-width:180px">
+                    <div style="flex:1;min-width:140px">
                       <div><b>${esc(nombrePartido(pt.partido))}</b> · <span style="color:#6ee7b7">${esc(fmtSeleccionLimpia(pt.mercado, pt.seleccion))}</span></div>
-                      ${pt.motivo ? `<div class="mut" style="font-size:11.5px;margin-top:2px">${esc(fmtEs(pt.motivo))}</div>` : ""}
+                      ${pt.motivo ? `<div class="mut" style="font-size:11px;margin-top:2px">${esc(fmtEs(pt.motivo))}</div>` : ""}
                       ${pt.reemplazo ? `
-                        <div style="margin-top:5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                          <span class="tag info">Alternativa: ${esc(nombrePartido(pt.reemplazo))} · ${esc(fmtSeleccionLimpia(pt.reemplazo.mercado, pt.reemplazo.seleccion))} @${fmtCuota(pt.reemplazo.cuota_ejecutable)}</span>
-                          <button class="btn btn-xs btn-ok" onclick="reemplazarPataEnBoleta('${esc(pt.partido)}','${esc(pt.reemplazo.partido)}','${esc(pt.reemplazo.mercado)}','${esc(pt.reemplazo.seleccion)}')">🔄 Reemplazar en Boleta</button>
+                        <div style="margin-top:5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                          <span class="tag info" style="font-size:10px">${esc(nombrePartido(pt.reemplazo))} · ${esc(fmtSeleccionLimpia(pt.reemplazo.mercado, pt.reemplazo.seleccion))} @${fmtCuota(pt.reemplazo.cuota_ejecutable)}</span>
+                          <button class="btn btn-xs btn-ok" onclick="reemplazarPataEnBoleta('${esc(pt.partido)}','${esc(pt.reemplazo.partido)}','${esc(pt.reemplazo.mercado)}','${esc(pt.reemplazo.seleccion)}')">🔄 Reemplazar</button>
                         </div>
                       ` : ""}
                     </div>
@@ -2907,19 +3121,18 @@
 
             ${picks.length ? `
               <div class="chat-val-card">
-                <b style="font-size:12px;color:#fff">⭐ Picks Respaldados por Estadísticas</b>
+                <b style="font-size:11.5px;color:#fff">⭐ Picks Recomendados</b>
                 ${picks.map(pk => {
                   const inCar = estaEnCarrito(pk.partido, pk.mercado, pk.seleccion);
                   return `
                     <div class="chat-val-leg" style="align-items:center">
-                      <div style="cursor:pointer" onclick="abrirPartido('${esc(pk.game_id)}')">
+                      <div style="cursor:pointer;flex:1" onclick="abrirPartido('${esc(pk.game_id)}')">
                         <b>${esc(nombrePartido(pk))}</b> · <span style="color:#6ee7b7">${esc(fmtSeleccionLimpia(pk.mercado, pk.seleccion))}</span>
-                        <span class="mut">(${esc(fmtMercadoTag(pk.mercado))}) · Prob. <b class="pos">${fmtPct(pk.probabilidad)}</b></span>
-                        ${pk.auditoria_estado ? ` ${badgeAuditoriaIA(pk.auditoria_estado)}` : ""}
+                        <div class="mut" style="font-size:10.5px">${esc(fmtMercadoTag(pk.mercado))} · Prob. <b class="pos">${fmtPct(pk.probabilidad)}</b></div>
                       </div>
-                      <div style="display:flex;align-items:center;gap:6px">
-                        <span class="odds-pill">@${fmtCuota(pk.cuota_ejecutable)}</span>
-                        <button class="btn btn-xs ${inCar ? "btn-acc" : "btn-ok"}" onclick="toggleCarrito('${esc(pk.partido)}','${esc(pk.mercado)}','${esc(pk.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Boleta"}</button>
+                      <div style="display:flex;align-items:center;gap:5px">
+                        <span class="odds-pill" style="font-size:11px;padding:1px 6px;min-width:auto">@${fmtCuota(pk.cuota_ejecutable)}</span>
+                        <button class="btn btn-xs ${inCar ? "btn-acc" : "btn-ok"}" onclick="toggleCarrito('${esc(pk.partido)}','${esc(pk.mercado)}','${esc(pk.seleccion)}');renderChatFlotante()">${inCar ? "✓" : "+"}</button>
                       </div>
                     </div>`;
                 }).join("")}
@@ -2929,66 +3142,69 @@
             ${combReal ? `
               <div class="chat-val-card" style="border-color:var(--ok-bd)">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                  <span class="tag info">🎟️ Combinada Propuesta (${combReal.piernas.length} patas)</span>
-                  <span class="odds-pill">@${Number(combReal.cuota_total).toFixed(2)}</span>
+                  <span class="tag info" style="font-size:10.5px">🎟️ Combinada (${combReal.piernas.length})</span>
+                  <span class="odds-pill" style="font-size:11px;padding:1px 6px;min-width:auto">@${Number(combReal.cuota_total).toFixed(2)}</span>
                 </div>
                 ${combReal.piernas.map(pt => `
-                  <div class="leg-row">
+                  <div class="leg-row" style="font-size:11.5px">
                     <span><b>${esc(nombrePartido(pt))}</b> · <span style="color:#6ee7b7">${esc(fmtSeleccionLimpia(pt.mercado, pt.seleccion))}</span></span>
                     <b>@${fmtCuota(pt.cuota_ejecutable)}</b>
                   </div>
                 `).join("")}
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                  <span class="mut" style="font-size:11.5px">Prob. conjunta: <b style="color:#fff">${fmtPct(combReal.probabilidad_conjunta)}</b></span>
-                  <button class="btn btn-xs btn-ok" onclick="cargarCombinadaChatEnBoleta(${idx})">+ Cargar Combinada a mi Boleta</button>
-                </div>
+                <button class="btn btn-xs btn-ok" style="width:100%;justify-content:center" onclick="cargarCombinadaChatEnBoleta(${idx})">+ Cargar Combinada a mi Boleta</button>
               </div>
             ` : ""}
           </div>
         `;
       };
 
-      return `
-        <div class="card card-pad chat-shell">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <b style="font-size:14px;color:#fff">💬 Chatbox Analista IA · ${esc(ligaLbl)}</b>
-              ${quotaTxt ? `<span class="tag info" style="font-size:11px">⚡ ${esc(quotaTxt)}</span>` : ""}
+      root.innerHTML = `
+        <div class="fchat-panel" role="dialog" aria-label="Chat Analista IA">
+          <div class="fchat-hdr">
+            <div style="display:flex;align-items:center;gap:7px;min-width:0">
+              <span style="font-size:18px">🤖</span>
+              <div style="min-width:0">
+                <b style="font-size:13px;color:#fff;display:block;line-height:1.15">Chat Analista IA</b>
+                <span class="mut" style="font-size:10.5px">${quotaTxt ? `⚡ ${esc(quotaTxt)} · ` : ""}${ctxPartNom ? `⚽ ${esc(ctxPartNom)}` : esc(LIGA_FILTRO === "TODAS" ? "Tus ligas activas" : ligaMeta(LIGA_FILTRO).nombre)}</span>
+              </div>
             </div>
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:5px">
               ${CHAT_SESSIONS.length ? `
-                <select class="search-box" style="width:170px;padding:4px 8px;font-size:11.5px" onchange="abrirSesionChat(this.value)">
-                  ${CHAT_SESSIONS.map(s => `<option value="${s.id}" ${Number(s.id) === Number(CHAT_SESSION_ID) ? "selected" : ""}>${esc(s.titulo || "Sesión #" + s.id)}</option>`).join("")}
+                <select style="width:110px;padding:3px 6px;font-size:11px" onchange="abrirSesionChat(this.value)">
+                  ${CHAT_SESSIONS.map(s => `<option value="${s.id}" ${Number(s.id) === Number(CHAT_SESSION_ID) ? "selected" : ""}>${esc(s.titulo || "#" + s.id)}</option>`).join("")}
                 </select>
               ` : ""}
-              <button class="btn btn-xs btn-ghost" onclick="nuevaSesionChat()">+ Nuevo chat</button>
+              <button class="btn btn-xs btn-ghost" title="Nueva conversación" onclick="nuevaSesionChat()">+</button>
+              <button class="btn btn-xs btn-ghost" title="Minimizar chat" onclick="toggleChatFlotante(false)">✕</button>
             </div>
-          </div>
-
-          <div class="chat-quick-bar">
-            <button class="btn btn-xs ${boletaCnt ? "btn-acc" : "btn-ghost"}" ${CHAT_LOADING ? "disabled" : ""} onclick="${boletaCnt ? "validarBoletaConIA()" : "mostrarBanner('alert-warn','Agrega al menos 1 selección a tu boleta para validarla.')"}">🔍 Validar mi Boleta ${boletaCnt ? `(${boletaCnt})` : ""}</button>
-            <button class="btn btn-xs btn-ghost" ${CHAT_LOADING ? "disabled" : ""} onclick="enviarChatIA('Dame el pick más seguro de hoy respaldado por estadísticas y cuotas reales.')">⭐ Pick más seguro de hoy</button>
-            <button class="btn btn-xs btn-ghost" ${CHAT_LOADING ? "disabled" : ""} onclick="enviarChatIA('Ármame una combinada segura de 2 patas de partidos distintos con alta probabilidad.')">🎯 Combinada segura (2 patas)</button>
-            <button class="btn btn-xs btn-ghost" ${CHAT_LOADING ? "disabled" : ""} onclick="enviarChatIA('Dame una alternativa distinta en goles o córners con buen respaldo estadístico.')">🔄 Otra alternativa</button>
           </div>
 
           <div id="chat-feed-box" class="chat-feed">
             ${CHAT_MESSAGES.length ? CHAT_MESSAGES.map(renderMensaje).join("") : `
-              <div style="text-align:center;padding:24px 12px" class="mut">
+              <div style="text-align:center;padding:22px 10px" class="mut">
                 <div style="font-size:26px;margin-bottom:6px">🤖</div>
-                <b style="color:var(--txt)">Pregunta sobre cualquier partido o valida tus picks</b>
-                <div style="font-size:12px;margin-top:4px">Todas las respuestas se calculan en vivo con las estadísticas, cuotas directas, bajas y el modelo matemático de tus ligas activas.</div>
+                <b style="color:var(--txt);font-size:13px">Analista Cuantitativo en Vivo</b>
+                <div style="font-size:11.5px;margin-top:4px">Valida tu boleta, pide picks seguros o consulta tarjetas, córners y goles con datos reales del modelo.</div>
               </div>
             `}
-            ${CHAT_LOADING ? `<div class="chat-msg bot mut">⏳ Consultando modelo matemático y ejecutando doble verificación IA...</div>` : ""}
+            ${CHAT_LOADING ? `<div class="chat-msg bot mut">⏳ Consultando estadísticas y ejecutando doble verificación IA...</div>` : ""}
           </div>
 
-          <form class="chat-input-row" onsubmit="event.preventDefault();enviarChatIA(null, false)">
-            <input type="text" value="${esc(CHAT_INPUT)}" ${CHAT_LOADING ? "disabled" : ""}
-                   placeholder="Ej: ¿Ves seguro el Arsenal vs Chelsea Más de 2.5? o pide una combinada..."
-                   oninput="CHAT_INPUT=this.value">
-            <button type="submit" class="btn btn-ok" ${CHAT_LOADING ? "disabled" : ""}>${CHAT_LOADING ? "⏳" : "Enviar ↵"}</button>
-          </form>
+          <div class="fchat-foot">
+            <div class="chat-quick-bar">
+              ${ctxPartNom ? `<button class="btn btn-xs btn-ok" ${CHAT_LOADING ? "disabled" : ""} onclick="enviarChatIA('Analiza ${esc(ctxPartNom)} en 1X2, goles, córners y tarjetas con las estadísticas reales del modelo.')">🔍 Este partido</button>` : ""}
+              ${boletaCnt ? `<button class="btn btn-xs btn-acc" ${CHAT_LOADING ? "disabled" : ""} onclick="validarBoletaConIA()">🔍 Validar Boleta (${boletaCnt})</button>` : ""}
+              <button class="btn btn-xs btn-ghost" ${CHAT_LOADING ? "disabled" : ""} onclick="enviarChatIA('Dame el pick más seguro de hoy respaldado por estadísticas y cuotas reales.')">⭐ Pick seguro</button>
+              <button class="btn btn-xs btn-ghost" ${CHAT_LOADING ? "disabled" : ""} onclick="enviarChatIA('¿Qué partido tiene mejor proyección de tarjetas hoy según árbitro y disciplina de clubes?')">🟨 Tarjetas hoy</button>
+              <button class="btn btn-xs btn-ghost" ${CHAT_LOADING ? "disabled" : ""} onclick="enviarChatIA('Ármame una combinada segura de 2 patas de partidos distintos con alta probabilidad.')">🎯 Combinada</button>
+            </div>
+            <form class="chat-input-row" onsubmit="event.preventDefault();enviarChatIA(null, false)">
+              <input type="text" value="${esc(CHAT_INPUT)}" ${CHAT_LOADING ? "disabled" : ""}
+                     placeholder="Pregunta o valida un pick..."
+                     oninput="CHAT_INPUT=this.value">
+              <button type="submit" class="btn btn-ok btn-sm" ${CHAT_LOADING ? "disabled" : ""}>${CHAT_LOADING ? "⏳" : "↵"}</button>
+            </form>
+          </div>
         </div>
       `;
     }
@@ -3012,21 +3228,6 @@
     }
 
     function renderAgenteIA() {
-      const ligaLblTop = LIGA_FILTRO === "TODAS" ? "Jornada" : ligaMeta(LIGA_FILTRO).nombre;
-      const switcherHtml = `
-        <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
-          <div class="pill-tabs">
-            <button class="pill-tab ${AGENTE_SUBTAB === "chat" ? "on" : ""}" onclick="AGENTE_SUBTAB='chat';renderAgenteIA();cargarChatInicial()">💬 Chatbox Analista IA</button>
-            <button class="pill-tab ${AGENTE_SUBTAB === "jornada" ? "on" : ""}" onclick="AGENTE_SUBTAB='jornada';renderAgenteIA()">📊 Análisis de Jornada</button>
-          </div>
-          ${CARRITO_SELS.size ? `<button class="btn btn-xs btn-acc" onclick="validarBoletaConIA()">🔍 Validar mi Boleta (${CARRITO_SELS.size})</button>` : ""}
-        </div>
-      `;
-      if (AGENTE_SUBTAB === "chat") {
-        $("main-stage").innerHTML = `${switcherHtml}${_renderBloqueChatboxIA(ligaLblTop)}`;
-        return;
-      }
-
       const perfiles = [
         ["seguro", "🛡️ Máxima Seguridad"],
         ["equilibrado", "⚖️ Equilibrado"],
@@ -3034,6 +3235,7 @@
         ["1x2", "🏆 Ganador 1X2"],
         ["goles", "⚽ Goles"],
         ["corners", "🚩 Córners"],
+        ["tarjetas", "🟨 Tarjetas"],
       ];
       const mktTabsAg = [
         ["RESUMEN", "Resumen"],
@@ -3106,8 +3308,9 @@
             </div>
             <div class="card-pad" style="display:flex;flex-direction:column;gap:9px">
               ${arr.map(m => {
-                const inCar = estaEnCarrito(m.partido, m.mercado, m.seleccion);
-                const nota = m.nota_mercado || m.razon || "";
+                const esProyM = Boolean(m.proyeccion_solo_modelo || !(m.cuota_ejecutable != null && Number(m.cuota_ejecutable) > 1.0));
+                const inCar = !esProyM && estaEnCarrito(m.partido, m.mercado, m.seleccion);
+                const nota = m.nota_mercado || m.nota_disciplina || m.razon || "";
                 return `
                   <div style="background:var(--bg-elev);border:1px solid ${m.es_pick_oficial ? "rgba(16,185,129,.45)" : "var(--brd)"};border-radius:10px;padding:11px 12px;display:flex;flex-direction:column;gap:6px">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -3118,8 +3321,9 @@
                       </div>
                       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                         <span class="mut" style="font-size:12px">Prob. <b class="pos">${fmtPct(m.probabilidad)}</b></span>
-                        <span class="odds-pill">@${fmtCuota(m.cuota_ejecutable)}</span>
-                        <button class="btn btn-xs ${inCar ? "btn-acc" : "btn-ok"}" onclick="toggleCarrito('${esc(m.partido)}','${esc(m.mercado)}','${esc(m.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Agregar"}</button>
+                        ${esProyM
+                          ? `<span class="tag info">Proyección</span>`
+                          : `<span class="odds-pill">@${fmtCuota(m.cuota_ejecutable)}</span><button class="btn btn-xs ${inCar ? "btn-acc" : "btn-ok"}" onclick="toggleCarrito('${esc(m.partido)}','${esc(m.mercado)}','${esc(m.seleccion)}')">${inCar ? "✓ En Boleta" : "+ Agregar"}</button>`}
                       </div>
                     </div>
                     ${nota ? `<div style="font-size:12.5px;color:var(--txt2)">${esc(fmtEs(nota))}</div>` : ""}
@@ -3131,7 +3335,6 @@
       };
 
       $("main-stage").innerHTML = `
-        ${switcherHtml}
         <div class="card">
           <div class="card-hdr">
             <h3>🤖 Agente Analista · ${esc(ligaLbl)}</h3>
@@ -3707,7 +3910,7 @@
         <div class="card">
           <div class="card-hdr">
             <h3>📝 Editor CSV de Cuotas Manuales</h3>
-            <button class="btn btn-xs btn-ghost" onclick="cargarCuotasCsv()">⟳ Recargar</button>
+            <span class="tag ok" style="font-size:10.5px">Sincronizado automáticamente</span>
           </div>
           <div class="card-pad mut">Usa este módulo solo si deseas sobreescribir cuotas manuales desde tu casa local (${filas.length} partidos en jornada).</div>
         </div>
@@ -3935,10 +4138,10 @@
               </div>
             </div>` : ""}
           <label style="font-size:12px">Nota / Banco origen<input id="pay-nota" type="text" class="search-box" style="width:100%;margin-top:3px" placeholder="Ej. Banco Mercantil / USDT TRC20"></label>
-          <div style="display:flex;gap:8px;margin-top:4px">
+          <div style="display:flex;gap:8px;align-items:center;margin-top:4px;flex-wrap:wrap">
             <button type="submit" class="btn btn-ok" style="flex:1;justify-content:center">📤 Enviar Reporte de Pago</button>
-            <button type="button" class="btn btn-acc" onclick="recheckAcceso()">↻ Verificar Aprobación</button>
           </div>
+          <div class="mut" style="font-size:11px;text-align:center">● Tu acceso se activará automáticamente aquí en cuanto el administrador apruebe el pago.</div>
         </form>
 
         ${MY_PAYMENTS.length ? `
@@ -3989,6 +4192,8 @@
         if (CURRENT_USER.acceso_activo) {
           ocultarAuthGate();
           await cargarTodo(false);
+          cargarChatInicial();
+          renderChatFlotante();
         } else {
           await cargarPlanesYMisPagos();
           mostrarAuthGate();
@@ -4089,8 +4294,10 @@
       if (ref) fetch("/api/auth/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: ref }) }).catch(() => {});
       setAuthTokens("", "");
       CURRENT_USER = null;
+      CHAT_OPEN = false; CHAT_MESSAGES = []; CHAT_SESSIONS = []; CHAT_SESSION_ID = null;
       JORNADA = null; HIST = null; CENTRO = null;
       renderHeaderUsuario();
+      renderChatFlotante();
       await cargarPlanesYMisPagos();
       mostrarAuthGate();
     }
@@ -4321,7 +4528,7 @@
         <div class="card card-pad" style="display:flex;flex-direction:column;gap:12px">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <h3 style="margin:0">🛡️ Panel Administrativo — Suscripciones y Cobros</h3>
-            <button class="btn btn-xs btn-ghost" onclick="cargarDatosAdmin()">⟳ Actualizar</button>
+            <span class="tag ok" style="font-size:11px">● En vivo (automático)</span>
           </div>
           <div class="kpi-row">
             <div class="kpi-box"><div class="k-l">Suscriptores Activos</div><div class="k-v pos">${u.activos ?? 0}</div><div class="k-s">Por vencer (3d): ${u.por_vencer_3d ?? 0}</div></div>
@@ -4568,7 +4775,70 @@
       } catch (_) {}
     }
 
-    // INICIALIZACIÓN Y SINCRONIZACIÓN ASÍNCRONA EN VIVO (PLAN V10 + MULTI-TENANT AUTH)
+    function conectarSyncSSE() {
+      if (typeof EventSource === "undefined") return;
+      try { if (SSE_SRC) SSE_SRC.close(); } catch (_) {}
+      try {
+        SSE_SRC = new EventSource("/api/sync/stream");
+        SSE_SRC.addEventListener("connected", (ev) => {
+          SSE_CONNECTED = true;
+          try {
+            const d = JSON.parse(ev.data || "{}");
+            if (d.data_version != null) LAST_DATA_VERSION = d.data_version;
+          } catch (_) {}
+        });
+        const onDataPush = (ev) => {
+          if (!CURRENT_USER?.acceso_activo || BUSY || AGENTE_LOADING) return;
+          try {
+            const d = JSON.parse(ev.data || "{}");
+            if (d.data_version != null && d.data_version === LAST_DATA_VERSION) return;
+            if (d.data_version != null) LAST_DATA_VERSION = d.data_version;
+          } catch (_) {}
+          cargarTodo(false, true);
+        };
+        SSE_SRC.addEventListener("jornada_update", onDataPush);
+        SSE_SRC.addEventListener("agente_update", onDataPush);
+        SSE_SRC.addEventListener("sync_status", (ev) => {
+          try {
+            const d = JSON.parse(ev.data || "{}");
+            const el = $("srv-estado");
+            if (!el) return;
+            if (d.sincronizando) {
+              el.className = "tag info";
+              el.textContent = "● EN VIVO · Sincronizando...";
+            } else {
+              const hh = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+              el.className = "tag ok";
+              el.textContent = `● EN LÍNEA · ${hh}`;
+            }
+          } catch (_) {}
+        });
+        SSE_SRC.addEventListener("admin_update", () => {
+          if (CURRENT_USER?.role === "admin" && VISTA === "admin") cargarDatosAdmin();
+        });
+        SSE_SRC.addEventListener("account_update", async (ev) => {
+          if (!getAccessToken()) return;
+          try {
+            const d = JSON.parse(ev.data || "{}");
+            if (d.target_user_id && CURRENT_USER?.id && Number(d.target_user_id) !== Number(CURRENT_USER.id)) return;
+          } catch (_) {}
+          const estabaActivo = Boolean(CURRENT_USER?.acceso_activo);
+          const okAhora = await verificarSesionInicial(!estabaActivo);
+          if (okAhora && estabaActivo) {
+            await cargarConfigLigas();
+            renderSidebarLigas();
+            cargarTodo(false, true);
+          }
+        });
+        SSE_SRC.onerror = () => {
+          SSE_CONNECTED = false;
+        };
+      } catch (_) {
+        SSE_CONNECTED = false;
+      }
+    }
+
+    // INICIALIZACIÓN Y SINCRONIZACIÓN ASÍNCRONA EN VIVO (SSE PUSH + RESPALDO AUTOMÁTICO)
     window.addEventListener("DOMContentLoaded", () => {
       try {
         const qp = new URLSearchParams(location.search);
@@ -4582,23 +4852,25 @@
       } catch (_) {}
       $("fecha-sel").value = isoLocalDate(0);
       actualizarPillsFecha();
+      conectarSyncSSE();
       verificarSesionInicial(true).then((ok) => {
+        renderChatFlotante();
         if (!ok) return;
+        cargarChatInicial();
         verificarVersionSync();
         const m = location.hash.match(/^#partido\/(.+)$/);
         if (m) abrirPartido(decodeURIComponent(m[1]), false);
       });
-      // Escucha ultra-ligera cada 45s: recarga silenciosamente SOLO si cambiaron cuotas, bajas, agente o resultados
-      setInterval(() => { if (CURRENT_USER?.acceso_activo) verificarVersionSync(); }, 45 * 1000);
-      // Respaldo silencioso cada 3 minutos si la pestaña sigue abierta
+      // Respaldo ultra-ligero solo si SSE estuviera desconectado temporalmente
       setInterval(() => {
-        if (CURRENT_USER?.acceso_activo && !document.hidden && !BUSY && !AGENTE_LOADING && (Date.now() - LAST_SYNC_TS) > 3 * 60 * 1000) {
-          cargarTodo(false, true);
-        }
-      }, 3 * 60 * 1000);
-      // Al volver a la pestaña, consultar versión al instante
+        if (!SSE_CONNECTED && CURRENT_USER?.acceso_activo) verificarVersionSync();
+      }, 45 * 1000);
+      // Al volver a la pestaña, sincronizar versión sin botones manuales
       document.addEventListener("visibilitychange", () => {
-        if (!document.hidden && CURRENT_USER?.acceso_activo) verificarVersionSync();
+        if (!document.hidden && CURRENT_USER?.acceso_activo) {
+          verificarVersionSync();
+          if (!SSE_CONNECTED) conectarSyncSSE();
+        }
       });
     });
   </script>

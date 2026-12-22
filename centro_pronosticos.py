@@ -1314,6 +1314,20 @@ def construir_bloque_por_mercado(
 
         for k in claves:
             cands_k = [m for m in mkts_dir if _match_key(m, k)]
+            if not cands_k and k == "TARJETAS":
+                # Cuando el feed no publica cuota directa de tarjetas, mostrar la mejor proyección estadística calibrada (sin inventar cuota)
+                proys_t = [
+                    dict(pt)
+                    for pt in (card.get("proyecciones_tarjetas") or [])
+                    if float(pt.get("probabilidad") or 0.0) >= 0.56
+                ]
+                if proys_t:
+                    proys_t.sort(key=lambda x: -(float(x.get("probabilidad") or 0.0)))
+                    elegido = proys_t[0]
+                    elegido.setdefault("veredicto_conjunto", "APROBADO")
+                    elegido.setdefault("nota_mercado", elegido.get("nota_disciplina") or "")
+                    bloque[k].append(elegido)
+                continue
             if not cands_k:
                 continue
             # Si el pick oficial del partido pertenece a este tipo de apuesta, SIEMPRE mandar él (100% concordancia)
@@ -1695,7 +1709,66 @@ def construir_centro_pronosticos(
                     return None
             return None
 
-        ctx_amp = a.get("contexto_ampliado") or M.proyectar_contexto_ampliado(a.get("proy") or {}, a.get("contexto_bzzoiro"))
+        ctx_amp = a.get("contexto_ampliado") or M.proyectar_contexto_ampliado(a.get("proy") or {}, a.get("contexto_bzzoiro"), liga=g.get("liga"))
+        h_nom_c = (g.get("home") or {}).get("nombre") or "Local"
+        a_nom_c = (g.get("away") or {}).get("nombre") or "Visitante"
+
+        # Proyecciones estadísticas calibradas de Tarjetas (sin inventar cuotas; si existe cuota directa en mercados_eval se vincula)
+        arb_ctx = ctx_amp.get("arbitro") if isinstance(ctx_amp.get("arbitro"), dict) else None
+        hd_ctx = ctx_amp.get("home_discipline") if isinstance(ctx_amp.get("home_discipline"), dict) else None
+        ad_ctx = ctx_amp.get("away_discipline") if isinstance(ctx_amp.get("away_discipline"), dict) else None
+        partes_nota_t = [f"Proy. {float(ctx_amp.get('tarjetas_esperadas') or 4.2):.1f} tarj."]
+        if hd_ctx and ad_ctx:
+            partes_nota_t.append(f"Eq: {hd_ctx.get('tarjetas_pp', '?')}/{ad_ctx.get('tarjetas_pp', '?')} por partido")
+        if arb_ctx and arb_ctx.get("nombre"):
+            partes_nota_t.append(f"Árb. {arb_ctx['nombre']} ({float(arb_ctx.get('amarillas_pp') or 0):.1f}/p)")
+        nota_disc_str = " · ".join(partes_nota_t)
+
+        proyecciones_tarjetas = []
+        mkts_tarj_idx = {(m.get("mercado"), m.get("seleccion")): m for m in mercados_eval if tipo_apuesta_bucket(m.get("mercado")) == "TARJETAS"}
+        for mkt_t, sel_t, ln_t, prob_t in (
+            ("Tarjetas OVER 3.5", "Más de 3.5 Tarjetas", 3.5, ctx_amp.get("p_tarjetas_o35")),
+            ("Tarjetas UNDER 3.5", "Menos de 3.5 Tarjetas", 3.5, ctx_amp.get("p_tarjetas_u35")),
+            ("Tarjetas OVER 4.5", "Más de 4.5 Tarjetas", 4.5, ctx_amp.get("p_tarjetas_o45")),
+            ("Tarjetas UNDER 4.5", "Menos de 4.5 Tarjetas", 4.5, ctx_amp.get("p_tarjetas_u45")),
+            ("Tarjetas OVER 5.5", "Más de 5.5 Tarjetas", 5.5, ctx_amp.get("p_tarjetas_o55")),
+            ("Tarjetas UNDER 5.5", "Menos de 5.5 Tarjetas", 5.5, ctx_amp.get("p_tarjetas_u55")),
+            ("Tarjeta Roja", "Tarjeta Roja — SÍ", 0.5, ctx_amp.get("p_roja_si")),
+            ("Tarjeta Roja", "Tarjeta Roja — NO", 0.5, ctx_amp.get("p_roja_no")),
+        ):
+            if prob_t is None:
+                continue
+            real_m = mkts_tarj_idx.get((mkt_t, sel_t))
+            if real_m:
+                proyecciones_tarjetas.append(dict(real_m, proyeccion_solo_modelo=False, nota_disciplina=nota_disc_str))
+            else:
+                proyecciones_tarjetas.append({
+                    "game_id": g.get("id"),
+                    "partido": g.get("partido"),
+                    "home_nombre": h_nom_c,
+                    "away_nombre": a_nom_c,
+                    "partido_completo": f"{h_nom_c} vs {a_nom_c}",
+                    "liga": g.get("liga"),
+                    "liga_nombre": g.get("liga_nombre") or g.get("liga"),
+                    "fecha": a.get("fecha") or "",
+                    "hora": g.get("hora"),
+                    "home": g.get("home") or {},
+                    "away": g.get("away") or {},
+                    "mercado": mkt_t,
+                    "seleccion": sel_t,
+                    "linea": ln_t,
+                    "probabilidad": round(float(prob_t), 4),
+                    "cuota_ejecutable": None,
+                    "tipo_cuota": "PROYECCION_MODELO",
+                    "proyeccion_solo_modelo": True,
+                    "ev_real": None,
+                    "autorizado_operativamente": False,
+                    "tiene_valor_real": False,
+                    "nota_disciplina": nota_disc_str,
+                    "coherencia": {"estado": "COHERENTE", "explicacion": nota_disc_str},
+                })
+        proyecciones_tarjetas.sort(key=lambda x: (0 if not x.get("proyeccion_solo_modelo") else 1, -(float(x.get("probabilidad") or 0.0))))
+
         resumen_tabla = {
             "p1": ph_pct,
             "px": pd_pct,
@@ -1716,6 +1789,15 @@ def construir_centro_pronosticos(
             "p_corners_o95": round(ctx_amp["p_corners_o95"] * 100),
             "p_corners_u95": round(ctx_amp["p_corners_u95"] * 100),
             "tarjetas_esperadas": ctx_amp["tarjetas_esperadas"],
+            "tarjetas_local": ctx_amp.get("tarjetas_local"),
+            "tarjetas_visita": ctx_amp.get("tarjetas_visita"),
+            "p_tarjetas_o35": round(float(ctx_amp.get("p_tarjetas_o35") or 0.5) * 100),
+            "p_tarjetas_u35": round(float(ctx_amp.get("p_tarjetas_u35") or 0.5) * 100),
+            "p_tarjetas_o45": round(float(ctx_amp.get("p_tarjetas_o45") or 0.5) * 100),
+            "p_tarjetas_u45": round(float(ctx_amp.get("p_tarjetas_u45") or 0.5) * 100),
+            "p_tarjetas_o55": round(float(ctx_amp.get("p_tarjetas_o55") or 0.5) * 100),
+            "p_tarjetas_u55": round(float(ctx_amp.get("p_tarjetas_u55") or 0.5) * 100),
+            "p_roja_si": round(float(ctx_amp.get("p_roja_si") or 0.15) * 100),
             "cuotas": {
                 "1": _cuo_cat("ml_local", "ml_home"),
                 "X": _cuo_cat("ml_empate", "ml_draw"),
@@ -1732,14 +1814,16 @@ def construir_centro_pronosticos(
                 "dnb_visita": _cuo_cat("dnb_visita"),
                 "corners_o95": _cuo_cat("corners_over95"),
                 "corners_u95": _cuo_cat("corners_under95"),
+                "tarjetas_o35": _cuo_cat("tarjetas_over35"),
+                "tarjetas_u35": _cuo_cat("tarjetas_under35"),
+                "tarjetas_o45": _cuo_cat("tarjetas_over45"),
+                "tarjetas_u45": _cuo_cat("tarjetas_under45"),
             },
         }
 
         mejor = mercados_eval[0] if mercados_eval else None
         estado_tarjeta = determinar_estado_tarjeta(mercados_eval, pick_duro)
         analisis_modal = _construir_analisis_modal(a, perfil, analisis_previo, mercados_eval, pick_duro, enriq)
-        h_nom_c = (g.get("home") or {}).get("nombre") or "Local"
-        a_nom_c = (g.get("away") or {}).get("nombre") or "Visitante"
         tarjetas_partidos.append({
             "game_id": g.get("id"),
             "partido": g.get("partido"),
@@ -1758,6 +1842,7 @@ def construir_centro_pronosticos(
             "props": a.get("props") or [],
             "contexto_bzzoiro": a.get("contexto_bzzoiro") or {},
             "contexto_ampliado": ctx_amp,
+            "proyecciones_tarjetas": proyecciones_tarjetas,
             "completado": bool(g.get("completado")),
             "congelado_prepartido": congelado_pre,
             "en_juego_o_finalizado": en_juego_o_fin,

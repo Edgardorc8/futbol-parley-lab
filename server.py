@@ -1,4 +1,5 @@
 """Web local: python server.py  ->  http://localhost:8001 (V3 — Bloque 5: API Operativa Completa)."""
+import asyncio
 import copy
 import csv
 import datetime as dt
@@ -22,7 +23,7 @@ verificar_aislamiento_entorno()
 
 import uvicorn
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 
 import agente_ia as AI
 import auth_service as AUTH
@@ -446,20 +447,49 @@ _ULTIMO_REANALISIS_AGENTE_BG: dict[tuple[str, str], float] = {}
 _AGENTE_BG_COOLDOWN_SEG = 900.0  # Máx 1 re-análisis automático cada 15 min por liga si cambió la huella
 
 
+_SSE_LOCK = threading.Lock()
+_SSE_SUBSCRIBERS: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue]] = set()
+
+
+def _publicar_evento_sse(evento: str, data: dict | None = None) -> None:
+    """Empuja una notificación SSE ligera y no bloqueante a todos los navegadores conectados."""
+    payload = {"event": str(evento), "ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), **(data or {})}
+    with _SSE_LOCK:
+        subs = list(_SSE_SUBSCRIBERS)
+    for loop, q in subs:
+        try:
+            def _put(queue=q, item=payload):
+                if queue.full():
+                    try:
+                        queue.get_nowait()
+                    except Exception:
+                        pass
+                try:
+                    queue.put_nowait(item)
+                except Exception:
+                    pass
+            loop.call_soon_threadsafe(_put)
+        except Exception:
+            pass
+
+
 def _marcar_nueva_version(*, es_agente: bool = False) -> int:
-    """Incrementa atómicamente data_version para que el navegador refresque silenciosamente solo ante cambios reales."""
+    """Incrementa atómicamente data_version y empuja SSE en vivo para que el navegador refresque silenciosamente."""
     ahora_iso = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     with _SYNC_STATE_LOCK:
         _SYNC_STATE["data_version"] = int(_SYNC_STATE.get("data_version") or 0) + 1
         _SYNC_STATE["actualizado_at"] = ahora_iso
         if es_agente:
             _SYNC_STATE["agente_actualizado_at"] = ahora_iso
-        return int(_SYNC_STATE["data_version"])
+        ver = int(_SYNC_STATE["data_version"])
+    _publicar_evento_sse("agente_update" if es_agente else "jornada_update", {"data_version": ver})
+    return ver
 
 
 def _set_sincronizando(activo: bool) -> None:
     with _SYNC_STATE_LOCK:
         _SYNC_STATE["sincronizando"] = bool(activo)
+    _publicar_evento_sse("sync_status", {"sincronizando": bool(activo)})
 
 
 def _es_entorno_test() -> bool:
@@ -586,6 +616,7 @@ def api_auth_register(payload: dict = Body(...)):
             bankroll_inicial=float(payload.get("bankroll") or 100.0),
             referral_code=str(payload.get("referral_code") or "").strip(),
         )
+        _publicar_evento_sse("admin_update", {"tipo": "register", "user_id": usr.get("id")})
         return {
             "ok": True,
             "user": usr,
@@ -700,6 +731,7 @@ def api_billing_report_payment(payload: dict = Body(...), user: dict = Depends(g
             addons_solicitados=payload.get("addons_solicitados") or [],
             aplicar_descuento_referidos=bool(payload.get("aplicar_descuento_referidos", True)),
         )
+        _publicar_evento_sse("admin_update", {"tipo": "payment_reported", "user_id": user["id"]})
         return {"ok": True, "payment": pr}
     except (TypeError, ValueError) as e:
         raise HTTPException(400, str(e))
@@ -748,6 +780,8 @@ def api_admin_update_plan(plan_code: str, payload: dict = Body(...), admin: dict
             ai_monthly_limit=payload.get("ai_monthly_limit"),
             ligas_permitidas=payload.get("ligas_permitidas"),
         )
+        _publicar_evento_sse("account_update", {"plan_code": plan_code})
+        _publicar_evento_sse("admin_update", {"tipo": "plan_updated", "plan_code": plan_code})
         return {"ok": True, **res}
     except (TypeError, ValueError) as e:
         raise HTTPException(400, str(e))
@@ -792,6 +826,8 @@ def api_admin_approve_user(uid: int, payload: dict = Body(default={}), admin: di
             extra_ai_credits=int(payload.get("extra_ai_credits") or 0),
             notes=str(payload.get("notes") or ""),
         )
+        _publicar_evento_sse("account_update", {"target_user_id": int(uid)})
+        _publicar_evento_sse("admin_update", {"tipo": "user_approved", "user_id": int(uid)})
         return {"ok": True, "user": usr}
     except (TypeError, ValueError) as e:
         raise HTTPException(400, str(e))
@@ -845,7 +881,7 @@ def api_admin_payments(status: str = None, admin: dict = Depends(require_admin))
 @app.post("/api/admin/payments/{pid}/review")
 def api_admin_review_payment(pid: int, payload: dict = Body(...), admin: dict = Depends(require_admin)):
     try:
-        return BILL.revisar_pago_admin(
+        res_rev = BILL.revisar_pago_admin(
             admin["id"],
             pid,
             aprobar=bool(payload.get("aprobar")),
@@ -855,6 +891,10 @@ def api_admin_review_payment(pid: int, payload: dict = Body(...), admin: dict = 
             extra_ai_credits=int(payload.get("extra_ai_credits") or 0),
             rejection_reason=str(payload.get("rejection_reason") or ""),
         )
+        t_uid = ((res_rev or {}).get("user") or {}).get("id") or ((res_rev or {}).get("payment") or {}).get("user_id")
+        _publicar_evento_sse("account_update", {"target_user_id": t_uid, "approved": bool(payload.get("aprobar"))})
+        _publicar_evento_sse("admin_update", {"tipo": "payment_reviewed", "payment_id": int(pid)})
+        return res_rev
     except (TypeError, ValueError) as e:
         raise HTTPException(400, str(e))
 
@@ -1929,6 +1969,7 @@ def _procesar_consulta_chat(payload: dict, user: dict) -> dict:
         boleta_usuario=boleta_actual if isinstance(boleta_actual, list) else None,
         ligas_permitidas=permitidas,
         liga=liga_req,
+        partido_actual=str(payload.get("partido_actual") or "").strip() or None,
         modo=str(payload.get("modo") or "consenso"),
         usar_doble_agente=True,
     )
@@ -2114,6 +2155,48 @@ def api_sync_estado():
     return st
 
 
+@app.get("/api/sync/stream")
+async def api_sync_stream(request: Request, once: bool = False):
+    """Canal Push SSE (Server-Sent Events) en tiempo real para actualización 100% asíncrona sin botones manuales."""
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=32)
+    entry = (loop, queue)
+    with _SSE_LOCK:
+        _SSE_SUBSCRIBERS.add(entry)
+
+    async def _gen():
+        try:
+            with _SYNC_STATE_LOCK:
+                st0 = dict(_SYNC_STATE)
+            yield f"event: connected\ndata: {json.dumps(st0, ensure_ascii=False)}\n\n"
+            if once:
+                return
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    ev_name = str(item.get("event") or "update")
+                    yield f"event: {ev_name}\ndata: {json.dumps(item, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            with _SSE_LOCK:
+                _SSE_SUBSCRIBERS.discard(entry)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @app.get("/api/health")
 def api_health():
     """Diagnóstico de identidad y aislamiento del sistema Fútbol Parley Lab V3 (Puerto 8001)."""
@@ -2214,17 +2297,37 @@ def _reanalizar_agente_bg_si_cambio(fecha_hoy: dt.date, banca: float) -> bool:
     return hubo_cambio
 
 
+def _hay_partidos_activos_o_proximos(hoy: dt.date) -> bool:
+    """Detecta si hoy hay partidos en juego o a menos de 2 horas de iniciar para acelerar el ciclo asíncrono."""
+    d = CACHE.get(str(hoy))
+    if not d:
+        return False
+    ahora = F._ahora_utc()
+    for a in (d.get("res") or {}).get("partidos") or []:
+        g = a.get("g") or {}
+        if g.get("completado"):
+            continue
+        ini = F._parse_iso_utc(g.get("inicio_iso"))
+        if ini is None:
+            continue
+        diff_min = (ini - ahora).total_seconds() / 60.0
+        if -140.0 <= diff_min <= 120.0:
+            return True
+    return False
+
+
 def programador():
-    """Worker asíncrono continuo (Plan V10): refresca hoy cada 3 min (con Kickoff Lock), liquida resultados y re-analiza el agente si cambian cuotas/bajas."""
+    """Worker asíncrono adaptativo (V10/V13): cada 75s con partidos en vivo/próximos, 180s en calma."""
     ciclo = 0
     while True:
-        time.sleep(180)
+        hoy_chk = GR.fecha_operativa_hoy()
+        espera = 75 if _hay_partidos_activos_o_proximos(hoy_chk) else 180
+        time.sleep(espera)
         ciclo += 1
         _set_sincronizando(True)
         try:
             hoy = GR.fecha_operativa_hoy()
             banca = _obtener_banca_canonica()
-            # Hoy: cada 3 min; Mañana: cada 15 min (1 de cada 5 ciclos)
             _correr(hoy, bankroll=banca)
             if ciclo % 5 == 0:
                 try:
@@ -2264,7 +2367,12 @@ def _iniciar_auto_sync_si_corresponde():
     threading.Thread(target=programador, daemon=True).start()
 
     def _warmup_inicial():
-        time.sleep(3)
+        time.sleep(2)
+        try:
+            hoy = GR.fecha_operativa_hoy()
+            _correr(hoy, bankroll=_obtener_banca_canonica())
+        except Exception:
+            pass
         try:
             _bg_verificar_resultados()
         except Exception:

@@ -360,12 +360,22 @@ def _norm_logo_key(nombre: str) -> str:
     return " ".join(toks) if toks else " ".join(txt.split())
 
 
-def _buscar_logo_equipo(nombre: str) -> str:
-    """Resuelve el escudo oficial HD de un equipo desde logos_equipos.json (0 llamadas externas)."""
+def _bzzoiro_team_logo_url(bzz_team_id: int | str | None) -> str:
+    """URL pública HD de escudo desde Bzzoiro CDN (funciona para las 102 ligas/copas sin API key)."""
+    if bzz_team_id is None:
+        return ""
+    s = str(bzz_team_id).strip()
+    if s.isdigit() and int(s) > 0:
+        return f"https://sports.bzzoiro.com/img/team/{int(s)}/"
+    return ""
+
+
+def _buscar_logo_equipo(nombre: str, bzz_team_id: int | str | None = None) -> str:
+    """Resuelve el escudo oficial HD de un equipo (1° logos_equipos.json de 17 ligas, 2° Bzzoiro CDN)."""
     global _LOGOS_CACHE, _LOGOS_NORM_CACHE
     nom = str(nombre or "").strip()
     if not nom:
-        return ""
+        return _bzzoiro_team_logo_url(bzz_team_id)
     if _LOGOS_CACHE is None:
         raw_map: dict[str, str] = {}
         norm_map: dict[str, str] = {}
@@ -388,21 +398,19 @@ def _buscar_logo_equipo(nombre: str) -> str:
     if hit:
         return hit
     nk = _norm_logo_key(nom)
-    if not nk or not _LOGOS_NORM_CACHE:
-        return ""
-    hit = _LOGOS_NORM_CACHE.get(nk)
-    if hit:
-        return hit
-    # Contención limpia (ej. "borussia m gladbach" vs "borussia monchengladbach", "deportivo a coruna" vs "deportivo la coruna")
-    best_url, best_sc = "", 0.0
-    for cand_k, cand_url in _LOGOS_NORM_CACHE.items():
-        sc = difflib.SequenceMatcher(None, nk, cand_k).ratio()
-        if sc > best_sc:
-            best_sc, best_url = sc, cand_url
-    if best_sc >= 0.78:
-        _LOGOS_NORM_CACHE[nk] = best_url
-        return best_url
-    return ""
+    if nk and _LOGOS_NORM_CACHE:
+        hit = _LOGOS_NORM_CACHE.get(nk)
+        if hit:
+            return hit
+        best_url, best_sc = "", 0.0
+        for cand_k, cand_url in _LOGOS_NORM_CACHE.items():
+            sc = difflib.SequenceMatcher(None, nk, cand_k).ratio()
+            if sc > best_sc:
+                best_sc, best_url = sc, cand_url
+        if best_sc >= 0.82:
+            _LOGOS_NORM_CACHE[nk] = best_url
+            return best_url
+    return _bzzoiro_team_logo_url(bzz_team_id)
 
 
 def _bzz_abbr(nombre: str) -> str:
@@ -583,7 +591,8 @@ def _partidos_desde_bzzoiro(fecha) -> list[dict]:
                 abbr=h_abbr,
                 nombre=h_nom,
                 short_nombre=h_nom,
-                logo=_buscar_logo_equipo(h_nom),
+                logo=_buscar_logo_equipo(h_nom, bzz_team_id=e.get("home_team_id")),
+                logo_alt=_bzzoiro_team_logo_url(e.get("home_team_id")),
                 record="",
                 forma="",
             ),
@@ -592,7 +601,8 @@ def _partidos_desde_bzzoiro(fecha) -> list[dict]:
                 abbr=a_abbr,
                 nombre=a_nom,
                 short_nombre=a_nom,
-                logo=_buscar_logo_equipo(a_nom),
+                logo=_buscar_logo_equipo(a_nom, bzz_team_id=e.get("away_team_id")),
+                logo_alt=_bzzoiro_team_logo_url(e.get("away_team_id")),
                 record="",
                 forma="",
             ),
@@ -765,7 +775,7 @@ def _clasificacion_liga_desde_bzzoiro(slug: str) -> dict:
             if not tid:
                 continue
             acc = eqs.setdefault(tid, {
-                "team_id": tid, "equipo": nom, "abbr": _bzz_abbr(nom), "logo": _buscar_logo_equipo(nom),
+                "team_id": tid, "equipo": nom, "abbr": _bzz_abbr(nom), "logo": _buscar_logo_equipo(nom, bzz_team_id=tid),
                 "pts": 0, "pj": 0, "g": 0, "e": 0, "p": 0, "gf": 0, "gc": 0, "dg": 0,
             })
             acc["pj"] += 1
@@ -2356,6 +2366,18 @@ def _parsear_cuotas_bzzoiro_v2(rows: list[dict]) -> dict[str, float]:
                 out["odds_corners_draw"] = val
             elif outcome == "away":
                 out["odds_corners_away"] = val
+        elif mkt in ("total_cards", "yellow_cards", "total_yellow_cards", "cards_over_under"):
+            ln_raw = r.get("line")
+            try:
+                ln_f = float(ln_raw)
+            except (TypeError, ValueError):
+                continue
+            if ln_f in (2.5, 3.5, 4.5, 5.5, 6.5):
+                suf = str(int(round(ln_f * 10)))
+                if outcome == "over":
+                    out[f"odds_cards_over_{suf}"] = val
+                elif outcome == "under":
+                    out[f"odds_cards_under_{suf}"] = val
         elif mkt in ("red_card", "total_red_cards"):
             ln_raw = r.get("line")
             ln_ok = (ln_raw is None) or (abs(float(ln_raw) - 0.5) < 1e-6)
@@ -2468,6 +2490,120 @@ def obtener_estadisticas_evento_bzzoiro(
     except Exception:
         return None
     return None
+
+
+def _extraer_tarjetas_faltas_de_stats(stats_data: dict | None) -> tuple[dict, dict] | None:
+    """Extrae (amarillas, rojas, faltas) de local y visitante desde /events/{id}/stats/ de Bzzoiro v2."""
+    if not isinstance(stats_data, dict):
+        return None
+    st = stats_data.get("stats") if isinstance(stats_data.get("stats"), dict) else stats_data
+    if not isinstance(st, dict):
+        return None
+    h = st.get("home") if isinstance(st.get("home"), dict) else None
+    a = st.get("away") if isinstance(st.get("away"), dict) else None
+    if not h or not a:
+        return None
+
+    def _num(d: dict, *keys: str) -> float | None:
+        for k in keys:
+            v = d.get(k)
+            if isinstance(v, dict):
+                v = v.get("value")
+            if v is not None:
+                try:
+                    return float(v)
+                except (TypeError, ValueError):
+                    pass
+        return None
+
+    hy = _num(h, "yellow_cards", "yellowCards", "yellow_card")
+    hr = _num(h, "red_cards", "redCards", "red_card")
+    hf = _num(h, "fouls", "fouls_committed")
+    ay = _num(a, "yellow_cards", "yellowCards", "yellow_card")
+    ar = _num(a, "red_cards", "redCards", "red_card")
+    af = _num(a, "fouls", "fouls_committed")
+    if hy is None and ay is None and hr is None and ar is None:
+        return None
+    return (
+        {"amarillas": hy or 0.0, "rojas": hr or 0.0, "tarjetas": (hy or 0.0) + (hr or 0.0), "faltas": hf},
+        {"amarillas": ay or 0.0, "rojas": ar or 0.0, "tarjetas": (ay or 0.0) + (ar or 0.0), "faltas": af},
+    )
+
+
+def obtener_disciplina_equipo_bzzoiro(
+    slug: str,
+    team_id: int | str | None,
+    *,
+    n_ultimos: int = 4,
+    api_key: str | None = None,
+    ttl: int = 3600 * 6,
+    cache_dir: Path | None = None,
+) -> dict | None:
+    """Calcula y cachea (6h) el promedio real de tarjetas amarillas, rojas y faltas de un equipo."""
+    if not slug or team_id is None or str(team_id).strip() == "":
+        return None
+    tid = str(team_id).strip()
+    cdir = Path(cache_dir or CACHE)
+    cdir.mkdir(parents=True, exist_ok=True)
+    cp = cdir / f"bzzoiro_disc_{slug}_{tid}.json"
+    if cp.exists() and (time.time() - cp.stat().st_mtime) < ttl:
+        try:
+            d = json.loads(cp.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and d.get("n_partidos", 0) > 0:
+                return d
+        except Exception:
+            pass
+
+    evs = _bzzoiro_season_events(slug, ttl=3600)
+    if not evs:
+        return None
+    recientes: list[tuple[str, str, bool]] = []
+    for e in evs:
+        if e.get("home_score") is None or e.get("away_score") is None:
+            continue
+        ht = str(e.get("home_team_id") or "")
+        at = str(e.get("away_team_id") or "")
+        if ht != tid and at != tid:
+            continue
+        eid = str(e.get("id") or "")
+        if eid:
+            recientes.append((str(e.get("event_date") or ""), eid, ht == tid))
+    recientes.sort(key=lambda x: x[0], reverse=True)
+    recientes = recientes[: max(1, int(n_ultimos))]
+    if not recientes:
+        return None
+
+    am_l: list[float] = []
+    rj_l: list[float] = []
+    tj_l: list[float] = []
+    fl_l: list[float] = []
+    for _, eid, es_loc in recientes:
+        st_raw = obtener_estadisticas_evento_bzzoiro(eid, api_key=api_key, ttl=86400 * 7, cache_dir=cdir)
+        ext = _extraer_tarjetas_faltas_de_stats(st_raw)
+        if not ext:
+            continue
+        mine = ext[0] if es_loc else ext[1]
+        am_l.append(float(mine["amarillas"]))
+        rj_l.append(float(mine["rojas"]))
+        tj_l.append(float(mine["tarjetas"]))
+        if mine.get("faltas") is not None:
+            fl_l.append(float(mine["faltas"]))
+    if not tj_l:
+        return None
+
+    res = {
+        "team_id": tid,
+        "n_partidos": len(tj_l),
+        "amarillas_pp": round(sum(am_l) / len(am_l), 2),
+        "rojas_pp": round(sum(rj_l) / len(rj_l), 2),
+        "tarjetas_pp": round(sum(tj_l) / len(tj_l), 2),
+        "faltas_pp": round(sum(fl_l) / len(fl_l), 1) if fl_l else None,
+    }
+    try:
+        cp.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    return res
 
 
 def descargar_eventos_bzzoiro(
@@ -2909,8 +3045,13 @@ def obtener_cuotas_bzzoiro_detalladas(
                 ref_ids_unicos.add(str(rid))
             contexto_bzz[str(g.get("id") or g.get("partido"))] = {
                 "bzzoiro_event_id": ev_m.get("id"),
+                "liga": g.get("liga") or "",
+                "home_team_id": ev_m.get("home_team_id"),
+                "away_team_id": ev_m.get("away_team_id"),
                 "referee_id": rid,
                 "referee": None,
+                "home_discipline": None,
+                "away_discipline": None,
                 "weather": ev_m.get("weather"),
                 "travel_distance_km": ev_m.get("travel_distance_km"),
                 "round_label": ev_m.get("round_label") or ev_m.get("stage_name") or "",
@@ -2944,6 +3085,40 @@ def obtener_cuotas_bzzoiro_detalladas(
             rid_i = ctx_item.get("referee_id")
             if rid_i is not None and str(rid_i) in refs_map:
                 ctx_item["referee"] = refs_map[str(rid_i)]
+
+    # Disciplina real por equipo (tarjetas amarillas/rojas/faltas en últimos 4 partidos, cacheada 6h)
+    if contexto_bzz and opener is urllib.request.urlopen:
+        pares_disc: set[tuple[str, str]] = set()
+        for ctx_item in contexto_bzz.values():
+            lg_d = str(ctx_item.get("liga") or "")
+            if not lg_d:
+                continue
+            if ctx_item.get("home_team_id"):
+                pares_disc.add((lg_d, str(ctx_item["home_team_id"])))
+            if ctx_item.get("away_team_id"):
+                pares_disc.add((lg_d, str(ctx_item["away_team_id"])))
+        if pares_disc:
+            disc_map: dict[tuple[str, str], dict] = {}
+            with ThreadPoolExecutor(max_workers=min(8, len(pares_disc))) as ex_d:
+                futs_d = {
+                    par: ex_d.submit(obtener_disciplina_equipo_bzzoiro, par[0], par[1], api_key=api_key, cache_dir=cache_dir)
+                    for par in pares_disc
+                }
+                for par, fd in futs_d.items():
+                    try:
+                        res_d = fd.result()
+                        if res_d:
+                            disc_map[par] = res_d
+                    except Exception:
+                        pass
+            for ctx_item in contexto_bzz.values():
+                lg_d = str(ctx_item.get("liga") or "")
+                ht_d = str(ctx_item.get("home_team_id") or "")
+                at_d = str(ctx_item.get("away_team_id") or "")
+                if (lg_d, ht_d) in disc_map:
+                    ctx_item["home_discipline"] = disc_map[(lg_d, ht_d)]
+                if (lg_d, at_d) in disc_map:
+                    ctx_item["away_discipline"] = disc_map[(lg_d, at_d)]
     desc["contexto_por_partido"] = contexto_bzz
 
     if not emparejados:
@@ -3187,7 +3362,27 @@ def obtener_cuotas_bzzoiro_detalladas(
                 if cot_c1:
                     cat[k_dest] = cot_c1
 
-        # 8. Tarjeta Roja 2-way directo (si existe en el mercado)
+        # 8. Tarjetas Más/Menos (3.5, 4.5, 5.5) 2-way directo (si existe en el mercado)
+        for ln_t, suf_t in ((3.5, "35"), (4.5, "45"), (5.5, "55")):
+            vto = _val(odds_src, f"odds_cards_over_{suf_t}")
+            vtu = _val(odds_src, f"odds_cards_under_{suf_t}")
+            if vto and vtu:
+                lados_t = {"over": vto, "under": vtu}
+                for side_v, k_dest, lbl_t in (
+                    (vto, f"tarjetas_over{suf_t}", f"Más de {ln_t} Tarjetas"),
+                    (vtu, f"tarjetas_under{suf_t}", f"Menos de {ln_t} Tarjetas"),
+                ):
+                    cot_t = construir_cotizacion(
+                        valor=side_v, fuente="bzzoiro", bookmaker="bzzoiro_market",
+                        mercado="bzzoiro", clave=k_dest, linea=ln_t, seleccion=lbl_t,
+                        captured_at=cap_ev, es_directa=True, es_sintetica=False,
+                        max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
+                        event_id=ev_id, mercado_completo=True, lados_operador=lados_t,
+                    )
+                    if cot_t:
+                        cat[k_dest] = cot_t
+
+        # 9. Tarjeta Roja 2-way directo (si existe en el mercado)
         vry, vrn = _val(odds_src, "odds_red_yes"), _val(odds_src, "odds_red_no")
         if vry and vrn:
             lados_r = {"si": vry, "no": vrn}
