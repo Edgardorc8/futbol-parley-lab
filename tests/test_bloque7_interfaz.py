@@ -98,7 +98,7 @@ def test_01_pantalla_principal_navegacion_y_reglas_ui():
     for seccion in (
         "Centro de Pronósticos", "Mejores Picks", "Constructor de Tickets", "Partidos y Análisis",
         "Universo Analítico", "Apostados", "Liquidados", "Módulo CLV", "Diagnóstico",
-        "Observación Operativa", "Editor CSV", "Riesgo y Banca", "Banca canónica (solo lectura)",
+        "Observación Operativa", "Editor CSV", "Mi Boleta", "Modo seguimiento",
     ):
         assert seccion in html, f"Falta sección/texto: {seccion}"
     assert "El modelo no ha encontrado oportunidades que cumplan todos los criterios actuales." in html
@@ -169,7 +169,7 @@ def test_03_constructor_manual_tickets_sugeridos_correlacion_y_exposicion():
             assert sugs["EQUILIBRADO"]["incompleto"] is True
             assert "independencia" in sugs["CONSERVADOR"]["limitacion_dependencia"].lower()
 
-            # 2. Evaluar ticket con 2 selecciones del MISMO partido -> rechazado por correlación
+            # 2. Evaluar ticket con 2 selecciones del MISMO partido -> rechazado (Opción B: máx 1 selección por partido)
             ev_corr = client.post("/api/tickets/evaluar", json={
                 "fecha": "2026-11-24", "stake": 2.0,
                 "patas": [
@@ -177,17 +177,17 @@ def test_03_constructor_manual_tickets_sugeridos_correlacion_y_exposicion():
                     {"partido": "RMA vs PSV", "mercado": "Total UNDER 2.5"},
                 ],
             }).json()
-            assert ev_corr["valido"] is False and any("Correlación" in e for e in ev_corr["errores"])
+            assert ev_corr["valido"] is False and any("1 selección por partido" in e for e in ev_corr["errores"])
 
-            # 3. Evaluar ticket con stake superior al 5% ($10.00 > $5.00) -> rechazado
-            ev_cap = client.post("/api/tickets/evaluar", json={
+            # 3. En V15 tickets libres, un monto libre ($10.00) o vacío es válido sin tope de banca; solo se rechaza monto negativo
+            ev_free = client.post("/api/tickets/evaluar", json={
                 "fecha": "2026-11-24", "stake": 10.0,
                 "patas": [
                     {"partido": "RMA vs PSV", "mercado": "Total OVER 2.5"},
                     {"partido": "ARS vs DOR", "mercado": "Ambos Marcan"},
                 ],
             }).json()
-            assert ev_cap["valido"] is False and any("excede exposición" in e for e in ev_cap["errores"])
+            assert ev_free["valido"] is True and ev_free["modo_libre"] is True
 
             # 4. Evaluar y registrar ticket válido ($2.00)
             ev_ok = client.post("/api/tickets/evaluar", json={
@@ -207,7 +207,7 @@ def test_03_constructor_manual_tickets_sugeridos_correlacion_y_exposicion():
                 ],
             })
             assert r_post.status_code == 200
-            assert H.exposicion_diaria("2026-11-24") == 2.0
+            assert H.listar_tickets(user_id=None)["total"] == 1
 
             # 5. Caso con solo 1 selección válida: NO completa combinada artificialmente
             an_1 = _analisis_b7(True)

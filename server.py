@@ -1312,31 +1312,53 @@ def _resolver_pierna_backend(partidos_res: list[dict], partido_p: str, mercado_p
 
 @app.post("/api/tickets")
 def api_post_ticket(datos: dict = Body(...), user: dict = Depends(require_active_subscription)):
-    """Registra una jugada simple (1 pata) o combinada (2+ patas) aislada al usuario autenticado."""
-    f = _fecha(datos.get("fecha"))
+    """Registra una jugada simple (1 pata) o combinada (2+ patas) en modo libre (sin banca ni límite diario) y multi-fecha."""
+    f_default = _fecha(datos.get("fecha"))
     uid = int(user["id"])
-    banca = float(user.get("bankroll") or 100.0)
-    d = _obtener_cache_vigente(str(f), allow_bg_refresh=False)
-    d = d or _correr(f, bankroll=_obtener_banca_canonica())
 
     patas_in = datos.get("patas") or []
     if not isinstance(patas_in, list) or len(patas_in) < 1:
-        raise HTTPException(400, "Debes incluir al menos 1 selección válida para registrar la jugada.")
+        raise HTTPException(400, "Debes incluir al menos 1 selección válida para guardar el ticket.")
 
-    partidos_res = _filtrar_partidos_usuario(d["res"].get("partidos") or [], user)
+    raw_stk = datos.get("stake")
+    if raw_stk in (None, "", 0, 0.0):
+        stake_val = 0.0
+    else:
+        try:
+            stake_val = round(float(raw_stk), 2)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "El monto ingresado no es válido.")
+        if stake_val < 0:
+            raise HTTPException(400, "El monto no puede ser negativo.")
+
+    partidos_por_fecha: dict[str, list[dict]] = {}
     patas_verificadas = []
-    partidos_vistos: set[str] = set()
+    partidos_vistos: set[tuple[str, str]] = set()
+    fechas_patas: list[str] = []
     cuota_total_backend = 1.0
     prob_conj_backend = 1.0
+
     for pt in patas_in:
         partido_p = str(pt.get("partido") or "").strip()
         mercado_p = str(pt.get("mercado") or "").strip()
         sel_p = str(pt.get("seleccion") or "").strip()
-        if partido_p in partidos_vistos:
-            raise HTTPException(400, f"Correlación bloqueada: no se permiten 2 selecciones del mismo partido ({partido_p}).")
-        encontrada = _resolver_pierna_backend(partidos_res, partido_p, mercado_p, sel_p)
+        try:
+            f_pt = _fecha(pt.get("fecha")) if pt.get("fecha") else f_default
+        except ValueError:
+            f_pt = f_default
+        f_pt_str = str(f_pt)
+        clave_part = (f_pt_str, partido_p)
+        if clave_part in partidos_vistos:
+            raise HTTPException(400, f"Solo se permite 1 selección por partido en el mismo ticket ({partido_p}).")
+
+        if f_pt_str not in partidos_por_fecha:
+            d_f = _obtener_cache_vigente(f_pt_str, allow_bg_refresh=False)
+            d_f = d_f or _correr(f_pt, bankroll=_obtener_banca_canonica())
+            partidos_por_fecha[f_pt_str] = _filtrar_partidos_usuario(d_f["res"].get("partidos") or [], user)
+
+        encontrada = _resolver_pierna_backend(partidos_por_fecha[f_pt_str], partido_p, mercado_p, sel_p)
         if encontrada is None:
-            raise HTTPException(400, f"Pierna no encontrada en el backend: {partido_p} · {mercado_p}")
+            raise HTTPException(400, f"Selección no disponible para guardar: {partido_p} · {mercado_p}")
         g_bk, s_bk = encontrada
         tp_c = str(s_bk.get("tipo_cuota") or "").upper()
         if (
@@ -1346,15 +1368,18 @@ def api_post_ticket(datos: dict = Body(...), user: dict = Depends(require_active
             or tp_c in ("SINTETICA", "ESTIMADA", "OBSOLETA")
             or (s_bk.get("cuota_est") and tp_c != "DIRECTA")
         ):
-            raise HTTPException(400, f"Pierna sin cuota directa ejecutable: {partido_p} · {mercado_p}")
-        partidos_vistos.add(partido_p)
+            raise HTTPException(400, f"Esta selección no tiene cuota directa disponible: {partido_p} · {mercado_p}")
+        partidos_vistos.add(clave_part)
+        fechas_patas.append(f_pt_str)
         cuota_real = float(s_bk["mejor_cuota_ejecutable"])
         prob_real = float(s_bk.get("probabilidad_final") or s_bk.get("prob") or 0.5)
         cuota_total_backend *= cuota_real
         prob_conj_backend *= prob_real
         patas_verificadas.append({
+            "fecha": f_pt_str,
             "game_id": g_bk.get("id"),
             "liga": g_bk.get("liga"),
+            "liga_nombre": g_bk.get("liga_nombre") or "",
             "partido": g_bk.get("partido"),
             "mercado": s_bk.get("tipo"),
             "seleccion": s_bk.get("seleccion"),
@@ -1367,13 +1392,15 @@ def api_post_ticket(datos: dict = Body(...), user: dict = Depends(require_active
             "odds_event_id": s_bk.get("event_id_cuota"),
         })
 
+    fecha_ticket = min(fechas_patas) if fechas_patas else str(f_default)
     raw_idemp_tk = datos.get("idempotency_key")
     idemp_tk = (f"u{uid}:{raw_idemp_tk}" if raw_idemp_tk and not str(raw_idemp_tk).startswith(f"u{uid}:") else raw_idemp_tk)
     payload_seguro = {
         "user_id": uid,
-        "fecha": str(f),
-        "bankroll": banca,
-        "stake": datos.get("stake"),
+        "fecha": fecha_ticket,
+        "modo_libre": True,
+        "bankroll": 0.0,
+        "stake": stake_val,
         "cuota_total": round(cuota_total_backend, 4),
         "prob_conjunta": round(prob_conj_backend, 4),
         "notas": str(datos.get("notas") or ""),
@@ -1386,7 +1413,9 @@ def api_post_ticket(datos: dict = Body(...), user: dict = Depends(require_active
             ok=True,
             id=tid,
             tipo="SIMPLE" if len(patas_verificadas) == 1 else "COMBINADA",
-            bankroll_aplicado=banca,
+            modo_libre=True,
+            solo_seguimiento=(stake_val == 0.0),
+            stake=stake_val,
             cuota_total=payload_seguro["cuota_total"],
             prob_conjunta=payload_seguro["prob_conjunta"],
         )
@@ -2208,22 +2237,34 @@ def api_chat_validar_boleta(payload: dict = Body(...), user: dict = Depends(requ
 
 @app.post("/api/tickets/evaluar")
 def api_evaluar_ticket(datos: dict = Body(...), user: dict = Depends(require_active_subscription)):
-    """Evalúa en backend un ticket manual en construcción (sin persistir ni apostar)."""
-    f = _fecha(datos.get("fecha"))
-    uid = int(user["id"])
-    banca = float(user.get("bankroll") or 100.0)
-    d = _obtener_cache_vigente(str(f), allow_bg_refresh=False)
-    d = d or _correr(f, bankroll=_obtener_banca_canonica())
-    res_user = _personalizar_res_para_usuario(
-        d["res"], f, uid, banca, cache_bankroll=float(d.get("bankroll") or 100.0)
-    )
-    partidos = res_user.get("partidos") or []
-    riesgo = _construir_resumen_riesgo(f, banca, partidos, user_id=uid)
+    """Evalúa en backend un ticket manual en modo libre y multi-fecha (sin banca ni límite diario)."""
+    f_def = _fecha(datos.get("fecha"))
+    patas_in = datos.get("patas") or []
+    fechas_req: list[dt.date] = []
+    vistas_f: set[str] = set()
+    for pt in patas_in:
+        try:
+            fp = _fecha(pt.get("fecha")) if isinstance(pt, dict) and pt.get("fecha") else f_def
+        except ValueError:
+            fp = f_def
+        if str(fp) not in vistas_f:
+            vistas_f.add(str(fp))
+            fechas_req.append(fp)
+    if not fechas_req:
+        fechas_req = [f_def]
+
+    partidos_todos: list[dict] = []
+    for fp in fechas_req:
+        d = _obtener_cache_vigente(str(fp), allow_bg_refresh=False)
+        d = d or _correr(fp, bankroll=_obtener_banca_canonica())
+        partidos_todos.extend(_filtrar_partidos_usuario(d["res"].get("partidos") or [], user))
+
     try:
-        stake = float(datos.get("stake") or 0.0)
+        raw_s = datos.get("stake")
+        stake = 0.0 if raw_s in (None, "") else float(raw_s)
     except (TypeError, ValueError):
         stake = 0.0
-    return CP.evaluar_ticket_manual(datos.get("patas") or [], stake, partidos, riesgo)
+    return CP.evaluar_ticket_manual(patas_in, stake, partidos_todos, {}, modo_libre=True)
 
 
 @app.get("/api/diagnostico")

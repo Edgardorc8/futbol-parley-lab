@@ -1077,10 +1077,19 @@ def reservar_exposicion_atomica(
 def guardar_ticket(data: dict, user_id: int | None = None) -> int:
     uid = int(user_id if user_id is not None else (data.get("user_id") or 1))
     f_str = str(dt.date.fromisoformat(str(data["fecha"])))
-    stake = GR.truncar_a_centavos(float(data.get("stake") if data.get("stake") is not None else 10.0))
-    if stake <= 0:
-        raise ValueError("El stake debe ser mayor a 0.")
-    bankroll = float(data.get("bankroll") or 0.0)
+    modo_libre = bool(data.get("modo_libre"))
+    raw_stake = data.get("stake")
+    if modo_libre and raw_stake in (None, "", 0, 0.0):
+        stake = 0.0
+    else:
+        stake = GR.truncar_a_centavos(float(raw_stake if raw_stake is not None else (0.0 if modo_libre else 10.0)))
+    if modo_libre:
+        if stake < 0:
+            raise ValueError("El monto no puede ser negativo.")
+    else:
+        if stake <= 0:
+            raise ValueError("El stake debe ser mayor a 0.")
+    bankroll = 0.0 if modo_libre else float(data.get("bankroll") or 0.0)
     cuota = float(data.get("cuota_total") or 1.0)
     if cuota < 1.0:
         raise ValueError("La cuota_total no puede ser menor a 1.0.")
@@ -1089,12 +1098,21 @@ def guardar_ticket(data: dict, user_id: int | None = None) -> int:
     if res not in RESULTADOS_VALIDOS:
         raise ValueError(f"Resultado de ticket inválido: {res}")
 
-    patas = data.get("patas") or []
+    patas_in = data.get("patas") or []
+    patas = []
+    for pt in patas_in:
+        if isinstance(pt, dict):
+            pt_c = dict(pt)
+            if not pt_c.get("fecha"):
+                pt_c["fecha"] = f_str
+            patas.append(pt_c)
+        else:
+            patas.append(pt)
     patas_str = json.dumps(patas, ensure_ascii=False)
     notas = str(data.get("notas") or "").strip()
     idemp_key = data.get("idempotency_key")
 
-    liq_init = GR._resultado_simple_liquidador(res, cuota, stake) if res in GR.ESTADOS_TERMINALES else None
+    liq_init = GR._resultado_simple_liquidador(res, cuota, stake) if (res in GR.ESTADOS_TERMINALES and stake > 0) else None
     ben = round(liq_init["beneficio_neto"], 2) if liq_init else 0.0
     imp_dev = round(liq_init["importe_devuelto"], 2) if liq_init else 0.0
     es_activo = 0 if res in GR.ESTADOS_TERMINALES else 1
@@ -1107,7 +1125,7 @@ def guardar_ticket(data: dict, user_id: int | None = None) -> int:
             if prev_tk is not None:
                 return int(prev_tk["id"])
 
-        if bankroll > 0 and es_activo == 1:
+        if not modo_libre and bankroll > 0 and stake > 0 and es_activo == 1:
             exp_actual = _exposicion_diaria_en_conn(c, f_str, user_id=uid)
             info_cap = GR.calcular_exposicion_disponible(bankroll, exp_actual)
             if stake > info_cap["exposicion_disponible"] + 1e-9:
@@ -1128,7 +1146,7 @@ def guardar_ticket(data: dict, user_id: int | None = None) -> int:
             ),
         )
         tid = int(cur.lastrowid)
-        if es_activo == 1:
+        if not modo_libre and stake > 0 and es_activo == 1:
             rk = idemp_key or f"u{uid}:ticket:{tid}"
             p_key = "|".join(str(p.get("partido") or "") for p in patas) or f"ticket_{tid}"
             c.execute(
@@ -1160,7 +1178,12 @@ def listar_tickets(user_id: int | None = 1) -> dict:
     per = sum(1 for r in rows if r["resultado"] == "PERDIDA")
     pen = sum(1 for r in rows if r["resultado"] == "PENDIENTE")
     ben = round(sum(float(r["beneficio"] or 0.0) for r in rows), 2)
-    return dict(total=len(rows), ganadas=gan, perdidas=per, pendientes=pen, beneficio=ben, tickets=rows)
+    con_monto = sum(1 for r in rows if float(r.get("stake") or 0.0) > 0.0)
+    acierto = round(gan / (gan + per), 4) if (gan + per) > 0 else None
+    return dict(
+        total=len(rows), ganadas=gan, perdidas=per, pendientes=pen,
+        beneficio=ben, con_monto=con_monto, tasa_acierto=acierto, tickets=rows,
+    )
 
 
 def estado_ticket(tid: int, resultado: str, notas: str = None, user_id: int | None = None) -> bool:
@@ -1933,6 +1956,12 @@ def _extraer_stats_bzzoiro(raw: dict | None) -> dict | None:
     return out
 
 
+def _fmt_marcador_leg(m) -> str:
+    if isinstance(m, (tuple, list)) and len(m) >= 2:
+        return f"{m[0]}-{m[1]}"
+    return str(m or "").strip()
+
+
 def _completar_piernas_tickets_perdidos(eventos: dict[str, dict]) -> int:
     """Plan V11: completa liquidación visual/histórica de patas aún PENDIENTES dentro de combinadas ya PERDIDAS
     (sin tocar resultado del ticket, beneficio ni reservas ya liberadas)."""
@@ -1972,6 +2001,8 @@ def _completar_piernas_tickets_perdidos(eventos: dict[str, dict]) -> int:
                     ev_info = eventos.get(gid) if gid else None
                     est_nuevo = "PENDIENTE"
                     fp_nuevo = 0.0
+                    marc_nuevo = str(pt.get("marcador") or "")
+                    f_pt = str(pt.get("fecha") or tk["fecha"])
                     if ev_info is not None and ev_info.get("completed"):
                         liq_p = GR.liquidar_mercado_asiatico(
                             mercado=mkt_p, seleccion=sel_p, linea=ln_p,
@@ -1983,17 +2014,21 @@ def _completar_piernas_tickets_perdidos(eventos: dict[str, dict]) -> int:
                         )
                         est_nuevo = liq_p["estado_liquidacion"]
                         fp_nuevo = liq_p["factor_pago"]
+                        if ev_info.get("marcador"):
+                            marc_nuevo = _fmt_marcador_leg(ev_info.get("marcador"))
                     elif gid and mkt_p:
                         row_pk = c.execute(
-                            "SELECT resultado FROM picks WHERE fecha=? AND game_id=? AND (mercado=? OR mercado_canonico=?) LIMIT 1",
-                            (tk["fecha"], gid, mkt_p, mkt_p),
+                            "SELECT resultado, marcador FROM picks WHERE fecha=? AND game_id=? AND (mercado=? OR mercado_canonico=?) LIMIT 1",
+                            (f_pt, gid, mkt_p, mkt_p),
                         ).fetchone()
                         if row_pk and row_pk["resultado"] in GR.ESTADOS_TERMINALES:
                             est_nuevo = str(row_pk["resultado"]).upper()
                             fp_nuevo = GR.factor_pago_unitario(est_nuevo, cuo_p)
+                            if row_pk["marcador"]:
+                                marc_nuevo = str(row_pk["marcador"])
                     if est_nuevo != "PENDIENTE":
                         cambio = True
-                        nuevas.append(dict(pt, estado_liquidacion=est_nuevo, factor_pago=fp_nuevo))
+                        nuevas.append(dict(pt, estado_liquidacion=est_nuevo, factor_pago=fp_nuevo, marcador=marc_nuevo))
                     else:
                         nuevas.append(pt)
                 if cambio:
@@ -2024,11 +2059,12 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
 
     ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     actualizaciones_tk = []
+    avances_parciales: list[tuple[str, int]] = []
     stats_cache: dict[str, dict | None] = {}
 
     with _conn() as c:
         for tk in tickets_pend:
-            patas = json.loads(tk.get("patas_json") or "[]")
+            patas = json.loads(tk.get("piernas_estado_json") or tk.get("patas_json") or "[]")
             if not patas:
                 continue
             piernas_eval = []
@@ -2036,6 +2072,7 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
                 est_p = pt.get("estado_liquidacion") or pt.get("resultado")
                 fp_p = pt.get("factor_pago")
                 cuo_p = float(pt.get("cuota") or 1.0)
+                f_pt = str(pt.get("fecha") or tk["fecha"])
                 if est_p and str(est_p).upper() != "PENDIENTE":
                     est_u = str(est_p).upper()
                     if fp_p is None and est_u in GR.ESTADOS_TERMINALES:
@@ -2058,7 +2095,7 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
                         if not eid_bzz and gid:
                             row_eid = c.execute(
                                 "SELECT odds_event_id FROM picks WHERE fecha=? AND game_id=? AND odds_event_id IS NOT NULL AND odds_event_id != '' LIMIT 1",
-                                (tk["fecha"], gid),
+                                (f_pt, gid),
                             ).fetchone()
                             if row_eid:
                                 eid_bzz = row_eid["odds_event_id"]
@@ -2078,15 +2115,17 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
                         estado_evento=estado_ev,
                         stats_final=stats_p,
                     )
-                    piernas_eval.append(dict(pt, estado_liquidacion=liq_p["estado_liquidacion"], factor_pago=liq_p["factor_pago"]))
+                    marc_ev = _fmt_marcador_leg(ev_info.get("marcador")) or str(pt.get("marcador") or "")
+                    piernas_eval.append(dict(pt, estado_liquidacion=liq_p["estado_liquidacion"], factor_pago=liq_p["factor_pago"], marcador=marc_ev))
                 elif gid and mkt_p:
                     row_pk = c.execute(
-                        "SELECT resultado, cuota FROM picks WHERE fecha=? AND game_id=? AND (mercado=? OR mercado_canonico=?) LIMIT 1",
-                        (tk["fecha"], gid, mkt_p, mkt_p),
+                        "SELECT resultado, cuota, marcador FROM picks WHERE fecha=? AND game_id=? AND (mercado=? OR mercado_canonico=?) LIMIT 1",
+                        (f_pt, gid, mkt_p, mkt_p),
                     ).fetchone()
                     if row_pk and row_pk["resultado"] in GR.ESTADOS_TERMINALES:
                         est_db = str(row_pk["resultado"]).upper()
-                        piernas_eval.append(dict(pt, estado_liquidacion=est_db, factor_pago=GR.factor_pago_unitario(est_db, cuo_p)))
+                        marc_db = str(row_pk["marcador"] or pt.get("marcador") or "")
+                        piernas_eval.append(dict(pt, estado_liquidacion=est_db, factor_pago=GR.factor_pago_unitario(est_db, cuo_p), marcador=marc_db))
                     elif row_pk and row_pk["resultado"] == "REVISION_MANUAL":
                         piernas_eval.append(dict(pt, estado_liquidacion="REVISION_MANUAL", factor_pago=0.0))
                     else:
@@ -2094,26 +2133,37 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
                 else:
                     piernas_eval.append(dict(pt, estado_liquidacion="PENDIENTE", factor_pago=0.0))
 
+            p_json_nuevo = json.dumps(piernas_eval, ensure_ascii=False)
             res_tk = GR.liquidar_ticket_por_piernas(piernas_eval, float(tk["stake"]))
             if res_tk["estado_liquidacion"] in GR.ESTADOS_TERMINALES or res_tk["estado_liquidacion"] == "REVISION_MANUAL":
                 actualizaciones_tk.append((
                     res_tk["estado_liquidacion"],
                     res_tk["beneficio_neto"],
                     res_tk["importe_devuelto"],
-                    json.dumps(piernas_eval, ensure_ascii=False),
+                    p_json_nuevo,
                     ahora_utc,
                     GR.REGLA_LIQUIDACION_VERSION,
                     0 if res_tk["estado_liquidacion"] in GR.ESTADOS_TERMINALES else 1,
                     int(tk["id"]),
                 ))
+            elif p_json_nuevo != (tk.get("piernas_estado_json") or "") and any(
+                str(p.get("estado_liquidacion") or "PENDIENTE").upper() != "PENDIENTE" for p in piernas_eval
+            ):
+                # Guardar avance parcial de patas liquidadas aunque falten partidos por jugar
+                avances_parciales.append((p_json_nuevo, int(tk["id"])))
 
-    if not actualizaciones_tk:
+    if not actualizaciones_tk and not avances_parciales:
         _completar_piernas_tickets_perdidos(eventos)
         return 0
 
     liquidados = 0
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
+        for p_json_p, tid_p in avances_parciales:
+            c.execute(
+                "UPDATE tickets SET piernas_estado_json=? WHERE id=? AND resultado='PENDIENTE'",
+                (p_json_p, tid_p),
+            )
         for est, ben, imp, p_json, liq_at, reg_v, activo, tid in actualizaciones_tk:
             cur = c.execute(
                 """UPDATE tickets SET
@@ -2177,10 +2227,17 @@ def verificar_resultados() -> int:
             patas_m = json.loads(tk_m.get("patas_json") or "[]")
         except Exception:
             patas_m = []
-        ligas_tk = {str(p.get("liga") or "").strip() for p in patas_m if p.get("liga")}
-        if ligas_tk:
-            for lg_tk in ligas_tk:
-                pares_set.add((f_tk, lg_tk))
+        if patas_m:
+            tiene_pares = False
+            for p in patas_m:
+                f_p = str(p.get("fecha") or f_tk)
+                lg_p = str(p.get("liga") or "").strip()
+                if lg_p:
+                    pares_set.add((f_p, lg_p))
+                    tiene_pares = True
+            if not tiene_pares:
+                for lg_tk in F.LIGAS.keys():
+                    pares_set.add((f_tk, lg_tk))
         else:
             for lg_tk in F.LIGAS.keys():
                 pares_set.add((f_tk, lg_tk))

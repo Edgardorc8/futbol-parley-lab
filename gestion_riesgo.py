@@ -882,9 +882,9 @@ def liquidar_ticket_por_piernas(piernas: list[dict], stake: float) -> dict:
 
     if all(e in ("PUSH", "ANULADA") for e in estados):
         est_ticket = "PUSH"
-    elif ben_neto > 0:
+    elif ben_neto > 0 or (s == 0.0 and cuota_ef > 1.0 + 1e-9):
         est_ticket = "GANADA"
-    elif ben_neto < 0:
+    elif ben_neto < 0 or (s == 0.0 and cuota_ef < 1.0 - 1e-9):
         est_ticket = "PERDIDA"
     else:
         est_ticket = "PUSH"

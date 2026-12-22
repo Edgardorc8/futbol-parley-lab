@@ -188,12 +188,14 @@ def test_02_aislamiento_banca_tickets_exposicion_y_roles():
             assert client.patch(f"/api/tickets/{tid_a}", json={"resultado": "ANULADA"}, headers=hdr_b).status_code == 404
             assert client.delete(f"/api/tickets/{tid_a}", headers=hdr_b).status_code == 404
 
-            # 4. Ana agotó su 5% ($10 de $200) -> segundo ticket falla 400; Beto sí puede crear ticket ($20 de $500)
+            # 4. En V15 tickets libres, Ana puede crear múltiples tickets sin tope 5%, y Beto sigue 100% aislado
             r_tk_a2 = client.post("/api/tickets", json={
                 "fecha": "2026-11-24", "stake": 2.0,
                 "patas": [{"partido": "RMA vs BAR", "mercado": "Ambos Marcan", "seleccion": "Ambos Marcan — SÍ"}],
             }, headers=hdr_a)
-            assert r_tk_a2.status_code == 400
+            assert r_tk_a2.status_code == 200
+            assert client.get("/api/tickets", headers=hdr_a).json()["total"] == 2
+            assert client.get("/api/tickets", headers=hdr_b).json()["total"] == 0
 
             r_tk_b = client.post("/api/tickets", json={
                 "fecha": "2026-11-24", "stake": 20.0,

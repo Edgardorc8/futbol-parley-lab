@@ -249,15 +249,16 @@ def test_03_proteccion_banca_y_manipulacion_cliente():
             assert body_s["bankroll_aplicado"] == 100.0
             assert body_s["stake_reservado"] <= 5.0 and body_s["stake_reservado"] != 500.0
 
-            # 3. Intentar manipular ticket con bankroll=999999 y cuota inventada=50.0 -> rechazado por cap $5.00
-            rt_bad = client.post("/api/tickets", json={
+            # 3. Intentar manipular cuota inventada=50.0 / cuota_total=999.0 en ticket libre -> backend ignora cuotas del cliente y aplica cuotas reales (2.10 * 1.45 = 3.045)
+            rt_free = client.post("/api/tickets", json={
                 "fecha": "2026-11-24", "bankroll": 999999.0, "stake": 10.0, "cuota_total": 999.0,
                 "patas": [
                     {"partido": "ARS vs CHE", "mercado": "Total OVER 2.5", "cuota": 50.0},
                     {"partido": "RMA vs BAR", "mercado": "Doble Oportunidad", "cuota": 50.0},
                 ],
             })
-            assert rt_bad.status_code == 400 and "Cap diario 5% excedido" in rt_bad.text
+            assert rt_free.status_code == 200
+            assert abs(rt_free.json()["cuota_total"] - round(2.10 * 1.45, 4)) < 1e-3
 
             # 4. Endpoint administrativo controlado de banca con autenticación, validación y auditoría
             import os
@@ -318,9 +319,8 @@ def test_04_distincion_exposicion_proyectada_y_reservada_y_layout_css():
             html = client.get("/").text
             assert "overflow-x:clip" in html
             assert "minmax(0, 1fr)" in html
-            assert "Banca canónica (solo lectura)" in html
+            assert "Mi Boleta" in html
             assert "getBankrollInput" not in html
-            assert "exposicion_disponible" in html
         finally:
             H.DB, H.BACKUPS = orig_db, orig_bkp
             S._correr = orig_correr

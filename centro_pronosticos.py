@@ -2056,8 +2056,15 @@ def generar_tickets_sugeridos(oportunidades: list[dict], riesgo: dict) -> list[d
     ]
 
 
-def evaluar_ticket_manual(patas_in: list[dict], stake_in: float, analisis: list[dict], riesgo: dict) -> dict:
-    """Evalúa un ticket manual usando exclusivamente cuotas y autorizaciones reales del backend."""
+def evaluar_ticket_manual(
+    patas_in: list[dict],
+    stake_in: float | None,
+    analisis: list[dict],
+    riesgo: dict,
+    *,
+    modo_libre: bool = True,
+) -> dict:
+    """Evalúa un ticket manual usando exclusivamente cuotas reales del backend (modo libre sin tope de banca)."""
     errores: list[str] = []
     advertencias: list[str] = []
     piernas_ok: list[dict] = []
@@ -2068,10 +2075,12 @@ def evaluar_ticket_manual(patas_in: list[dict], stake_in: float, analisis: list[
     for pt in patas_in or []:
         partido_p = str(pt.get("partido") or "").strip()
         mercado_p = str(pt.get("mercado") or "").strip()
-        if partido_p in partidos_vistos:
-            errores.append(f"Correlación bloqueada: múltiples selecciones del partido {partido_p}.")
+        fecha_p = str(pt.get("fecha") or "").strip()
+        clave_part = f"{fecha_p}|{partido_p}" if fecha_p else partido_p
+        if clave_part in partidos_vistos:
+            errores.append(f"Solo se permite 1 selección por partido ({partido_p}).")
             continue
-        partidos_vistos.add(partido_p)
+        partidos_vistos.add(clave_part)
 
         encontrada = None
         sel_p = str(pt.get("seleccion") or "").strip()
@@ -2128,15 +2137,24 @@ def evaluar_ticket_manual(patas_in: list[dict], stake_in: float, analisis: list[
     if len(piernas_ok) < 1 and not errores:
         errores.append("Agrega al menos 1 selección con cuota real para armar tu jugada o ticket.")
 
-    disp = float(riesgo.get("exposicion_disponible") or 0.0)
-    stk = round(float(stake_in or 0.0), 2)
-    if stk <= 0:
-        errores.append("El stake debe ser mayor a $0.00.")
-    elif stk > disp + 1e-9:
-        errores.append(f"Stake (${stk:.2f}) excede exposición disponible (${disp:.2f}).")
+    disp = float((riesgo or {}).get("exposicion_disponible") or 0.0)
+    try:
+        stk = round(float(stake_in or 0.0), 2)
+    except (TypeError, ValueError):
+        stk = 0.0
+    if modo_libre:
+        if stk < 0:
+            errores.append("El monto no puede ser negativo.")
+    else:
+        if stk <= 0:
+            errores.append("El stake debe ser mayor a $0.00.")
+        elif stk > disp + 1e-9:
+            errores.append(f"Stake (${stk:.2f}) excede exposición disponible (${disp:.2f}).")
 
     return {
         "valido": len(errores) == 0 and len(piernas_ok) >= 1,
+        "modo_libre": bool(modo_libre),
+        "solo_seguimiento": stk == 0.0,
         "tipo_ticket": "SIMPLE" if len(piernas_ok) == 1 else "COMBINADA",
         "errores": errores,
         "advertencias": advertencias,

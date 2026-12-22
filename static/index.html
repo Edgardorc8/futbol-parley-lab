@@ -710,10 +710,35 @@
     let AGENTE_USAR_CONSENSO = true, AGENTE_AUTO = (localStorage.getItem("fpl_auto_ia") === "1");
     let AGENTE_PROG = null, AGENTE_START_MS = 0, AGENTE_TIMER_ID = null, AGENTE_POLL_ID = null;
     let VISTA = "centro", MKT_TAB = "1x2", MATCH_MKT_TAB = "todos", BEST_MKT_FILTRO = "TODOS", AGENTE_MKT_TAB = "RESUMEN", LIGA_FILTRO = "TODAS", BUSQ_TXT = "";
-    let HIST_TAB = "mis_apuestas", HIST_MODELO_FECHA = "", BUSY = false, UNIV_PAGE = 1, SOLO_LIMPIOS = false;
+    let HIST_TAB = "mis_apuestas", HIST_TK_FILTRO = "TODOS", HIST_MODELO_FECHA = "", BUSY = false, UNIV_PAGE = 1, SOLO_LIMPIOS = false;
     let CAL_Y = new Date().getFullYear(), CAL_M = new Date().getMonth();
-    let CARRITO_SELS = new Map(); // "partido|mercado|seleccion" -> { g, s }
-    let TICKET_EVAL = null, STAKE_INPUT = "2.00", NOTAS_INPUT = "";
+    let CARRITO_SELS = new Map(); // "fecha|partido|mercado|seleccion" -> { g, s }
+    let TICKET_EVAL = null, STAKE_INPUT = "", NOTAS_INPUT = "";
+
+    function _guardarBorradorBoleta() {
+      try {
+        const data = {
+          items: [...CARRITO_SELS.entries()],
+          stake: STAKE_INPUT,
+          notas: NOTAS_INPUT,
+        };
+        localStorage.setItem("fpl_boleta_draft_v1", JSON.stringify(data));
+      } catch (_) {}
+    }
+
+    function _cargarBorradorBoleta() {
+      try {
+        const raw = localStorage.getItem("fpl_boleta_draft_v1");
+        if (!raw) return;
+        const d = JSON.parse(raw);
+        if (Array.isArray(d?.items)) {
+          CARRITO_SELS = new Map(d.items.filter(x => Array.isArray(x) && x.length === 2 && x[1]?.g && x[1]?.s));
+        }
+        if (typeof d?.stake === "string") STAKE_INPUT = d.stake;
+        if (typeof d?.notas === "string") NOTAS_INPUT = d.notas;
+      } catch (_) {}
+    }
+    _cargarBorradorBoleta();
 
     const CATALOGO_LIGAS_ALL = [
       { slug: "uefa.champions", nombre: "Champions League", pais: "Europa", pais_code: "eu", pais_flag: "https://flagcdn.com/w40/eu.png", pais_orden: 1, tipo: "copa", code: "UCL", logo: "https://a.espncdn.com/i/leaguelogos/soccer/500/2.png" },
@@ -1647,8 +1672,9 @@
       CARRITO_SELS.clear();
       for (const pt of comb.piernas) {
         const found = _buscarSeleccion(pt.partido, pt.mercado, pt.seleccion);
-        if (found) CARRITO_SELS.set(_keySel(pt.partido, found.s.tipo, found.s.seleccion), found);
+        if (found) CARRITO_SELS.set(_keySel(pt.partido, found.s.tipo, found.s.seleccion, found.g.fecha), found);
       }
+      _guardarBorradorBoleta();
       renderBoleta();
       renderVistaActual();
       evaluarBoletaBackend();
@@ -1666,13 +1692,19 @@
     }
 
     // =========================================================================
-    // CARRITO / BOLETA (SIMPLE 1 PATA O COMBINADA 2+ PATAS)
+    // CARRITO / BOLETA LIBRE (SIMPLE 1 PATA O COMBINADA 2+ PATAS, MULTI-FECHA)
     // =========================================================================
-    function _keySel(partido, mercado, seleccion) {
-      return `${partido}|${mercado}|${seleccion || ""}`;
+    function _fechaActualSel() {
+      return $("fecha-sel")?.value || JORNADA?.fecha || isoLocalDate(0);
+    }
+
+    function _keySel(partido, mercado, seleccion, fecha = "") {
+      const f = fecha || _fechaActualSel();
+      return `${f}|${partido}|${mercado}|${seleccion || ""}`;
     }
 
     function _buscarSeleccion(partido, mercado, seleccion = "") {
+      const fAct = _fechaActualSel();
       const cards = CENTRO?.partidos_cards || [];
       const card = cards.find(c => c.partido === partido);
       if (card) {
@@ -1681,7 +1713,7 @@
         ) || (card.mercados || []).find(x => x.mercado === mercado && x.cuota_ejecutable > 1.0);
         if (m) {
           return {
-            g: { id: card.game_id, liga: card.liga, partido: card.partido, home: card.home, away: card.away },
+            g: { id: card.game_id, liga: card.liga, liga_nombre: card.liga_nombre || "", partido: card.partido, home: card.home, away: card.away, fecha: fAct },
             s: {
               tipo: m.mercado, seleccion: m.seleccion, linea_alt: m.linea,
               mejor_cuota_ejecutable: m.cuota_ejecutable, probabilidad_final: m.probabilidad,
@@ -1693,21 +1725,24 @@
       for (const a of (JORNADA?.partidos || [])) {
         if (a.g?.partido === partido) {
           const s = (a.sel || []).find(x => x.tipo === mercado && (!seleccion || x.seleccion === seleccion));
-          if (s && s.mejor_cuota_ejecutable > 1.0) return { g: a.g, s };
+          if (s && s.mejor_cuota_ejecutable > 1.0) return { g: { ...a.g, fecha: fAct }, s };
         }
       }
       return null;
     }
 
-    function estaEnCarrito(partido, mercado, seleccion = "") {
+    function estaEnCarrito(partido, mercado, seleccion = "", fecha = "") {
+      const fChk = fecha || _fechaActualSel();
       for (const [k, v] of CARRITO_SELS.entries()) {
-        if (v.g.partido === partido && v.s.tipo === mercado && (!seleccion || v.s.seleccion === seleccion)) return k;
+        const fV = v.g.fecha || fChk;
+        if (fV === fChk && v.g.partido === partido && v.s.tipo === mercado && (!seleccion || v.s.seleccion === seleccion)) return k;
       }
       return null;
     }
 
-    function toggleCarrito(partido, mercado, seleccion = "") {
-      const exist = estaEnCarrito(partido, mercado, seleccion);
+    function toggleCarrito(partido, mercado, seleccion = "", fecha = "") {
+      const fAct = fecha || _fechaActualSel();
+      const exist = estaEnCarrito(partido, mercado, seleccion, fAct);
       if (exist) {
         CARRITO_SELS.delete(exist);
       } else {
@@ -1716,15 +1751,36 @@
           mostrarBanner("alert-warn", `No hay cuota directa disponible para ${partido} · ${mercado}.`);
           return;
         }
-        // Reemplazar otra selección del mismo partido para evitar correlación
+        found.g.fecha = fAct;
+        // Máximo 1 selección por partido (reemplaza si el usuario elige otro mercado del mismo juego)
         for (const [k, v] of [...CARRITO_SELS.entries()]) {
-          if (v.g.partido === partido) CARRITO_SELS.delete(k);
+          if ((v.g.fecha || fAct) === fAct && v.g.partido === partido) CARRITO_SELS.delete(k);
         }
-        CARRITO_SELS.set(_keySel(partido, found.s.tipo, found.s.seleccion), found);
+        CARRITO_SELS.set(_keySel(partido, found.s.tipo, found.s.seleccion, fAct), found);
       }
+      _guardarBorradorBoleta();
       renderBoleta();
       renderVistaActual();
       evaluarBoletaBackend();
+    }
+
+    function quitarDeCarritoPorKey(k) {
+      if (!CARRITO_SELS.has(k)) return;
+      CARRITO_SELS.delete(k);
+      _guardarBorradorBoleta();
+      renderBoleta();
+      renderVistaActual();
+      evaluarBoletaBackend();
+    }
+
+    function limpiarBoleta() {
+      CARRITO_SELS.clear();
+      TICKET_EVAL = null;
+      STAKE_INPUT = "";
+      NOTAS_INPUT = "";
+      _guardarBorradorBoleta();
+      renderBoleta();
+      renderVistaActual();
     }
 
     function cargarCombinadaEnBoleta(nombre) {
@@ -1734,8 +1790,9 @@
       CARRITO_SELS.clear();
       for (const pt of (comb.piernas || [])) {
         const found = _buscarSeleccion(pt.partido, pt.mercado, pt.seleccion);
-        if (found) CARRITO_SELS.set(_keySel(pt.partido, found.s.tipo, found.s.seleccion), found);
+        if (found) CARRITO_SELS.set(_keySel(pt.partido, found.s.tipo, found.s.seleccion, found.g.fecha), found);
       }
+      _guardarBorradorBoleta();
       renderBoleta();
       renderVistaActual();
       evaluarBoletaBackend();
@@ -1743,15 +1800,20 @@
     }
 
     async function evaluarBoletaBackend() {
-      if (!CARRITO_SELS.size || !JORNADA?.fecha) { TICKET_EVAL = null; renderBoleta(); return; }
-      const stake = parseFloat(STAKE_INPUT) || 0;
+      if (!CARRITO_SELS.size) { TICKET_EVAL = null; renderBoleta(); return; }
+      const rawStk = String(STAKE_INPUT || "").trim();
+      const stake = rawStk ? (parseFloat(rawStk) || 0) : 0;
+      const fDef = _fechaActualSel();
       const patas = [...CARRITO_SELS.values()].map(({ g, s }) => ({
-        partido: g.partido, mercado: s.tipo, seleccion: s.seleccion,
+        fecha: g.fecha || fDef,
+        partido: g.partido,
+        mercado: s.tipo,
+        seleccion: s.seleccion,
       }));
       try {
         TICKET_EVAL = await apiJson("/api/tickets/evaluar", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fecha: JORNADA.fecha, stake, patas }),
+          body: JSON.stringify({ fecha: fDef, stake, patas }),
         });
       } catch (_) { TICKET_EVAL = null; }
       renderBoleta();
@@ -1759,13 +1821,20 @@
 
     async function guardarBoletaEnHistorial(btn) {
       if (BUSY || !CARRITO_SELS.size) return;
-      const stake = parseFloat(STAKE_INPUT);
-      if (!Number.isFinite(stake) || stake <= 0) {
-        mostrarBanner("alert-err", "El monto debe ser mayor a $0.00.");
-        return;
+      const rawStk = String(STAKE_INPUT || "").trim();
+      let stake = 0;
+      if (rawStk !== "") {
+        stake = parseFloat(rawStk);
+        if (!Number.isFinite(stake) || stake < 0) {
+          mostrarBanner("alert-err", "Ingresa un monto válido o déjalo vacío para solo seguimiento.");
+          return;
+        }
       }
+      const fDef = _fechaActualSel();
       const patas = [...CARRITO_SELS.values()].map(({ g, s }) => ({
-        game_id: g.id, liga: g.liga, partido: g.partido, mercado: s.tipo,
+        fecha: g.fecha || fDef,
+        game_id: g.id, liga: g.liga, liga_nombre: g.liga_nombre || "",
+        partido: g.partido, mercado: s.tipo,
         seleccion: s.seleccion, linea: s.linea_alt, cuota: s.mejor_cuota_ejecutable,
         home_nombre: g.home?.nombre || "", away_nombre: g.away?.nombre || "",
       }));
@@ -1775,19 +1844,20 @@
         const res = await apiJson("/api/tickets", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            fecha: JORNADA.fecha, stake, notas: NOTAS_INPUT.trim(), patas,
+            fecha: patas[0]?.fecha || fDef, stake, notas: NOTAS_INPUT.trim(), patas,
           }),
         });
         CARRITO_SELS.clear();
         TICKET_EVAL = null;
+        STAKE_INPUT = "";
         NOTAS_INPUT = "";
-        mostrarBanner("alert-ok", `✓ Jugada ${res.tipo} #${res.id} guardada en Historial (@${Number(res.cuota_total).toFixed(2)} · $${stake.toFixed(2)}).`);
+        _guardarBorradorBoleta();
+        const extraStk = stake > 0 ? ` · ${fmtUsd(stake)}` : " · Seguimiento";
+        mostrarBanner("alert-ok", `✓ Ticket ${res.tipo} #${res.id} guardado en Mis Tickets (@${Number(res.cuota_total).toFixed(2)}${extraStk}).`);
         HIST = await apiJson("/api/historial?verificar=false&incluir_bloqueados=true");
-        const qC = `/api/centro_pronosticos?refrescar=false&fecha=${encodeURIComponent(JORNADA.fecha)}`;
-        CENTRO = await apiJson(qC).catch(() => CENTRO);
         renderTodo();
       } catch (err) {
-        mostrarBanner("alert-err", mensajeAmigableError(err, "No pudimos guardar tu jugada en este momento. Intenta de nuevo.", "GUARDAR_BOLETA_ERROR"));
+        mostrarBanner("alert-err", mensajeAmigableError(err, "No pudimos guardar tu ticket en este momento. Intenta de nuevo.", "GUARDAR_BOLETA_ERROR"));
       } finally {
         BUSY = false;
         if (btn) btn.disabled = false;
@@ -1916,68 +1986,65 @@
     }
 
     function renderBoleta() {
-      const r = CENTRO?.riesgo || JORNADA?.riesgo || {};
-      const banca = r.bankroll != null ? Number(r.bankroll) : 100;
-      const disp = r.exposicion_disponible != null ? Number(r.exposicion_disponible) : 5;
-      const items = [...CARRITO_SELS.values()];
+      const entries = [...CARRITO_SELS.entries()];
+      const items = entries.map(([, v]) => v);
       const cuotaLoc = items.reduce((a, x) => a * Number(x.s.mejor_cuota_ejecutable || 1), 1);
       const probLoc = items.reduce((a, x) => a * Number(x.s.probabilidad_final || 0.5), 1);
       const cuotaMostrar = TICKET_EVAL?.cuota_total || (items.length ? Number(cuotaLoc.toFixed(2)) : 0);
       const probMostrar = TICKET_EVAL?.probabilidad_estimada_aprox ?? (items.length ? probLoc : 0);
-      const stkN = parseFloat(STAKE_INPUT) || 0;
-      const retMostrar = TICKET_EVAL?.retorno_potencial ?? (stkN * cuotaMostrar);
-      const tipoLbl = items.length === 1 ? "APUESTA SIMPLE" : `COMBINADA (${items.length})`;
+      const rawStk = String(STAKE_INPUT || "").trim();
+      const stkN = rawStk ? (parseFloat(rawStk) || 0) : 0;
+      const retMostrar = stkN > 0 ? (TICKET_EVAL?.retorno_potencial ?? (stkN * cuotaMostrar)) : 0;
+      const tipoLbl = items.length === 1 ? "SIMPLE" : `COMBINADA (${items.length})`;
+      const fechasUnicas = new Set(items.map(x => x.g?.fecha).filter(Boolean));
+      const esMultiFecha = fechasUnicas.size > 1;
 
       $("box-boleta").innerHTML = `
         <div class="card-hdr">
           <h3>🎟️ Mi Boleta ${items.length ? `<span class="tag ok">${items.length}</span>` : ""}</h3>
-          <span class="mut" style="font-size:11px" title="Banca canónica (solo lectura)">Riesgo y Banca · ${fmtUsd(banca)}</span>
-        </div>
-        <div style="padding:8px 12px;background:#0d1424;border-bottom:1px solid var(--brd);display:flex;justify-content:space-between;font-size:11.5px">
-          <span class="mut">Banca canónica (solo lectura)</span>
-          <span>Disp. hoy: <b class="pos">${fmtUsd(disp)}</b></span>
+          <span class="mut" style="font-size:11px">${items.length ? (esMultiFecha ? "Multi-fecha" : "Ticket libre") : "Armado libre"}</span>
         </div>
         ${items.length ? `
           <div>
-            ${items.map(({ g, s }) => `
+            ${entries.map(([k, { g, s }]) => `
               <div class="slip-leg">
                 <div class="slip-leg-top">
                   <b style="font-size:12.5px;color:#fff">${esc(fmtSeleccionLimpia(s.tipo, s.seleccion))}</b>
                   <span style="display:flex;align-items:center;gap:6px">
                     <span class="odds-pill" style="padding:1px 6px;min-width:auto;font-size:11px">@${fmtCuota(s.mejor_cuota_ejecutable)}</span>
-                    <button class="btn btn-xs btn-ghost" onclick="toggleCarrito('${esc(g.partido)}','${esc(s.tipo)}','${esc(s.seleccion)}')">✕</button>
+                    <button class="btn btn-xs btn-ghost" onclick="quitarDeCarritoPorKey('${esc(k)}')">✕</button>
                   </span>
                 </div>
-                <div class="mut" style="font-size:11px">${esc(nombrePartido(g))} · ${esc(fmtMercadoTag(s.tipo))} · ${fmtPct(s.probabilidad_final)}</div>
+                <div class="mut" style="font-size:11px">${g.fecha ? `${esc(g.fecha.slice(5))} · ` : ""}${esc(nombrePartido(g))} · ${esc(fmtMercadoTag(s.tipo))} · ${fmtPct(s.probabilidad_final)}</div>
               </div>`).join("")}
           </div>
           <div class="card-pad" style="display:flex;flex-direction:column;gap:8px">
             <div style="display:flex;justify-content:space-between;font-size:12px">
               <span class="tag info">${tipoLbl}</span>
-              <span>Cuota: <b style="color:#fff;font-size:14px">@${cuotaMostrar.toFixed(2)}</b></span>
+              <span>Cuota total: <b style="color:#fff;font-size:14px">@${cuotaMostrar.toFixed(2)}</b></span>
             </div>
             <div style="display:flex;justify-content:space-between;font-size:11.5px" class="mut">
               <span>Prob. estimada: <b>${fmtPct(probMostrar)}</b></span>
-              <span>Retorno: <b class="pos">${fmtUsd(retMostrar)}</b></span>
+              <span id="boleta-ret-lbl">${stkN > 0 ? `Retorno: <b class="pos">${fmtUsd(retMostrar)}</b>` : `<span>Modo seguimiento</span>`}</span>
             </div>
             <div style="display:flex;gap:6px;align-items:center">
-              <label class="mut" style="font-size:11.5px">Monto $</label>
-              <input id="tk-stake-in" type="number" step="0.5" min="0.5" max="${disp}" value="${esc(STAKE_INPUT)}" style="width:90px"
-                     oninput="STAKE_INPUT=this.value" onchange="evaluarBoletaBackend()">
-              <input id="tk-notas-in" type="text" placeholder="Nota opcional..." value="${esc(NOTAS_INPUT)}" style="flex:1;min-width:0"
-                     oninput="NOTAS_INPUT=this.value">
+              <input id="tk-notas-in" type="text" placeholder="Nombre o nota del ticket (opc.)" value="${esc(NOTAS_INPUT)}" style="flex:1;min-width:0"
+                     oninput="NOTAS_INPUT=this.value;_guardarBorradorBoleta()">
+              <input id="tk-stake-in" type="number" step="any" min="0" placeholder="Monto $" value="${esc(STAKE_INPUT)}" style="width:86px"
+                     title="Monto opcional (déjalo vacío para solo seguimiento)"
+                     oninput="STAKE_INPUT=this.value;_guardarBorradorBoleta();const s=parseFloat(this.value)||0;const el=$('boleta-ret-lbl');if(el){el.innerHTML=s>0?('Retorno: <b class=\"pos\">'+fmtUsd(s*${cuotaMostrar})+'</b>'):'<span>Modo seguimiento</span>';}" onchange="evaluarBoletaBackend()">
             </div>
-            ${TICKET_EVAL?.errores?.length ? `<div class="alert alert-err" style="padding:6px 9px;font-size:11.5px">${esc(TICKET_EVAL.errores[0])}</div>` : ""}
+            ${TICKET_EVAL?.errores?.length ? `<div class="alert alert-warn" style="padding:6px 9px;font-size:11.5px">${esc(TICKET_EVAL.errores[0])}</div>` : ""}
             <button class="btn btn-acc btn-sm" style="width:100%;justify-content:center" onclick="validarBoletaConIA()">🔍 Validar Boleta con IA</button>
             <div style="display:flex;gap:6px">
-              <button class="btn btn-ok" style="flex:1;justify-content:center" onclick="guardarBoletaEnHistorial(this)">💾 Guardar en Historial</button>
-              <button class="btn btn-ghost btn-sm" onclick="CARRITO_SELS.clear();TICKET_EVAL=null;renderBoleta();renderVistaActual()">Limpiar</button>
+              <button class="btn btn-ok" style="flex:1;justify-content:center" onclick="guardarBoletaEnHistorial(this)">💾 Guardar Ticket</button>
+              <button class="btn btn-ghost btn-sm" onclick="limpiarBoleta()">Limpiar</button>
             </div>
           </div>
         ` : `
           <div class="card-pad" style="text-align:center">
-            <div class="mut" style="font-size:12px;margin-bottom:6px">Pulsa <b>+</b> en cualquier partido o pick para armar una apuesta <b>simple (1)</b> o <b>combinada (2+)</b>.</div>
-            <div class="mut" style="font-size:11px">Todo lo que guardes aparece al instante en <b>Historial</b> y se liquida automáticamente al terminar cada partido.</div>
+            <div class="mut" style="font-size:12px;margin-bottom:6px">Pulsa <b>+</b> en cualquier partido o pick para armar tu <b>simple (1)</b> o <b>combinada (2+)</b> a tu gusto.</div>
+            <div class="mut" style="font-size:11px">Puedes combinar partidos de distintos días, guardar sin límites y seguir cada resultado automáticamente en <b>Historial</b>.</div>
           </div>
         `}
       `;
@@ -3147,8 +3214,9 @@
       CARRITO_SELS.clear();
       for (const pt of comb.piernas) {
         const found = _buscarSeleccion(pt.partido, pt.mercado, pt.seleccion);
-        if (found) CARRITO_SELS.set(_keySel(pt.partido, found.s.tipo, found.s.seleccion), found);
+        if (found) CARRITO_SELS.set(_keySel(pt.partido, found.s.tipo, found.s.seleccion, found.g.fecha), found);
       }
+      _guardarBorradorBoleta();
       renderBoleta();
       renderVistaActual();
       renderChatFlotante();
@@ -3164,7 +3232,8 @@
       }
       const found = _buscarSeleccion(partidoNuevo, mercadoNuevo, selNueva);
       if (found) {
-        CARRITO_SELS.set(_keySel(partidoNuevo, found.s.tipo, found.s.seleccion), found);
+        CARRITO_SELS.set(_keySel(partidoNuevo, found.s.tipo, found.s.seleccion, found.g.fecha), found);
+        _guardarBorradorBoleta();
         renderBoleta();
         renderVistaActual();
         renderChatFlotante();
@@ -3740,17 +3809,26 @@
         : grpTodos.filter(g => String(g.fecha || "") === fechaModAct);
       const grp = new Map(grpOrdenado.map(g => [`${g.fecha}|${g.partido}`, g]));
 
+      const tkGan = tkRes.ganadas ?? 0;
+      const tkPer = tkRes.perdidas ?? 0;
+      const tkPen = tkRes.pendientes ?? 0;
+      const tkAc = tkRes.tasa_acierto != null ? tkRes.tasa_acierto : ((tkGan + tkPer) > 0 ? tkGan / (tkGan + tkPer) : null);
+      const tkConMonto = tkRes.con_monto ?? tks.filter(x => Number(x.stake || 0) > 0).length;
+      const tksFiltrados = HIST_TK_FILTRO === "TODOS"
+        ? tks
+        : tks.filter(t => String(t.resultado || "PENDIENTE").toUpperCase() === HIST_TK_FILTRO);
+
       $("main-stage").innerHTML = `
         <div class="kpi-row">
           <div class="kpi-box">
-            <div class="k-l">Mis Jugadas / Tickets</div>
+            <div class="k-l">Mis Tickets</div>
             <div class="k-v">${tkRes.total ?? tks.length}</div>
-            <div class="k-s">${tkRes.ganadas ?? 0}G · ${tkRes.perdidas ?? 0}P · ${tkRes.pendientes ?? 0} Pend.</div>
+            <div class="k-s">${tkGan}G · ${tkPer}P · ${tkPen} Pend.</div>
           </div>
           <div class="kpi-box">
-            <div class="k-l">Beneficio Tickets</div>
-            <div class="k-v ${(tkRes.beneficio ?? 0) >= 0 ? "pos" : "neg"}">${fmtUsd(tkRes.beneficio ?? 0)}</div>
-            <div class="k-s">Simples y combinadas</div>
+            <div class="k-l">Acierto Tickets</div>
+            <div class="k-v ${tkAc != null ? (tkAc >= 0.5 ? "pos" : "neg") : ""}">${tkAc != null ? (Number(tkAc) * 100).toFixed(1) + "%" : "—"}</div>
+            <div class="k-s">${tkConMonto > 0 ? `Balance: ${Number(tkRes.beneficio || 0) >= 0 ? "+" : ""}${fmtUsd(tkRes.beneficio || 0)}` : "Seguimiento automático"}</div>
           </div>
           <div class="kpi-box">
             <div class="k-l">Modelo (Liquidados)</div>
@@ -3765,7 +3843,7 @@
         </div>
 
         <div class="mkt-bar">
-          <button class="mkt-tab ${HIST_TAB==="mis_apuestas"?"on":""}" onclick="HIST_TAB='mis_apuestas';renderHistorialUnificado()">📌 Mis Apuestas y Tickets (${tks.length})</button>
+          <button class="mkt-tab ${HIST_TAB==="mis_apuestas"?"on":""}" onclick="HIST_TAB='mis_apuestas';renderHistorialUnificado()">🎟️ Mis Tickets (${tks.length})</button>
           <button class="mkt-tab ${HIST_TAB==="agente_ia"?"on":""}" onclick="HIST_TAB='agente_ia';renderHistorialUnificado()">🤖 Agente IA (${agPicks.length})</button>
           <button class="mkt-tab ${HIST_TAB==="modelo"?"on":""}" onclick="HIST_TAB='modelo';renderHistorialUnificado()">⚖️ Resultados del Modelo (${grp.size} partidos)</button>
           <button class="mkt-tab ${HIST_TAB==="mercados"?"on":""}" onclick="HIST_TAB='mercados';renderHistorialUnificado()">📊 Rendimiento por Mercado</button>
@@ -3773,43 +3851,84 @@
 
         ${HIST_TAB === "mis_apuestas" ? `
           <div class="card">
-            <div class="card-hdr">
-              <h3>📌 Mis Apuestas y Tickets Guardados (${tks.length})</h3>
-              <span class="tag ok">Liquidación automática</span>
+            <div class="card-hdr" style="flex-wrap:wrap;gap:8px">
+              <h3>🎟️ Mis Tickets y Seguimiento (${tksFiltrados.length})</h3>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+                ${[
+                  ["TODOS", `Todos (${tks.length})`],
+                  ["PENDIENTE", `Pendientes (${tkPen})`],
+                  ["GANADA", `Ganados (${tkGan})`],
+                  ["PERDIDA", `Perdidos (${tkPer})`],
+                ].map(([fId, fLbl]) => `
+                  <button class="btn btn-xs ${HIST_TK_FILTRO === fId ? "btn-ok" : "btn-ghost"}" onclick="HIST_TK_FILTRO='${fId}';renderHistorialUnificado()">${fLbl}</button>
+                `).join("")}
+              </div>
             </div>
             <div class="card-pad" style="display:flex;flex-direction:column;gap:10px">
-              ${tks.length ? tks.map(t => {
+              ${tksFiltrados.length ? tksFiltrados.map(t => {
                 const patas = t.piernas_estado || t.patas || [];
                 const tipoT = patas.length === 1 ? "SIMPLE" : `COMBINADA (${patas.length})`;
+                const stkT = Number(t.stake || 0);
+                const nGanP = patas.filter(p => ["GANADA", "MEDIA_GANADA"].includes(String(p.estado_liquidacion || "").toUpperCase())).length;
+                const nPerP = patas.filter(p => ["PERDIDA", "MEDIA_PERDIDA"].includes(String(p.estado_liquidacion || "").toUpperCase())).length;
+                const nPushP = patas.filter(p => ["PUSH", "ANULADA"].includes(String(p.estado_liquidacion || "").toUpperCase())).length;
+                const nPenP = Math.max(0, patas.length - nGanP - nPerP - nPushP);
+                const pctAv = patas.length ? Math.round(((nGanP + nPushP) / patas.length) * 100) : 0;
+                const barCol = nPerP > 0 ? "var(--bad)" : (nPenP === 0 && nGanP > 0 ? "var(--ok)" : "var(--acc)");
+                const progLbl = nPerP > 0
+                  ? `${nGanP}/${patas.length} acertadas · ${nPerP} fallada${nPenP ? ` · ${nPenP} pend.` : ""}`
+                  : (nPenP === 0 ? `${nGanP}/${patas.length} acertadas` : `${nGanP}/${patas.length} acertadas · ${nPenP} pendiente${nPenP > 1 ? "s" : ""}`);
+                const fechasP = new Set(patas.map(p => p.fecha).filter(Boolean));
+                const multiF = fechasP.size > 1;
                 return `
                   <div style="background:var(--bg-elev);border:1px solid var(--brd);border-radius:10px;padding:12px">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-                      <div>
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                         <span class="tag info">${tipoT} #${t.id}</span>
-                        <span class="mut" style="margin-left:8px;font-size:12px">📅 ${esc(t.fecha)} · Monto <b>${fmtUsd(t.stake)}</b> · Cuota <b>@${Number(t.cuota_total).toFixed(2)}</b></span>
+                        ${t.notas ? `<b style="color:#fff;font-size:13px">${esc(t.notas)}</b>` : ""}
+                        <span class="mut" style="font-size:12px">📅 ${esc(t.fecha)} · Cuota <b>@${Number(t.cuota_total).toFixed(2)}</b> · ${stkT > 0 ? `Monto <b>${fmtUsd(stkT)}</b>` : `<span>Solo seguimiento</span>`}</span>
                       </div>
                       <div style="display:flex;align-items:center;gap:6px">
                         ${badgeRes(t.resultado)}
-                        ${t.beneficio ? `<span class="${Number(t.beneficio)>=0?"pos":"neg"}">${Number(t.beneficio)>=0?"+":""}${fmtUsd(t.beneficio)}</span>` : ""}
+                        ${stkT > 0 && t.beneficio ? `<span class="${Number(t.beneficio)>=0?"pos":"neg"}" style="font-weight:700">${Number(t.beneficio)>=0?"+":""}${fmtUsd(t.beneficio)}</span>` : ""}
                       </div>
                     </div>
+                    ${patas.length > 1 ? `
+                      <div style="margin-bottom:8px">
+                        <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px" class="mut">
+                          <span>Progreso del ticket</span>
+                          <b style="color:#cbd5e1">${progLbl}</b>
+                        </div>
+                        <div style="height:5px;background:rgba(148,163,184,.16);border-radius:999px;overflow:hidden">
+                          <div style="height:100%;width:${nPerP > 0 ? 100 : pctAv}%;background:${barCol};transition:width .3s"></div>
+                        </div>
+                      </div>
+                    ` : ""}
                     <div style="display:flex;flex-direction:column;gap:4px">
-                      ${patas.map(pt => `
+                      ${patas.map(pt => {
+                        const estP = String(pt.estado_liquidacion || "PENDIENTE").toUpperCase();
+                        return `
                         <div class="leg-row">
-                          <div><b>${esc(nombrePartido(pt))}</b> · <span style="color:#fff">${esc(fmtSeleccionLimpia(pt.mercado, pt.seleccion))}</span> <span class="mut">(${esc(fmtMercadoTag(pt.mercado))})</span></div>
+                          <div>
+                            ${multiF && pt.fecha ? `<span class="mut" style="font-size:10.5px;margin-right:4px">${esc(pt.fecha.slice(5))}</span>` : ""}
+                            <b>${esc(nombrePartido(pt))}</b>
+                            ${pt.marcador ? `<span class="tag mut" style="margin-left:5px;font-size:10.5px">⚽ ${esc(pt.marcador)}</span>` : ""}
+                            · <span style="color:#fff">${esc(fmtSeleccionLimpia(pt.mercado, pt.seleccion))}</span>
+                            <span class="mut">(${esc(fmtMercadoTag(pt.mercado))})</span>
+                          </div>
                           <div style="display:flex;align-items:center;gap:6px">
                             <b>@${fmtCuota(pt.cuota)}</b>
-                            ${pt.estado_liquidacion ? badgeRes(pt.estado_liquidacion) : ""}
+                            ${badgeRes(estP)}
                           </div>
-                        </div>`).join("")}
+                        </div>`;
+                      }).join("")}
                     </div>
-                    ${t.notas ? `<div class="mut" style="font-size:11.5px;margin-top:6px">📝 ${esc(t.notas)}</div>` : ""}
                     <div style="display:flex;gap:6px;margin-top:8px;justify-content:flex-end">
                       <button class="btn btn-xs btn-ghost" onclick="eliminarTicket(${t.id})">🗑 Eliminar</button>
                     </div>
                   </div>`;
               }).join("") : `
-                <div class="alert alert-warn">Todavía no has guardado ninguna apuesta o ticket. Pulsa <b>+</b> en cualquier partido y luego <b>Guardar en Historial</b> en tu boleta derecha.</div>
+                <div class="alert alert-warn">${tks.length ? "No hay tickets con este filtro." : "Todavía no has guardado ningún ticket. Pulsa <b>+</b> en cualquier partido y luego <b>Guardar Ticket</b> en Mi Boleta."}</div>
               `}
             </div>
           </div>
@@ -4090,7 +4209,7 @@
       const planLbl = esAdm ? "ADMIN" : String(CURRENT_USER.subscription?.plan_code || "BASICO").toUpperCase();
       pill.innerHTML = `
         <span class="tag ${esAdm ? "purp" : "ok"}" style="font-size:11px">${esc(planLbl)}</span>
-        <button class="btn btn-xs btn-ghost" onclick="abrirModalCuenta()" title="Mi cuenta, suscripción y banca">${esc(CURRENT_USER.nombre)} · ${fmtUsd(CURRENT_USER.bankroll)}</button>
+        <button class="btn btn-xs btn-ghost" onclick="abrirModalCuenta()" title="Mi cuenta y suscripción">👤 ${esc(CURRENT_USER.nombre)}</button>
         ${esAdm ? `<button class="btn btn-xs btn-acc" onclick="irVista('admin')">🛡️ Admin</button>` : ""}
         <button class="btn btn-xs btn-ghost" onclick="cerrarSesion()" title="Cerrar sesión">Salir</button>
       `;
@@ -4191,10 +4310,7 @@
                 <label style="font-size:12px">Correo<input id="in-reg-email" type="email" required class="search-box" style="width:100%;margin-top:4px" placeholder="tu@correo.com"></label>
                 <label style="font-size:12px">Teléfono / WhatsApp<input id="in-reg-tel" type="text" class="search-box" style="width:100%;margin-top:4px" placeholder="0414..."></label>
               </div>
-              <div class="split-2">
-                <label style="font-size:12px">Contraseña (mín. 8)<input id="in-reg-pass" type="password" required minlength="8" class="search-box" style="width:100%;margin-top:4px"></label>
-                <label style="font-size:12px">Banca inicial ($)<input id="in-reg-banca" type="number" min="1" step="0.01" value="100" class="search-box" style="width:100%;margin-top:4px"></label>
-              </div>
+              <label style="font-size:12px">Contraseña (mín. 8)<input id="in-reg-pass" type="password" required minlength="8" class="search-box" style="width:100%;margin-top:4px"></label>
               <label style="font-size:12px">Plan solicitado
                 <select id="in-reg-plan" class="search-box" style="width:100%;margin-top:4px">
                   ${planes.map(p => `<option value="${esc(p.code)}">${esc(_etiquetaPlanResumen(p))}</option>`).join("")}
@@ -4358,7 +4474,6 @@
             email: $("in-reg-email").value,
             telefono: $("in-reg-tel").value,
             password: $("in-reg-pass").value,
-            bankroll: parseFloat($("in-reg-banca").value || "100"),
             plan_solicitado: $("in-reg-plan").value,
             referral_code: refIn,
           }),
@@ -4444,6 +4559,8 @@
       CURRENT_USER = null;
       CHAT_OPEN = false; CHAT_MESSAGES = []; CHAT_SESSIONS = []; CHAT_SESSION_ID = null;
       JORNADA = null; HIST = null; CENTRO = null;
+      CARRITO_SELS.clear(); TICKET_EVAL = null; STAKE_INPUT = ""; NOTAS_INPUT = "";
+      try { localStorage.removeItem("fpl_boleta_draft_v1"); } catch (_) {}
       renderHeaderUsuario();
       renderChatFlotante();
       await cargarPlanesYMisPagos();
@@ -4533,15 +4650,9 @@
           </div>
         </div>
 
-        <form onsubmit="event.preventDefault();guardarMiBanca()" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
-          <label style="font-size:12px">Mi Banca Personal ($ USD) — Solo afecta tu cálculo Kelly y tu límite diario del 5%
-            <input id="inp-mi-banca" type="number" min="1" max="1000000" step="0.01" value="${Number(CURRENT_USER.bankroll || 100).toFixed(2)}" class="search-box" style="width:100%;margin-top:4px">
-          </label>
-          <div style="display:flex;gap:8px">
-            <button type="submit" class="btn btn-ok" style="flex:1;justify-content:center">💾 Actualizar mi banca</button>
-            <button type="button" class="btn btn-acc" onclick="ACCOUNT_SHOW_RENEW=!ACCOUNT_SHOW_RENEW;renderModalCuenta()">🔄 ${ACCOUNT_SHOW_RENEW ? "Ocultar" : "Renovar / Cambiar Plan"}</button>
-          </div>
-        </form>
+        <div style="display:flex;gap:8px;margin-bottom:12px">
+          <button type="button" class="btn btn-acc" style="flex:1;justify-content:center" onclick="ACCOUNT_SHOW_RENEW=!ACCOUNT_SHOW_RENEW;renderModalCuenta()">🔄 ${ACCOUNT_SHOW_RENEW ? "Ocultar renovación" : "Renovar / Cambiar Plan"}</button>
+        </div>
 
         ${ACCOUNT_SHOW_RENEW && planes.length ? `
           <div style="border-top:1px solid var(--brd);padding-top:10px;margin-bottom:8px">
@@ -4577,25 +4688,6 @@
         ` : ""}
         <div class="mut" style="font-size:11.5px">Add-ons activos: ${(sub.addons || []).length ? esc(sub.addons.join(", ")) : "Ninguno"}</div>
       `;
-    }
-
-    async function guardarMiBanca() {
-      const val = parseFloat($("inp-mi-banca").value);
-      try {
-        await apiJson("/api/user/banca", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ bankroll: val, confirmado: true }),
-        });
-        CURRENT_USER.bankroll = val;
-        $("account-modal").classList.add("hide");
-        $("account-modal").style.display = "none";
-        renderHeaderUsuario();
-        await cargarTodo(false);
-        mostrarBanner("alert-ok", `Tu banca personal se actualizó a ${fmtUsd(val)}.`);
-      } catch (e) {
-        mostrarBanner("alert-err", mensajeAmigableError(e, "No pudimos actualizar tu banca en este momento.", "USER_BANCA_ERROR"));
-      }
     }
 
     async function cargarDatosAdmin() {
