@@ -7,9 +7,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient
 
+import auth_service as AUTH
 import centro_pronosticos as CP
 import historial as H
 import server as S
+
+
+def _auth_client() -> TestClient:
+    H.migrar_esquema(H.DB)
+    try:
+        usr = AUTH.registrar_usuario(
+            email="test_admin_b73@parley.local",
+            nombre="Admin B73",
+            password="TestPassword123",
+            role="admin",
+            status="ACTIVE",
+        )
+    except ValueError:
+        with H._conn() as c:
+            r = c.execute("SELECT id FROM users WHERE email='test_admin_b73@parley.local'").fetchone()
+            usr = AUTH.obtener_usuario_completo(int(r["id"]))
+    tok = AUTH.crear_access_token(usr)
+    return TestClient(S.app, headers={"Authorization": f"Bearer {tok}"})
 
 
 def _l5_local():
@@ -139,49 +158,63 @@ def test_01_analisis_previo_completo_incompleto_y_condicion():
 
 def test_02_pick_duro_multimercado_y_exclusiones():
     """Pick Duro: individual, multimercado (1X2/BTTS/Over), rechaza sintéticas, obsoletas y EV negativo."""
-    cp = CP.construir_centro_pronosticos(_jornada_b73(), {"exposicion_disponible": 5.0})
-    cards = {c["partido"]: c for c in cp["partidos_cards"]}
+    with tempfile.TemporaryDirectory() as tmp:
+        orig_db, orig_bkp = H.DB, H.BACKUPS
+        try:
+            H.DB = Path(tmp) / "b73_pd.db"
+            H.BACKUPS = Path(tmp) / "backups"
+            cp = CP.construir_centro_pronosticos(_jornada_b73(), {"exposicion_disponible": 5.0})
+            cards = {c["partido"]: c for c in cp["partidos_cards"]}
 
-    # En RMA vs PSV elige 1X2 (Real Madrid) sobre Over 2.5 por mejor combinación prob/EV/coherencia -> sin sesgo a Over
-    pd_rma = cards["RMA vs PSV"]["pick_duro"]
-    assert pd_rma["disponible"] is True
-    assert pd_rma["mercado"] == "1X2"
-    assert pd_rma["confianza_nivel"] in ("ALTA", "MEDIA", "MODERADA")
+            # En RMA vs PSV elige 1X2 (Real Madrid) sobre Over 2.5 por mejor combinación prob/EV/coherencia -> sin sesgo a Over
+            pd_rma = cards["RMA vs PSV"]["pick_duro"]
+            assert pd_rma["disponible"] is True
+            assert pd_rma["mercado"] == "1X2"
+            assert pd_rma["confianza_nivel"] in ("ALTA", "MEDIA", "MODERADA")
 
-    # En GET vs CAD con cuota directa y EV negativo: se entrega como mejor candidata disponible (sin desaparecer), pero marcada es_valor_positivo=False
-    pd_get = cards["GET vs CAD"]["pick_duro"]
-    assert pd_get["disponible"] is True
-    assert pd_get["es_valor_positivo"] is False
-    assert pd_get["mercado"] == "1X2"
+            # En GET vs CAD con cuota directa y EV negativo: se entrega como mejor candidata disponible (sin desaparecer), pero marcada es_valor_positivo=False
+            pd_get = cards["GET vs CAD"]["pick_duro"]
+            assert pd_get["disponible"] is True
+            assert pd_get["es_valor_positivo"] is False
+            assert pd_get["mercado"] == "1X2"
+        finally:
+            H.DB, H.BACKUPS = orig_db, orig_bkp
 
 
 def test_03_combinadas_diferenciadas_correlacion_y_sin_inventar():
     """Combinada 1 y Combinada 2 diferenciadas, prob conjunta correcta, correlación 0 y sin inventar piernas."""
-    cp = CP.construir_centro_pronosticos(_jornada_b73(), {"exposicion_disponible": 5.0})
-    c1, c2 = cp["combinada_1"], cp["combinada_2"]
+    with tempfile.TemporaryDirectory() as tmp:
+        orig_db, orig_bkp = H.DB, H.BACKUPS
+        try:
+            H.DB = Path(tmp) / "b73_comb.db"
+            H.BACKUPS = Path(tmp) / "backups"
+            cp = CP.construir_centro_pronosticos(_jornada_b73(), {"exposicion_disponible": 5.0})
+            c1, c2 = cp["combinada_1"], cp["combinada_2"]
 
-    assert c1["disponible"] is True and c2["disponible"] is True
-    assert len({p["partido"] for p in c1["piernas"]}) == len(c1["piernas"])
-    assert len({p["partido"] for p in c2["piernas"]}) == len(c2["piernas"])
+            assert c1["disponible"] is True and c2["disponible"] is True
+            assert len({p["partido"] for p in c1["piernas"]}) == len(c1["piernas"])
+            assert len({p["partido"] for p in c2["piernas"]}) == len(c2["piernas"])
 
-    # Probabilidad conjunta = producto de probabilidades independientes
-    prod_p = 1.0
-    prod_q = 1.0
-    for pt in c1["piernas"]:
-        prod_p *= pt["probabilidad"]
-        prod_q *= pt["cuota_ejecutable"]
-    assert c1["probabilidad_conjunta"] == round(prod_p, 4)
-    assert c1["cuota_total"] == round(prod_q, 2)
+            # Probabilidad conjunta = producto de probabilidades independientes
+            prod_p = 1.0
+            prod_q = 1.0
+            for pt in c1["piernas"]:
+                prod_p *= pt["probabilidad"]
+                prod_q *= pt["cuota_ejecutable"]
+            assert c1["probabilidad_conjunta"] == round(prod_p, 4)
+            assert c1["cuota_total"] == round(prod_q, 2)
 
-    # Combinada 2 tiene un planteamiento distinto a Combinada 1
-    k1 = {(p["partido"], p["mercado"]) for p in c1["piernas"]}
-    k2 = {(p["partido"], p["mercado"]) for p in c2["piernas"]}
-    assert k1 != k2
+            # Combinada 2 tiene un planteamiento distinto a Combinada 1
+            k1 = {(p["partido"], p["mercado"]) for p in c1["piernas"]}
+            k2 = {(p["partido"], p["mercado"]) for p in c2["piernas"]}
+            assert k1 != k2
 
-    # Si solo hay 1 partido con selecciones válidas -> NO inventa piernas
-    cp_1 = CP.construir_centro_pronosticos(_jornada_b73()[:1], {"exposicion_disponible": 5.0})
-    assert cp_1["combinada_1"]["disponible"] is False
-    assert cp_1["combinada_2"]["disponible"] is False
+            # Si solo hay 1 partido con selecciones válidas -> NO inventa piernas
+            cp_1 = CP.construir_centro_pronosticos(_jornada_b73()[:1], {"exposicion_disponible": 5.0})
+            assert cp_1["combinada_1"]["disponible"] is False
+            assert cp_1["combinada_2"]["disponible"] is False
+        finally:
+            H.DB, H.BACKUPS = orig_db, orig_bkp
 
 
 def test_04_estadisticas_independientes_e_integracion_constructor():
@@ -199,7 +232,7 @@ def test_04_estadisticas_independientes_e_integracion_constructor():
                 "bankroll": 100.0,
             }
             S._correr = lambda f, bankroll=None: S.CACHE["2026-11-24"]
-            client = TestClient(S.app)
+            client = _auth_client()
 
             html = client.get("/").text
             for sec in ("Universo Analítico", "Liquidados", "Módulo CLV", "Observación Operativa", "COMBINADA 1", "COMBINADA 2", "PICK DURO"):

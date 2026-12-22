@@ -3425,6 +3425,8 @@ def obtener_bajas_y_alineaciones_partido(liga: str, game_id: str, ttl: int = 180
                 return out
             sm = json.loads(p.read_text(encoding="utf-8"))
         else:
+            if time.monotonic() < _ESPN_BLOCKED_UNTIL:
+                return out
             sm = http(url, ttl=ttl)
     except Exception:
         return out
@@ -3479,6 +3481,8 @@ def obtener_bajas_y_alineaciones_partido(liga: str, game_id: str, ttl: int = 180
 
 def obtener_bajas_jornada(partidos_cards: list[dict], max_workers: int = 6) -> dict[str, dict]:
     """Consulta en paralelo y con TTL adaptativo (15m / 5m / 3m antes del inicio; congelado a T-30m) bajas y alineaciones."""
+    if time.monotonic() < _ESPN_BLOCKED_UNTIL:
+        return {}
     now = _ahora_utc()
     pares = []
     for c in partidos_cards or []:

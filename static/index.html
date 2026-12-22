@@ -771,7 +771,8 @@
     let CHAT_OPEN = false;
     let CHAT_SESSIONS = [], CHAT_SESSION_ID = null, CHAT_MESSAGES = [], CHAT_QUOTA = null, CHAT_LOADING = false, CHAT_INPUT = "";
     let MY_REFERRALS = null, ADMIN_REFERRALS = null, REF_CODE_URL = "", REF_VALIDACION = null, ACCOUNT_SHOW_RENEW = false;
-    let SSE_SRC = null, SSE_CONNECTED = false;
+    let SSE_SRC = null, SSE_CONNECTED = false, SSE_RETRY_MS = 2000, SSE_RETRY_TIMER = null;
+    let AGENTE_JOB_ID = null;
 
     function teamLogoHtml(team, sz = 15) {
       if (!team) return "";
@@ -1172,11 +1173,16 @@
         $("srv-estado").className = "tag ok";
         $("srv-estado").textContent = `● EN LÍNEA · ${hh}`;
         if (refrescar && !silencioso) mostrarBanner("alert-ok", `Jornada ${j?.fecha || ""} y resultados sincronizados.`);
-        renderTodo();
-        if (VISTA === "res") cargarResultados();
-        else if (VISTA === "clasif") cargarClasificacion(LIGA_FILTRO === "TODAS" ? (CENTRO?.partidos_cards?.[0]?.liga || LIGAS_META[0]?.slug || "eng.1") : LIGA_FILTRO);
-        else if (VISTA === "agente" && !silencioso) consultarAgenteIA(false);
-        else if (VISTA === "partido" && DETALLE_ID && silencioso) abrirPartido(DETALLE_ID, false);
+        try {
+          renderTodo();
+          if (VISTA === "res") cargarResultados();
+          else if (VISTA === "clasif") cargarClasificacion(LIGA_FILTRO === "TODAS" ? (CENTRO?.partidos_cards?.[0]?.liga || LIGAS_META[0]?.slug || "eng.1") : LIGA_FILTRO);
+          else if (VISTA === "agente" && !silencioso) consultarAgenteIA(false);
+          else if (VISTA === "partido" && DETALLE_ID && silencioso) abrirPartido(DETALLE_ID, false);
+        } catch (renderErr) {
+          console.error("Error renderizando vista:", renderErr);
+          if (!silencioso) mostrarBanner("alert-warn", `Aviso visual en pantalla: ${renderErr.message}`);
+        }
       } catch (err) {
         if (!silencioso) {
           $("srv-estado").className = "tag bad";
@@ -1444,6 +1450,35 @@
       }
     }
 
+    function _finalizarJobAgente(res) {
+      if (res?.ok && res.bloque_global?.ok) {
+        AGENTE_DATA = { ...res.bloque_global, duracion_seg: res.duracion_seg, from_cache: res.from_cache };
+      } else {
+        AGENTE_DATA = res;
+      }
+      AGENTE_JOB_ID = null;
+      _detenerMonitorAgente();
+      AGENTE_LOADING = false;
+      AGENTE_USAR_CONSENSO = true;
+      renderSidebarLigas();
+      renderDestacado();
+      renderVistaActual();
+    }
+
+    async function _revisarJobAgenteActivo() {
+      if (!AGENTE_JOB_ID || !AGENTE_LOADING) return;
+      const jid = AGENTE_JOB_ID;
+      try {
+        const j = await apiJson(`/api/agente/job/${encodeURIComponent(jid)}`);
+        if (jid !== AGENTE_JOB_ID) return;
+        if (j?.status === "DONE") {
+          _finalizarJobAgente(j.result || { ok: false, motivo: "Respuesta vacía del Agente IA." });
+        } else if (j?.status === "ERROR") {
+          _finalizarJobAgente({ ok: false, motivo: j.error || "No se pudo completar el análisis." });
+        }
+      } catch (_) {}
+    }
+
     function _iniciarMonitorAgente() {
       _detenerMonitorAgente();
       AGENTE_START_MS = Date.now();
@@ -1464,7 +1499,8 @@
             _actualizarDomProgresoAgente();
           }
         } catch (e) {}
-      }, 750);
+        if (AGENTE_JOB_ID) await _revisarJobAgenteActivo();
+      }, 1100);
     }
 
     async function consultarAgenteIA(refrescar = false) {
@@ -1472,6 +1508,7 @@
       const f = $("fecha-sel").value || JORNADA?.fecha || "";
       const ligaObj = LIGA_FILTRO || "TODAS";
       AGENTE_LOADING = true;
+      AGENTE_JOB_ID = null;
       AGENTE_KEY_LAST = `${f}|${ligaObj}|${AGENTE_PERFIL}|${AGENTE_PROMPT}`;
       _iniciarMonitorAgente();
       renderVistaActual();
@@ -1487,22 +1524,16 @@
             instruccion: AGENTE_PROMPT,
             liga: ligaObj,
             refrescar,
+            asincrono: true,
           }),
         });
-        if (res?.ok && res.bloque_global?.ok) {
-          AGENTE_DATA = { ...res.bloque_global, duracion_seg: res.duracion_seg, from_cache: res.from_cache };
-        } else {
-          AGENTE_DATA = res;
+        if (res?.en_progreso && res?.job_id) {
+          AGENTE_JOB_ID = String(res.job_id);
+          return; // El monitor SSE + polling entregará el resultado final sin HTTP 504
         }
+        _finalizarJobAgente(res);
       } catch (err) {
-        AGENTE_DATA = { ok: false, motivo: err.message };
-      } finally {
-        _detenerMonitorAgente();
-        AGENTE_LOADING = false;
-        AGENTE_USAR_CONSENSO = true;
-        renderSidebarLigas();
-        renderDestacado();
-        renderVistaActual();
+        _finalizarJobAgente({ ok: false, motivo: err.message });
       }
     }
 
@@ -2263,8 +2294,8 @@
             <div class="card-pad" style="text-align:center;padding:34px 16px">
               <div style="font-size:24px;margin-bottom:6px">📅</div>
               ${cards.length === 0 ? `
-                <b>${BUSQ ? "No se encontraron partidos que coincidan con tu búsqueda." : (LIGA_FILTRO !== "TODAS" ? `No hay partidos programados de ${esc(ligaMeta(LIGA_FILTRO).nombre)} para esta fecha.` : "No hay partidos programados para esta fecha.")}</b>
-                <div class="mut" style="margin-top:4px;font-size:12px">${BUSQ ? "Borra el filtro de búsqueda para ver la jornada completa." : "Cambia de día en el calendario o selecciona \"Todas las ligas\"."}</div>
+                <b>${BUSQ_TXT ? "No se encontraron partidos que coincidan con tu búsqueda." : (LIGA_FILTRO !== "TODAS" ? `No hay partidos programados de ${esc(ligaMeta(LIGA_FILTRO).nombre)} para esta fecha.` : "No hay partidos programados para esta fecha.")}</b>
+                <div class="mut" style="margin-top:4px;font-size:12px">${BUSQ_TXT ? "Borra el filtro de búsqueda para ver la jornada completa." : "Cambia de día en el calendario o selecciona \"Todas las ligas\"."}</div>
               ` : `
                 <b>No hay partidos con cuota directa publicada para este mercado.</b>
                 <div class="mut" style="margin-top:4px;font-size:12px">Prueba otro mercado, cambia de día en el calendario o selecciona "Todas las ligas".</div>
@@ -3931,7 +3962,7 @@
         a.click();
         a.remove();
       } catch (err) {
-        mostrarBanner("alert-bad", `No se pudo descargar el Excel: ${err.message}`);
+        mostrarBanner("alert-err", `No se pudo descargar el Excel: ${err.message}`);
       }
     }
 
@@ -4068,7 +4099,7 @@
                   ${REF_VALIDACION?.valido ? `<span class="tag ok" style="margin-top:4px">🎁 Invitación de ${esc(REF_VALIDACION.referrer_nombre)} · ${Number(REF_VALIDACION.welcome_pct || 10)}% de rebaja</span>` : ""}
                 </div>
               </label>
-              <div class="alert warn" style="font-size:11.5px">ℹ️ Al registrarte tu cuenta quedará <b>en espera de aprobación</b> hasta que reportes tu pago y el administrador la active.</div>
+              <div class="alert alert-warn" style="font-size:11.5px">ℹ️ Al registrarte tu cuenta quedará <b>en espera de aprobación</b> hasta que reportes tu pago y el administrador la active.</div>
               <button id="btn-reg-sub" type="submit" class="btn btn-ok" style="justify-content:center;padding:9px">Registrarme y continuar</button>
             </form>
           `}
@@ -4099,7 +4130,7 @@
           </div>
           <button class="btn btn-xs btn-ghost" onclick="cerrarSesion()">Cerrar sesión</button>
         </div>
-        <div class="alert ${st === "PENDING_APPROVAL" ? "warn" : "bad"}" style="margin-bottom:12px;font-size:12px">${desc}</div>
+        <div class="alert ${st === "PENDING_APPROVAL" ? "alert-warn" : "alert-err"}" style="margin-bottom:12px;font-size:12px">${desc}</div>
         <div id="pay-msg" class="hide" style="margin-bottom:10px"></div>
 
         <form onsubmit="event.preventDefault();enviarReportePago()" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
@@ -4199,7 +4230,7 @@
           mostrarAuthGate();
         }
       } catch (e) {
-        if (msg) { msg.className = "alert bad"; msg.textContent = e.message; }
+        if (msg) { msg.className = "alert alert-err"; msg.textContent = e.message; }
       }
     }
 
@@ -4237,11 +4268,11 @@
           await cargarPlanesYMisPagos();
           renderAuthGate();
         } else if (msg) {
-          msg.className = "alert ok";
+          msg.className = "alert alert-ok";
           msg.textContent = d.message || "Registro exitoso.";
         }
       } catch (e) {
-        if (msg) { msg.className = "alert bad"; msg.textContent = e.message; }
+        if (msg) { msg.className = "alert alert-err"; msg.textContent = e.message; }
       }
     }
 
@@ -4272,10 +4303,10 @@
           mostrarBanner("alert-ok", "✅ Renovación / cambio de plan reportado. El administrador lo revisará pronto.");
         } else {
           const m2 = $("pay-msg");
-          if (m2) { m2.className = "alert ok"; m2.textContent = "✅ Pago reportado. El administrador lo revisará para activar tu cuenta."; }
+          if (m2) { m2.className = "alert alert-ok"; m2.textContent = "✅ Pago reportado. El administrador lo revisará para activar tu cuenta."; }
         }
       } catch (e) {
-        if (msg) { msg.className = "alert bad"; msg.textContent = e.message; }
+        if (msg) { msg.className = "alert alert-err"; msg.textContent = e.message; }
       }
     }
 
@@ -4446,7 +4477,7 @@
         await cargarTodo(false);
         mostrarBanner("alert-ok", `Tu banca personal se actualizó a ${fmtUsd(val)}.`);
       } catch (e) {
-        mostrarBanner("alert-bad", e.message);
+        mostrarBanner("alert-err", e.message);
       }
     }
 
@@ -4468,7 +4499,7 @@
         if (plans) BILLING_PLANS = plans;
         if (refs) ADMIN_REFERRALS = refs;
       } catch (e) {
-        mostrarBanner("alert-bad", `Error cargando panel admin: ${e.message}`);
+        mostrarBanner("alert-err", `Error cargando panel admin: ${e.message}`);
       }
       renderAdminPanel();
     }
@@ -4486,7 +4517,7 @@
         });
         mostrarBanner("alert-ok", "Configuración de rebajas por referidos actualizada.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-bad", e.message); }
+      } catch (e) { mostrarBanner("alert-err", e.message); }
     }
 
     async function adminGuardarPlan(code) {
@@ -4514,7 +4545,7 @@
         await cargarDatosAdmin();
         await cargarConfigLigas();
         renderSidebarLigas();
-      } catch (e) { mostrarBanner("alert-bad", e.message); }
+      } catch (e) { mostrarBanner("alert-err", e.message); }
     }
 
     function renderAdminPanel() {
@@ -4681,7 +4712,7 @@
         });
         mostrarBanner("alert-ok", aprobar ? "Pago aprobado y suscripción activada." : "Pago rechazado.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-bad", e.message); }
+      } catch (e) { mostrarBanner("alert-err", e.message); }
     }
 
     async function adminActivarUsuario(uid, planActual) {
@@ -4696,7 +4727,7 @@
         });
         mostrarBanner("alert-ok", "Suscripción activada/renovada.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-bad", e.message); }
+      } catch (e) { mostrarBanner("alert-err", e.message); }
     }
 
     async function adminCreditosUsuario(uid) {
@@ -4710,7 +4741,7 @@
         });
         mostrarBanner("alert-ok", "Créditos IA actualizados.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-bad", e.message); }
+      } catch (e) { mostrarBanner("alert-err", e.message); }
     }
 
     async function adminExpirarUsuario(uid) {
@@ -4719,7 +4750,7 @@
         await apiJson(`/api/admin/users/${uid}/expire`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
         mostrarBanner("alert-ok", "Acceso retirado por atraso/mora.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-bad", e.message); }
+      } catch (e) { mostrarBanner("alert-err", e.message); }
     }
 
     async function adminSuspenderUsuario(uid) {
@@ -4728,7 +4759,7 @@
         await apiJson(`/api/admin/users/${uid}/suspend`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
         mostrarBanner("alert-ok", "Cuenta suspendida.");
         await cargarDatosAdmin();
-      } catch (e) { mostrarBanner("alert-bad", e.message); }
+      } catch (e) { mostrarBanner("alert-err", e.message); }
     }
 
     async function verificarSesionInicial(cargarAppSiOk = true) {
@@ -4775,17 +4806,38 @@
       } catch (_) {}
     }
 
+    function _programarReconexionSSE() {
+      if (SSE_RETRY_TIMER) return;
+      const espera = SSE_RETRY_MS;
+      SSE_RETRY_MS = Math.min(25000, Math.round(SSE_RETRY_MS * 2));
+      SSE_RETRY_TIMER = setTimeout(() => {
+        SSE_RETRY_TIMER = null;
+        if (!SSE_CONNECTED) conectarSyncSSE();
+      }, espera);
+    }
+
     function conectarSyncSSE() {
       if (typeof EventSource === "undefined") return;
+      if (SSE_RETRY_TIMER) { clearTimeout(SSE_RETRY_TIMER); SSE_RETRY_TIMER = null; }
       try { if (SSE_SRC) SSE_SRC.close(); } catch (_) {}
       try {
         SSE_SRC = new EventSource("/api/sync/stream");
         SSE_SRC.addEventListener("connected", (ev) => {
+          const eraReconexion = SSE_RETRY_MS > 2000;
           SSE_CONNECTED = true;
+          SSE_RETRY_MS = 2000;
           try {
             const d = JSON.parse(ev.data || "{}");
-            if (d.data_version != null) LAST_DATA_VERSION = d.data_version;
+            if (d.data_version != null) {
+              if (LAST_DATA_VERSION != null && d.data_version !== LAST_DATA_VERSION && CURRENT_USER?.acceso_activo) {
+                LAST_DATA_VERSION = d.data_version;
+                cargarTodo(false, true);
+              } else {
+                LAST_DATA_VERSION = d.data_version;
+              }
+            }
           } catch (_) {}
+          if (eraReconexion && CURRENT_USER?.acceso_activo) verificarVersionSync();
         });
         const onDataPush = (ev) => {
           if (!CURRENT_USER?.acceso_activo || BUSY || AGENTE_LOADING) return;
@@ -4798,6 +4850,14 @@
         };
         SSE_SRC.addEventListener("jornada_update", onDataPush);
         SSE_SRC.addEventListener("agente_update", onDataPush);
+        SSE_SRC.addEventListener("agente_job_done", (ev) => {
+          try {
+            const d = JSON.parse(ev.data || "{}");
+            if (AGENTE_JOB_ID && d.job_id && String(d.job_id) === String(AGENTE_JOB_ID)) {
+              _revisarJobAgenteActivo();
+            }
+          } catch (_) {}
+        });
         SSE_SRC.addEventListener("sync_status", (ev) => {
           try {
             const d = JSON.parse(ev.data || "{}");
@@ -4832,9 +4892,13 @@
         });
         SSE_SRC.onerror = () => {
           SSE_CONNECTED = false;
+          if (!SSE_SRC || SSE_SRC.readyState === EventSource.CLOSED) {
+            _programarReconexionSSE();
+          }
         };
       } catch (_) {
         SSE_CONNECTED = false;
+        _programarReconexionSSE();
       }
     }
 

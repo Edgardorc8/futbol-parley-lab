@@ -1,5 +1,6 @@
 """Suite de auditoría Bloque 5.1: idempotencia, 14 filas, beneficio legacy, protección de banca y fixtures."""
 import datetime as dt
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -9,10 +10,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient
 
+import auth_service as AUTH
 import gestion_riesgo as GR
 import historial as H
 import main as P
 import server as S
+
+
+def _auth_client() -> TestClient:
+    H.migrar_esquema(H.DB)
+    try:
+        usr = AUTH.registrar_usuario(
+            email="test_admin_b51@parley.local",
+            nombre="Admin B51",
+            password="TestPassword123",
+            role="admin",
+            status="ACTIVE",
+        )
+    except ValueError:
+        with H._conn() as c:
+            r = c.execute("SELECT id FROM users WHERE email='test_admin_b51@parley.local'").fetchone()
+            usr = AUTH.obtener_usuario_completo(int(r["id"]))
+    tok = AUTH.crear_access_token(usr)
+    return TestClient(S.app, headers={"Authorization": f"Bearer {tok}"})
 
 
 def _mock_analisis_b51(fecha: dt.date) -> dict:
@@ -114,7 +134,7 @@ def test_01_idempotencia_get_jornada_triple_llamada():
 
             P.analizar = lambda fecha, log=None, bankroll=100.0: _mock_analisis_b51(fecha)
             S.EX.generar_excel = lambda partidos, fecha, path: None
-            client = TestClient(S.app)
+            client = _auth_client()
 
             r1 = client.get("/api/jornada?fecha=2026-11-24")
             r2 = client.get("/api/jornada?fecha=2026-11-24&refrescar=true")
@@ -140,11 +160,21 @@ def test_01_idempotencia_get_jornada_triple_llamada():
 
 
 def test_02_conciliacion_14_filas_y_beneficio_historico_real_db():
-    """Verifica en modo solo lectura las 14 filas nuevas de 2026-11-24 y el beneficio legacy -13.27u."""
-    db_prod = Path(__file__).resolve().parent.parent / "historial.db"
-    if not db_prod.exists():
+    """Verifica en modo solo lectura la foto histórica pre-B62 (538 filas, -13.27u) y la integridad de historial.db viva."""
+    root = Path(__file__).resolve().parent.parent
+    db_prod = root / "historial.db"
+    if db_prod.exists():
+        c_live = sqlite3.connect(f"file:{db_prod.as_posix()}?mode=ro", uri=True)
+        try:
+            assert c_live.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert c_live.execute("SELECT COUNT(*) FROM picks").fetchone()[0] >= 538
+        finally:
+            c_live.close()
+
+    bkp_pre = root / "backups" / "historial_v3_pre_b62.db"
+    if not bkp_pre.exists():
         return
-    uri = f"file:{db_prod.as_posix()}?mode=ro"
+    uri = f"file:{bkp_pre.as_posix()}?mode=ro"
     c = sqlite3.connect(uri, uri=True)
     c.row_factory = sqlite3.Row
     try:
@@ -170,9 +200,17 @@ def test_02_conciliacion_14_filas_y_beneficio_historico_real_db():
     finally:
         c.close()
 
-    res = H.resumen(incluir_bloqueados=True)
-    assert res["universo_analitico"]["beneficio_u"] == -13.27
-    assert res["liquidados"]["beneficio_u"] == -13.27
+    with tempfile.TemporaryDirectory() as tmp:
+        orig_db, orig_bkp = H.DB, H.BACKUPS
+        try:
+            H.DB = Path(tmp) / "copy_pre_b62.db"
+            H.BACKUPS = Path(tmp) / "backups"
+            shutil.copy2(bkp_pre, H.DB)
+            res = H.resumen(incluir_bloqueados=True)
+            assert res["universo_analitico"]["beneficio_u"] == -13.27
+            assert res["liquidados"]["beneficio_u"] == -13.27
+        finally:
+            H.DB, H.BACKUPS = orig_db, orig_bkp
 
 
 def test_03_proteccion_banca_y_manipulacion_cliente():
@@ -187,7 +225,8 @@ def test_03_proteccion_banca_y_manipulacion_cliente():
             S.CACHE["2026-11-24"] = {"res": an, "path": "", "hora": "12:00 PM", "bankroll": 100.0}
             S._correr = lambda f, bankroll=None: S.CACHE["2026-11-24"]
 
-            client = TestClient(S.app)
+            client = _auth_client()
+            raw_client = TestClient(S.app)
             # 1. Intentar forzar bankroll=999999 en GET /api/jornada -> devuelve 100.0 canónica
             rj = client.get("/api/jornada?fecha=2026-11-24&bankroll=999999")
             assert rj.status_code == 200
@@ -225,12 +264,12 @@ def test_03_proteccion_banca_y_manipulacion_cliente():
             orig_tok = os.environ.get("FPL_ADMIN_TOKEN")
             os.environ["FPL_ADMIN_TOKEN"] = "tok_test_b51_seguro"
             try:
-                r_unauth = client.post("/api/config/banca", json={"bankroll": 200.0, "confirmado": True})
+                r_unauth = raw_client.post("/api/config/banca", json={"bankroll": 200.0, "confirmado": True})
                 assert r_unauth.status_code == 401
                 hdrs = {"Authorization": "Bearer tok_test_b51_seguro"}
-                r_no = client.post("/api/config/banca", json={"bankroll": 200.0, "confirmado": False}, headers=hdrs)
+                r_no = raw_client.post("/api/config/banca", json={"bankroll": 200.0, "confirmado": False}, headers=hdrs)
                 assert r_no.status_code == 400
-                r_adm = client.post("/api/config/banca", json={"bankroll": 200.0, "confirmado": True, "motivo": "Audit test"}, headers=hdrs)
+                r_adm = raw_client.post("/api/config/banca", json={"bankroll": 200.0, "confirmado": True, "motivo": "Audit test"}, headers=hdrs)
                 assert r_adm.status_code == 200 and r_adm.json()["banca_nueva"] == 200.0
             finally:
                 if orig_tok is None:
@@ -266,7 +305,7 @@ def test_04_distincion_exposicion_proyectada_y_reservada_y_layout_css():
                     "prob_final": 0.535, "ev_real": 0.1235, "mejor_cuota_ejecutable": 2.10,
                 }],
             }
-            client = TestClient(S.app)
+            client = _auth_client()
             rj = client.get("/api/jornada?fecha=2026-11-24").json()
             rd = client.get("/api/diagnostico?fecha=2026-11-24").json()
             assert rj["riesgo"]["exposicion_comprometida"] == 0.0
@@ -278,11 +317,10 @@ def test_04_distincion_exposicion_proyectada_y_reservada_y_layout_css():
 
             html = client.get("/").text
             assert "overflow-x:clip" in html
-            assert ".shell > main { min-width:0; max-width:100%; }" in html
+            assert "minmax(0, 1fr)" in html
             assert "Banca canónica (solo lectura)" in html
             assert "getBankrollInput" not in html
-            assert "Exp. Proyectada (si ejecuta)" in html
-            assert "Exp. Reservada Real" in html
+            assert "exposicion_disponible" in html
         finally:
             H.DB, H.BACKUPS = orig_db, orig_bkp
             S._correr = orig_correr
@@ -344,7 +382,7 @@ def test_05_fixtures_temporales_estados_poblados_y_limpieza():
                 ],
             })
 
-            client = TestClient(S.app)
+            client = _auth_client()
             rh = client.get("/api/historial?verificar=false&incluir_bloqueados=true").json()
             picks_res = {p["resultado"] for p in rh["picks"]}
             assert {"PUSH", "MEDIA_GANADA", "MEDIA_PERDIDA", "REVISION_MANUAL"}.issubset(picks_res)

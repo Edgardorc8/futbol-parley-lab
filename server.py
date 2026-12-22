@@ -1632,9 +1632,20 @@ def api_agente_estado(user: dict = Depends(require_active_subscription)):
     }
 
 
-@app.post("/api/agente/picks")
-def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(require_active_subscription)):
-    """Agente Analista IA V2: LLMRouter + Consejo de 2 Agentes + bajas/lesiones + post-mortem histórico."""
+_AGENTE_JOBS_LOCK = threading.Lock()
+_AGENTE_JOBS: dict[str, dict] = {}
+
+
+def _limpiar_agente_jobs_antiguos() -> None:
+    if len(_AGENTE_JOBS) <= 24:
+        return
+    ord_ids = sorted(_AGENTE_JOBS.keys(), key=lambda k: float(_AGENTE_JOBS[k].get("created_mono") or 0.0))
+    for k in ord_ids[:-16]:
+        _AGENTE_JOBS.pop(k, None)
+
+
+def _ejecutar_agente_picks_interno(datos: dict, user: dict) -> dict:
+    """Núcleo reutilizable del Agente Analista IA (usado tanto en modo síncrono como en job asíncrono background)."""
     t_total_ini = time.perf_counter()
     f = _fecha(datos.get("fecha"))
     uid = int(user["id"])
@@ -1669,10 +1680,12 @@ def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(requir
             agente_hist = H.resumen_agente_ia(fecha_antes_de=str(f))
         except Exception:
             agente_hist = None
+        t_bajas_ini = time.perf_counter()
         try:
             bajas_map = F.obtener_bajas_jornada(centro.get("partidos_cards") or [])
         except Exception:
             bajas_map = {}
+        bajas_ms = round((time.perf_counter() - t_bajas_ini) * 1000.0, 1)
 
         def _cb_prog(paso: int, etapa: str, detalle: str, pct: int):
             _actualizar_progreso_agente(activo=True, paso=paso, etapa=etapa, detalle=detalle, pct=pct, modo=modo_req)
@@ -1693,6 +1706,11 @@ def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(requir
         )
         dur_tot = round(time.perf_counter() - t_total_ini, 1)
         res_ia["duracion_seg"] = dur_tot
+        if dur_tot >= 1.0:
+            print(
+                f"[AGENTE_IA] fecha={f} liga={datos.get('liga') or 'TODAS'} ok={res_ia.get('ok')} "
+                f"bajas_ms={bajas_ms} total_s={dur_tot} mdl={res_ia.get('modelo_ia')} aud={res_ia.get('modelo_auditor')}"
+            )
         if res_ia.get("ok"):
             if not res_ia.get("from_cache") and dur_tot >= 2.0:
                 k_m = "local" if modo_req in ("local", "ollama", "lmstudio") else ("auto" if modo_req == "auto" else "consenso")
@@ -1721,12 +1739,92 @@ def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(requir
                 except Exception:
                     pass
         return res_ia
+    finally:
+        _actualizar_progreso_agente(activo=False, paso=4, etapa="Completado", detalle="", pct=100, modo=modo_req)
+
+
+@app.get("/api/agente/job/{job_id}")
+def api_agente_job_status(job_id: str, user: dict = Depends(require_active_subscription)):
+    """Consulta el estado y resultado de un análisis asíncrono del Agente IA (sin timeouts HTTP 504)."""
+    uid = int(user["id"])
+    with _AGENTE_JOBS_LOCK:
+        job = _AGENTE_JOBS.get(str(job_id).strip())
+        if not job or (job.get("user_id") != uid and user.get("role") != "admin"):
+            raise HTTPException(404, "Trabajo de análisis no encontrado.")
+        return {
+            "ok": True,
+            "job_id": job["job_id"],
+            "status": job["status"],
+            "result": job.get("result"),
+            "error": job.get("error"),
+        }
+
+
+@app.post("/api/agente/picks")
+def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(require_active_subscription)):
+    """Agente Analista IA V2: soporta modo asíncrono (sin HTTP 504) y modo síncrono compatible."""
+    payload = dict(datos or {})
+    if bool(payload.get("asincrono")):
+        f = _fecha(payload.get("fecha"))
+        perf = str(payload.get("perfil") or "seguro")
+        lg = str(payload.get("liga") or "TODAS")
+        modo_req = str(payload.get("modo") or "consenso").lower().strip()
+        instr = str(payload.get("instruccion") or "").strip()
+        # Si ya existe caché válida y no se pidió refrescar ni instrucción custom, devolver al instante
+        if not bool(payload.get("refrescar")) and not instr and not _es_entorno_test():
+            cached = AI.obtener_cache_agente_reciente(str(f), perfil=perf, liga=lg, modo=modo_req)
+            if cached and cached.get("ok"):
+                permitidas = CL.resolver_ligas_permitidas_usuario(user)
+                return _filtrar_agente_por_ligas(cached, permitidas) or cached
+
+        jid = f"ag_{time.time_ns()}_{int(user['id'])}"
+        with _AGENTE_JOBS_LOCK:
+            _AGENTE_JOBS[jid] = {
+                "job_id": jid,
+                "user_id": int(user["id"]),
+                "status": "RUNNING",
+                "result": None,
+                "error": None,
+                "created_mono": time.monotonic(),
+            }
+            _limpiar_agente_jobs_antiguos()
+        _actualizar_progreso_agente(
+            activo=True,
+            paso=1,
+            etapa="Iniciando análisis de la jornada...",
+            detalle="Procesando en segundo plano sin bloqueos",
+            pct=10,
+            modo=modo_req,
+            reiniciar_reloj=True,
+        )
+
+        user_copy = copy.deepcopy(user)
+
+        def _worker_job():
+            try:
+                res = _ejecutar_agente_picks_interno(payload, user_copy)
+                with _AGENTE_JOBS_LOCK:
+                    if jid in _AGENTE_JOBS:
+                        _AGENTE_JOBS[jid]["status"] = "DONE"
+                        _AGENTE_JOBS[jid]["result"] = res
+                _publicar_evento_sse("agente_job_done", {"job_id": jid, "ok": bool(res.get("ok"))})
+            except Exception as exc:
+                err_txt = AI._sanitizar(exc)
+                with _AGENTE_JOBS_LOCK:
+                    if jid in _AGENTE_JOBS:
+                        _AGENTE_JOBS[jid]["status"] = "ERROR"
+                        _AGENTE_JOBS[jid]["error"] = err_txt
+                _publicar_evento_sse("agente_job_done", {"job_id": jid, "ok": False, "error": err_txt})
+
+        threading.Thread(target=_worker_job, daemon=True).start()
+        return {"ok": True, "en_progreso": True, "job_id": jid}
+
+    try:
+        return _ejecutar_agente_picks_interno(payload, user)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"Error del Agente IA: {AI._sanitizar(e)}")
-    finally:
-        _actualizar_progreso_agente(activo=False, paso=4, etapa="Completado", detalle="", pct=100, modo=modo_req)
 
 
 @app.get("/api/centro_pronosticos")

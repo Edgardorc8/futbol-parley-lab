@@ -436,10 +436,10 @@ def _llamar_proveedor_json(
             prompt,
             base_url="https://openrouter.ai/api/v1",
             api_key=key,
-            modelos=mdls,
+            modelos=mdls[:3],
             etiqueta="openrouter",
             temperatura=temperatura,
-            timeout=28,
+            timeout=18,
             extra_body={"reasoning": {"effort": "low"}},
             extra_headers={"HTTP-Referer": "http://127.0.0.1:8001", "X-Title": "Futbol Parley Lab"},
         )

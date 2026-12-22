@@ -209,7 +209,10 @@ def test_10_consistencia_bd_produccion_solo_lectura():
     try:
         assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         res_estados = dict(c.execute("SELECT resultado, COUNT(*) FROM picks GROUP BY resultado").fetchall())
-        assert set(res_estados.keys()).issubset({"GANADA", "PERDIDA", "PENDIENTE"})
+        assert set(res_estados.keys()).issubset({
+            "GANADA", "PERDIDA", "PENDIENTE", "PUSH", "ANULADA",
+            "MEDIA_GANADA", "MEDIA_PERDIDA", "REVISION_MANUAL",
+        })
     finally:
         c.close()
 

@@ -1,6 +1,7 @@
 """Suite de auditoría Bloque 5.2: seguridad administrativa, beneficio histórico legacy e idempotencia/unicidad."""
 import datetime as dt
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -124,14 +125,22 @@ def test_01_proteccion_endpoint_administrativo_banca():
 
 def test_02_beneficio_historico_stakes_uniformes_variables_y_desconocidos():
     """Verifica semántica de unidades normalizadas (1u/pick) con stakes uniformes, variables y desconocidos."""
-    # A. Stakes desconocidos en historial.db real (solo lectura)
-    db_prod = Path(__file__).resolve().parent.parent / "historial.db"
-    if db_prod.exists():
-        res_real = H.resumen(incluir_bloqueados=True)
-        assert res_real["beneficio_u"] == -13.27
-        assert res_real["beneficio_tipo"] == "UNIDADES_NORMALIZADAS_1U"
-        assert res_real["stakes_legacy_disponibles"] is False
-        assert "no representa dinero real" in res_real["beneficio_etiqueta"]
+    # A. Stakes desconocidos en foto histórica pre-B62 (copia temporal aislada, sin alterar backup ni depender de historial.db viva)
+    bkp_pre = Path(__file__).resolve().parent.parent / "backups" / "historial_v3_pre_b62.db"
+    if bkp_pre.exists():
+        with tempfile.TemporaryDirectory() as tmp_h:
+            orig_db, orig_bkp = H.DB, H.BACKUPS
+            try:
+                H.DB = Path(tmp_h) / "hist_pre_b62.db"
+                H.BACKUPS = Path(tmp_h) / "backups"
+                shutil.copy2(bkp_pre, H.DB)
+                res_real = H.resumen(incluir_bloqueados=True)
+                assert res_real["beneficio_u"] == -13.27
+                assert res_real["beneficio_tipo"] == "UNIDADES_NORMALIZADAS_1U"
+                assert res_real["stakes_legacy_disponibles"] is False
+                assert "no representa dinero real" in res_real["beneficio_etiqueta"]
+            finally:
+                H.DB, H.BACKUPS = orig_db, orig_bkp
 
     # B. Stakes uniformes (1u por pick) vs Stakes variables en BD temporal
     with tempfile.TemporaryDirectory() as tmp:

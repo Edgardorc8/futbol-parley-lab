@@ -202,18 +202,26 @@ def test_06_integridad_tablas_y_conteos_produccion():
         assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         n_picks = c.execute("SELECT COUNT(*) FROM picks").fetchone()[0]
         res_map = dict(c.execute("SELECT resultado, COUNT(*) FROM picks GROUP BY resultado").fetchall())
-        ben_u = c.execute(
-            "SELECT ROUND(SUM(CASE WHEN resultado='GANADA' THEN cuota - 1.0 WHEN resultado='PERDIDA' THEN -1.0 ELSE 0.0 END), 4) FROM picks"
-        ).fetchone()[0]
         limpios_db = c.execute("SELECT COUNT(*) FROM picks WHERE is_legacy=0").fetchone()[0]
         verificables_db = c.execute(
             "SELECT COUNT(*) FROM picks WHERE cuota_es_real=1 AND cuota > 1.0 AND prob_mercado_novig > 0 AND prob_mercado_novig < 1 AND prob_real > 0 AND prob_real < 1"
         ).fetchone()[0]
 
     assert n_picks >= 524
-    assert res_map["GANADA"] == 252 and res_map["PERDIDA"] == 125
-    assert abs(ben_u - (-13.267)) < 1e-4, f"Beneficio histórico alterado: {ben_u}"
+    assert res_map.get("GANADA", 0) >= 252 and res_map.get("PERDIDA", 0) >= 125
     assert limpios_db == verificables_db, f"Invariante is_legacy roto: {limpios_db} != {verificables_db}"
+
+    # Conteos y beneficio exactos del baseline canónico del Bloque 0 (inmutable)
+    cb = sqlite3.connect(f"file:{bkp_b0.as_posix()}?mode=ro", uri=True)
+    try:
+        res_b0 = dict(cb.execute("SELECT resultado, COUNT(*) FROM picks GROUP BY resultado").fetchall())
+        ben_b0 = cb.execute(
+            "SELECT ROUND(SUM(CASE WHEN resultado='GANADA' THEN cuota - 1.0 WHEN resultado='PERDIDA' THEN -1.0 ELSE 0.0 END), 4) FROM picks"
+        ).fetchone()[0]
+    finally:
+        cb.close()
+    assert res_b0["GANADA"] == 252 and res_b0["PERDIDA"] == 125
+    assert abs(ben_b0 - (-13.267)) < 1e-4, f"Beneficio baseline alterado: {ben_b0}"
 
 
 def test_07_upsert_con_informacion_valida_y_correccion_562_569():

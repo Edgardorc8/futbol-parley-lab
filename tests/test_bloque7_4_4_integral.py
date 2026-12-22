@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import centro_pronosticos as CP
 import enriquecimiento_api as EA
+import historial as H
 from tests.test_bloque7_3_propuestas import _l5_local
 
 
@@ -89,37 +90,51 @@ def _jornada_b744():
 
 def test_01_evaluacion_1x2_u15_o35_y_no_dominio_over15_104():
     """1-4. Evalúa 1X2 (Local/Empate/Visitante), U1.5, O3.5; Over 1.5 @1.04 NO domina PICK DURO ni COMBINADA 1."""
-    cp = CP.construir_centro_pronosticos(_jornada_b744(), {"exposicion_disponible": 5.0})
-    cards = {c["partido"]: c for c in cp["partidos_cards"]}
+    with tempfile.TemporaryDirectory() as tmp:
+        orig_db, orig_bkp = H.DB, H.BACKUPS
+        try:
+            H.DB = Path(tmp) / "b744_iso.db"
+            H.BACKUPS = Path(tmp) / "backups"
+            cp = CP.construir_centro_pronosticos(_jornada_b744(), {"exposicion_disponible": 5.0})
+            cards = {c["partido"]: c for c in cp["partidos_cards"]}
 
-    ars = cards["ARS vs DOR"]
-    mkts = {(m["mercado"], m["seleccion"]) for m in ars["mercados"]}
-    assert ("1X2", "Arsenal") in mkts
-    assert ("1X2", "Empate") in mkts
-    assert ("1X2", "Dortmund") in mkts
-    assert ("Total UNDER 1.5", "Under 1.5 Goles") in mkts
-    assert ("Total OVER 3.5", "Over 3.5 Goles") in mkts
+            ars = cards["ARS vs DOR"]
+            mkts = {(m["mercado"], m["seleccion"]) for m in ars["mercados"]}
+            assert ("1X2", "Arsenal") in mkts
+            assert ("1X2", "Empate") in mkts
+            assert ("1X2", "Dortmund") in mkts
+            assert ("Total UNDER 1.5", "Under 1.5 Goles") in mkts
+            assert ("Total OVER 3.5", "Over 3.5 Goles") in mkts
 
-    # PICK DURO no debe ser Over 1.5 @1.04/@1.06 cuando existe 1X2/BTTS/Over/Under con cuota útil
-    pd = cp["pick_duro_jornada"]
-    assert pd["disponible"] is True
-    assert float(pd["cuota_ejecutable"]) >= 1.25
+            # PICK DURO no debe ser Over 1.5 @1.04/@1.06 cuando existe 1X2/BTTS/Over/Under con cuota útil
+            pd = cp["pick_duro_jornada"]
+            assert pd["disponible"] is True
+            assert float(pd["cuota_ejecutable"]) >= 1.25
 
-    # COMBINADA 1 no debe tener todas las piernas en Over 1.5 @1.04/@1.06 -> cuota total útil (>= 1.80)
-    c1, c2 = cp["combinada_1"], cp["combinada_2"]
-    assert c1["disponible"] is True and c2["disponible"] is True
-    assert float(c1["cuota_total"]) >= 1.80
-    assert any(p["mercado"] != "Total OVER 1.5" for p in c1["piernas"])
-    assert {(p["partido"], p["mercado"]) for p in c1["piernas"]} != {(p["partido"], p["mercado"]) for p in c2["piernas"]}
+            # COMBINADA 1 no debe tener todas las piernas en Over 1.5 @1.04/@1.06 -> cuota total útil (>= 1.80)
+            c1, c2 = cp["combinada_1"], cp["combinada_2"]
+            assert c1["disponible"] is True and c2["disponible"] is True
+            assert float(c1["cuota_total"]) >= 1.80
+            assert any(p["mercado"] != "Total OVER 1.5" for p in c1["piernas"])
+            assert {(p["partido"], p["mercado"]) for p in c1["piernas"]} != {(p["partido"], p["mercado"]) for p in c2["piernas"]}
+        finally:
+            H.DB, H.BACKUPS = orig_db, orig_bkp
 
 
 def test_02_modal_secciones_a_g_y_pick_duro_un_solo_partido():
     """5, 10. Modal contiene secciones A-G; PICK DURO funciona incluso con 1 solo partido."""
-    cp1 = CP.construir_centro_pronosticos(_jornada_b744()[:1], {"exposicion_disponible": 5.0})
-    assert cp1["pick_duro_jornada"]["disponible"] is True
-    am = cp1["partidos_cards"][0]["analisis_modal"]
-    for clave in ("A_como_llegan", "B_como_se_espera", "C_goles", "D_ambos_marcan", "E_ganador_directo", "F_doble_y_handicaps", "G_mejor_seleccion"):
-        assert clave in am
+    with tempfile.TemporaryDirectory() as tmp:
+        orig_db, orig_bkp = H.DB, H.BACKUPS
+        try:
+            H.DB = Path(tmp) / "b744_modal.db"
+            H.BACKUPS = Path(tmp) / "backups"
+            cp1 = CP.construir_centro_pronosticos(_jornada_b744()[:1], {"exposicion_disponible": 5.0})
+            assert cp1["pick_duro_jornada"]["disponible"] is True
+            am = cp1["partidos_cards"][0]["analisis_modal"]
+            for clave in ("A_como_llegan", "B_como_se_espera", "C_goles", "D_ambos_marcan", "E_ganador_directo", "F_doble_y_handicaps", "G_mejor_seleccion"):
+                assert clave in am
+        finally:
+            H.DB, H.BACKUPS = orig_db, orig_bkp
 
 
 def test_03_api_gratuita_cache_cuota_sin_claves():

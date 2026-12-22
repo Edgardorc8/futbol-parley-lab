@@ -8,9 +8,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient
 
+import auth_service as AUTH
 import historial as H
 import observacion_operativa as OO
 import server as S
+
+
+def _auth_client() -> TestClient:
+    H.migrar_esquema(H.DB)
+    try:
+        usr = AUTH.registrar_usuario(
+            email="test_admin_b62@parley.local",
+            nombre="Admin B62",
+            password="TestPassword123",
+            role="admin",
+            status="ACTIVE",
+        )
+    except ValueError:
+        with H._conn() as c:
+            r = c.execute("SELECT id FROM users WHERE email='test_admin_b62@parley.local'").fetchone()
+            usr = AUTH.obtener_usuario_completo(int(r["id"]))
+    tok = AUTH.crear_access_token(usr)
+    return TestClient(S.app, headers={"Authorization": f"Bearer {tok}"})
 
 
 def _ins_pick_y_cap(
@@ -218,14 +237,17 @@ def test_19_20_22_23_migracion_persistencia_madurez_y_endpoints():
             with H._conn() as c:
                 assert c.execute("SELECT COUNT(*) FROM informes_observacion").fetchone()[0] == 1
 
-            # Endpoints de solo lectura y pestaña UI
-            client = TestClient(S.app)
+            # Endpoints de solo lectura (requieren auth) y pestaña UI
+            raw_client = TestClient(S.app)
+            assert raw_client.get("/api/observacion/resumen").status_code == 401
+            client = _auth_client()
             for ep in ("/api/observacion/resumen", "/api/observacion/capturas", "/api/observacion/exclusiones", "/api/observacion/madurez"):
                 r = client.get(ep)
                 assert r.status_code == 200, f"{ep} falló: {r.status_code}"
+            res_obs_api = client.get("/api/observacion/resumen").json()
+            assert "SIN MUESTRA EVALUABLE — NO ES POSIBLE MEDIR LA CALIDAD PREDICTIVA" in str(res_obs_api.get("mensaje_estado") or "")
             html = client.get("/").text
             assert "Observación Operativa" in html
-            assert "SIN MUESTRA EVALUABLE — NO ES POSIBLE MEDIR LA CALIDAD PREDICTIVA" in html
         finally:
             H.DB, H.BACKUPS = orig_db, orig_bkp
 
