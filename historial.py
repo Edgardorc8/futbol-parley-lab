@@ -1816,7 +1816,6 @@ def registrar_snapshots_clv(fecha, partidos, captured_at_utc: str | None = None)
             cap_id = f"{g['id']}|{k_c}|{ln_s}|{bm_s}|{cap_u}"
             lote.append((
                 f_str, str(g["id"]), g["liga"], g["partido"], cap_u,
-                None, None, None, ln_s,
                 str(cot.get("mercado") or k_c), sel_s, ln_s, bm_s, str(cot.get("fuente") or ""),
                 val_c, cap_u, est_mkt, cap_id, 1 if es_pre else 0, lados_s, ini_utc,
             ))
@@ -1828,10 +1827,10 @@ def registrar_snapshots_clv(fecha, partidos, captured_at_utc: str | None = None)
         for row in lote:
             cur = c.execute(
                 """INSERT OR IGNORE INTO odds_snapshots
-                   (fecha, game_id, liga, partido, captured_at, ml_home, ml_draw, ml_away, total_line,
+                   (fecha, game_id, liga, partido, captured_at,
                     mercado, seleccion, linea, bookmaker, fuente, cuota, captured_at_utc,
                     estado_mercado, capture_id, es_valida_clv, lados_json, inicio_iso)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 row,
             )
             insertados += cur.rowcount
