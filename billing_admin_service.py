@@ -7,6 +7,7 @@ import sqlite3
 
 import auth_service as AUTH
 import catalogo_ligas as CL
+import db_adapter as DBA
 import historial as H
 import referral_service as REF
 
@@ -137,6 +138,7 @@ def reportar_pago_usuario(
 
     with H._conn() as c:
         c.execute("BEGIN IMMEDIATE")
+        DBA.bloquear_usuario_en_conn(c, int(user_id))
         u = c.execute("SELECT id FROM users WHERE id=?", (int(user_id),)).fetchone()
         if not u:
             raise ValueError("Usuario no encontrado.")

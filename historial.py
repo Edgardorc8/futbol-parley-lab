@@ -13,6 +13,7 @@ _ROOT_STR = str(Path(__file__).resolve().parent)
 if _ROOT_STR not in sys.path:
     sys.path.insert(0, _ROOT_STR)
 
+import db_adapter as DBA
 import fuentes as F
 import gestion_riesgo as GR
 import motor as M
@@ -271,6 +272,21 @@ def _linea_clave(linea_val) -> str:
 
 def migrar_esquema(db_path: Path | None = None) -> dict:
     """Crea tablas, columnas e índices faltantes y normaliza registros existentes de forma 100% idempotente."""
+    if db_path is None and DBA.es_postgres():
+        DBA.asegurar_esquema_postgres()
+        with DBA.abrir_conexion_postgres() as c:
+            for p_code, p_nom, p_usd, p_ai, p_tks, p_feat in (
+                ("basico", "Plan Básico", 15.0, 15, 10, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":false,"excel":false,"combinadas_ia":false,"ligas_permitidas":["eng.1","esp.1","ita.1"]}'),
+                ("pro", "Plan Pro", 29.0, 80, 30, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":true,"excel":true,"combinadas_ia":true,"ligas_permitidas":["eng.1","esp.1","ita.1","ger.1","fra.1","uefa.champions","uefa.europa","por.1","ned.1"]}'),
+                ("vip", "Plan VIP Syndicate", 59.0, 300, 100, '{"mejores_picks":true,"tickets":true,"chatbot_ia":true,"clv":true,"excel":true,"combinadas_ia":true,"alertas":true,"ligas_permitidas":["ALL"]}'),
+            ):
+                c.execute(
+                    """INSERT OR IGNORE INTO plans
+                       (code, nombre, precio_mensual_usd, ai_monthly_limit, max_tickets_diarios, features_json, activo)
+                       VALUES (?,?,?,?,?,?,1)""",
+                    (p_code, p_nom, p_usd, p_ai, p_tks, p_feat),
+                )
+        return {"columnas_creadas": [], "filas_actualizadas": 0, "motor": "postgresql"}
     target = Path(db_path or DB)
     stats = {"columnas_creadas": [], "filas_actualizadas": 0}
     with _raw_conn(target) as c:
@@ -906,8 +922,10 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
     return stats
 
 
-def _conn() -> _ManagedConnection:
-    """Devuelve una conexión SQLite gestionada que hace commit/rollback y close() al salir del bloque `with`."""
+def _conn():
+    """Devuelve una conexión gestionada (PostgreSQL si `DATABASE_URL` está configurada, o SQLite local)."""
+    if DBA.es_postgres():
+        return DBA.abrir_conexion_postgres()
     resolved = str(Path(DB).resolve())
     if resolved not in _MIGRATED_PATHS or not Path(DB).exists():
         with _MIGRATION_LOCK:
@@ -918,6 +936,8 @@ def _conn() -> _ManagedConnection:
 
 def _backup_diario(fecha, max_diarios: int = 14) -> dict | None:
     """Copia de seguridad diaria consistente mediante sqlite3.Connection.backup() + rotación segura."""
+    if DBA.es_postgres():
+        return {"motor": "postgresql", "omitido": True}
     if not Path(DB).exists():
         return None
     f_obj = dt.date.fromisoformat(str(fecha)) if isinstance(fecha, str) else fecha
@@ -1022,6 +1042,7 @@ def reservar_exposicion_atomica(
     ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
+        DBA.bloquear_usuario_en_conn(c, uid)
         prev = c.execute(
             "SELECT id, stake_reservado, estado_reserva FROM reservas_exposicion WHERE idempotency_key=?",
             (idempotency_key,),
@@ -1130,6 +1151,7 @@ def guardar_ticket(data: dict, user_id: int | None = None) -> int:
 
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
+        DBA.bloquear_usuario_en_conn(c, uid)
         if idemp_key:
             prev_tk = c.execute("SELECT id FROM tickets WHERE idempotency_key=?", (idemp_key,)).fetchone()
             if prev_tk is not None:
@@ -1599,13 +1621,14 @@ def registrar_jornada(fecha, partidos) -> dict:
 
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
-        for snap in snapshots_lote:
-            c.execute(
-                """INSERT INTO odds_snapshots
-                   (fecha, game_id, liga, partido, captured_at, ml_home, ml_draw, ml_away, total_line)
-                   VALUES (?,?,?,?,?,?,?,?,?)""",
-                snap,
-            )
+        if not DBA.es_postgres():
+            for snap in snapshots_lote:
+                c.execute(
+                    """INSERT INTO odds_snapshots
+                       (fecha, game_id, liga, partido, captured_at, ml_home, ml_draw, ml_away, total_line)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    snap,
+                )
         for pk, cap_d in zip(picks_lote, capturas_lote):
             cap_id = _insertar_captura_inmutable_en_conn(c, cap_d)["id"] if cap_d is not None else None
             pk_con_cap = pk + (cap_id,)
@@ -2440,7 +2463,10 @@ def _metricas_subconjunto(rows: list[dict]) -> dict:
     per = sum(1 for r in rows if r["resultado"] == "PERDIDA")
     pen = sum(1 for r in rows if r["resultado"] == "PENDIENTE")
     dec = gan + per
-    ben = sum((float(r["cuota"]) - 1.0) for r in rows if r["resultado"] == "GANADA") - per
+    ben = (
+        sum((float(r["cuota"]) - 1.0) for r in rows if r["resultado"] == "GANADA" and r["cuota"] is not None and float(r["cuota"]) > 1.0)
+        - sum(1.0 for r in rows if r["resultado"] == "PERDIDA" and r["cuota"] is not None and float(r["cuota"]) > 1.0)
+    )
     brier_s, brier_n = 0.0, 0
     for r in rows:
         if r["resultado"] in ("GANADA", "PERDIDA"):
@@ -2556,8 +2582,11 @@ def resumen(
     # Drawdown máximo histórico (en unidades, orden cronológico)
     eq, peak, max_dd = 0.0, 0.0, 0.0
     for r in reversed(rows):
+        cuo_eq = float(r["cuota"]) if r.get("cuota") is not None else 0.0
+        if cuo_eq <= 1.0:
+            continue
         if r["resultado"] == "GANADA":
-            eq += (r["cuota"] - 1)
+            eq += (cuo_eq - 1.0)
         elif r["resultado"] == "PERDIDA":
             eq -= 1.0
         peak = max(peak, eq)

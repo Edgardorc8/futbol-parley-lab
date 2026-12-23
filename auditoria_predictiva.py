@@ -9,6 +9,8 @@ import math
 import random
 import sqlite3
 from pathlib import Path
+
+import db_adapter as DBA
 try:
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
     ZONA_VET = ZoneInfo("America/Caracas")
@@ -98,11 +100,14 @@ def _temporada_desde_fecha(fecha: str | None) -> str:
     return f"{anio}-{str(anio + 1)[-2:]}"
 
 
-def construir_dataset_evaluable(db_path: Path | str, *, snapshots_inicio: dict[str, str] | None = None) -> dict:
+def construir_dataset_evaluable(db_path: Path | str | None, *, snapshots_inicio: dict[str, str] | None = None) -> dict:
     """Reconstruye el dataset evaluable en modo solo lectura con trazabilidad de inclusiones y exclusiones."""
-    p = Path(db_path)
-    c = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
-    c.row_factory = sqlite3.Row
+    if db_path is None and DBA.es_postgres():
+        c = DBA.abrir_conexion_postgres()
+    else:
+        p = Path(db_path)
+        c = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
+        c.row_factory = sqlite3.Row
     try:
         rows = [dict(r) for r in c.execute("SELECT * FROM picks ORDER BY fecha ASC, id ASC").fetchall()]
         snap_ini_map = dict(snapshots_inicio or {})
@@ -110,7 +115,7 @@ def construir_dataset_evaluable(db_path: Path | str, *, snapshots_inicio: dict[s
             for sr in c.execute("SELECT game_id, inicio_iso FROM odds_snapshots WHERE inicio_iso IS NOT NULL").fetchall():
                 if sr["game_id"] and sr["inicio_iso"]:
                     snap_ini_map.setdefault(str(sr["game_id"]), str(sr["inicio_iso"]))
-        except sqlite3.OperationalError:
+        except DBA.DBOperationalError:
             pass
     finally:
         c.close()

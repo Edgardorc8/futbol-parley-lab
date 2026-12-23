@@ -35,6 +35,7 @@ import error_telemetry as ERR
 import excel as EX
 import fuentes as F
 import gestion_riesgo as GR
+import db_adapter as DBA
 import historial as H
 import main as P
 import observacion_operativa as OO
@@ -2372,7 +2373,7 @@ def api_observacion_resumen(admin: dict = Depends(require_admin)):
     """Informe operativo de solo lectura (sin modificar datos, sin liquidar ni capturar)."""
     try:
         return OO.generar_informe_observacion(persistir=False)
-    except (sqlite3.Error, FileNotFoundError) as e:
+    except (*DBA.DBError, FileNotFoundError) as e:
         ERR.registrar_error("backend", "OBSERVACION_RESUMEN_ERROR", str(e), endpoint_o_vista="/api/observacion/resumen", user_id=int(admin.get("id") or 0) or None, exc=e)
         raise HTTPException(500, "No pudimos consultar el resumen operativo en este momento.")
 
@@ -2385,7 +2386,7 @@ def api_observacion_capturas(game_id: str = None, fecha: str = None, admin: dict
             "resumen": OO.obtener_resumen_capturas(),
             "capturas": H.listar_capturas_prediccion(game_id=game_id, fecha=fecha),
         }
-    except (sqlite3.Error, FileNotFoundError) as e:
+    except (*DBA.DBError, FileNotFoundError) as e:
         ERR.registrar_error("backend", "OBSERVACION_CAPTURAS_ERROR", str(e), endpoint_o_vista="/api/observacion/capturas", user_id=int(admin.get("id") or 0) or None, exc=e)
         raise HTTPException(500, "No pudimos consultar las capturas operativas en este momento.")
 
@@ -2399,7 +2400,7 @@ def api_observacion_exclusiones(admin: dict = Depends(require_admin)):
             "motivos_exclusion": OO.obtener_motivos_exclusion(),
             "cobertura": {k: v for k, v in cob.items() if k != "observaciones_evaluables"},
         }
-    except (sqlite3.Error, FileNotFoundError) as e:
+    except (*DBA.DBError, FileNotFoundError) as e:
         ERR.registrar_error("backend", "OBSERVACION_EXCLUSIONES_ERROR", str(e), endpoint_o_vista="/api/observacion/exclusiones", user_id=int(admin.get("id") or 0) or None, exc=e)
         raise HTTPException(500, "No pudimos consultar las exclusiones en este momento.")
 
@@ -2413,7 +2414,7 @@ def api_observacion_madurez(admin: dict = Depends(require_admin)):
             "madurez": OO.calcular_madurez_estadistica(cob["predicciones_evaluables"]),
             "temporalidad": OO.obtener_resumen_temporalidad(),
         }
-    except (sqlite3.Error, FileNotFoundError) as e:
+    except (*DBA.DBError, FileNotFoundError) as e:
         ERR.registrar_error("backend", "OBSERVACION_MADUREZ_ERROR", str(e), endpoint_o_vista="/api/observacion/madurez", user_id=int(admin.get("id") or 0) or None, exc=e)
         raise HTTPException(500, "No pudimos consultar la madurez estadística en este momento.")
 
@@ -2440,7 +2441,7 @@ def api_observacion_monitor(admin: dict = Depends(require_admin)):
     """Indicadores de monitorización operativa de solo lectura."""
     try:
         return OO.obtener_monitorizacion_operativa()
-    except (sqlite3.Error, FileNotFoundError) as e:
+    except (*DBA.DBError, FileNotFoundError) as e:
         ERR.registrar_error("backend", "OBSERVACION_MONITOR_ERROR", str(e), endpoint_o_vista="/api/observacion/monitor", user_id=int(admin.get("id") or 0) or None, exc=e)
         raise HTTPException(500, "No pudimos consultar la monitorización operativa en este momento.")
 

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import auditoria_predictiva as AP
 import gestion_riesgo as GR
+import db_adapter as DBA
 import historial as H
 
 VERSION_INFORME_OBSERVACION = "b6.2_v1"
@@ -22,7 +23,9 @@ MERCADOS_CON_LIQUIDACION = frozenset({
 })
 
 
-def _conn_ro(db_path: Path | str | None = None) -> sqlite3.Connection:
+def _conn_ro(db_path: Path | str | None = None):
+    if db_path is None and DBA.es_postgres():
+        return DBA.abrir_conexion_postgres()
     p = Path(db_path or H.DB)
     if not p.exists():
         raise FileNotFoundError(f"Base de datos no encontrada: {p}")
@@ -32,18 +35,21 @@ def _conn_ro(db_path: Path | str | None = None) -> sqlite3.Connection:
 
 
 def _cargar_tablas_ro(db_path: Path | str | None = None) -> tuple[list[dict], list[dict]]:
-    p = Path(db_path or H.DB)
-    if not p.exists():
-        return [], []
-    c = _conn_ro(p)
+    if db_path is None and DBA.es_postgres():
+        c = DBA.abrir_conexion_postgres()
+    else:
+        p = Path(db_path or H.DB)
+        if not p.exists():
+            return [], []
+        c = _conn_ro(p)
     try:
         try:
             picks = [dict(r) for r in c.execute("SELECT * FROM picks ORDER BY fecha ASC, id ASC").fetchall()]
-        except sqlite3.OperationalError:
+        except DBA.DBOperationalError:
             picks = []
         try:
             caps = [dict(r) for r in c.execute("SELECT * FROM predicciones_capturas ORDER BY id ASC").fetchall()]
-        except sqlite3.OperationalError:
+        except DBA.DBOperationalError:
             caps = []
         return picks, caps
     finally:
@@ -685,7 +691,8 @@ def generar_informe_observacion(db_path: Path | str | None = None, *, persistir:
     }
 
     if persistir:
-        with H._raw_conn(target) as c:
+        conn_ctx = DBA.abrir_conexion_postgres() if (db_path is None and DBA.es_postgres()) else H._raw_conn(target)
+        with conn_ctx as c:
             c.execute("BEGIN IMMEDIATE")
             c.execute("""CREATE TABLE IF NOT EXISTS informes_observacion (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -735,27 +742,28 @@ def obtener_monitorizacion_operativa(db_path: Path | str | None = None) -> dict:
     errores_int = []
     act_info = {"activa": False, "activacion_capturas_at": None, "code_version": None, "config_version": None}
 
-    if target.exists():
-        c = _conn_ro(target)
+    usar_pg = db_path is None and DBA.es_postgres()
+    if usar_pg or target.exists():
+        c = DBA.abrir_conexion_postgres() if usar_pg else _conn_ro(target)
         try:
             try:
                 r = c.execute("SELECT MAX(fecha) AS uf FROM picks").fetchone()
                 ult_jornada = r["uf"] if r else None
-            except sqlite3.OperationalError:
+            except DBA.DBOperationalError:
                 pass
             try:
                 r = c.execute("SELECT capture_uid, prediccion_at, game_id, fecha_partido FROM predicciones_capturas ORDER BY id DESC LIMIT 1").fetchone()
                 ult_cap = dict(r) if r else None
-            except sqlite3.OperationalError:
+            except DBA.DBOperationalError:
                 pass
             try:
                 r = c.execute("SELECT MAX(liquidado_at) AS ul FROM picks WHERE liquidado_at IS NOT NULL").fetchone()
                 ult_liq = r["ul"] if r else None
-            except sqlite3.OperationalError:
+            except DBA.DBOperationalError:
                 pass
             try:
                 errores_int = [dict(r) for r in c.execute("SELECT etapa, mensaje_sanitizado, fecha, created_at FROM errores_integracion ORDER BY id DESC LIMIT 20").fetchall()]
-            except sqlite3.OperationalError:
+            except DBA.DBOperationalError:
                 pass
             try:
                 cfg = {
@@ -770,7 +778,7 @@ def obtener_monitorizacion_operativa(db_path: Path | str | None = None) -> dict:
                     "code_version": cfg.get("activacion_code_version"),
                     "config_version": cfg.get("activacion_config_version"),
                 }
-            except sqlite3.OperationalError:
+            except DBA.DBOperationalError:
                 pass
         finally:
             c.close()

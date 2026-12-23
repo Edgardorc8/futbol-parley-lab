@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import db_adapter as DBA
 from infrastructure.db_guard import (
     BASE_DIR,
     DEPORTE_ID,
@@ -22,6 +23,7 @@ def construir_estado_salud(db_path: Path | str) -> dict:
         "deporte": DEPORTE_ID,
         "puerto": PUERTO_CANONICO,
         "base_dir": str(BASE_DIR),
+        "motor_bd": DBA.motor_actual(),
         "aislamiento_entorno": ent["aislado"],
         "bd_identidad": bd,
     }
