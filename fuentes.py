@@ -858,10 +858,21 @@ def eventos_marcador_bzzoiro(fecha: dt.date, liga: str) -> dict[str, dict]:
         est_txt, comp = _bzz_status_info(e.get("status"), e.get("current_minute"))
         hs, as_ = e.get("home_score"), e.get("away_score")
         marc = (int(hs), int(as_)) if (comp and hs is not None and as_ is not None) else None
+        raw_st = str(e.get("status") or est_txt or "").strip().lower()
+        if comp:
+            est_norm = "completed"
+        elif any(k in raw_st for k in ("postponed", "cancel", "suspend", "abandon")):
+            est_norm = raw_st
+        elif any(k in raw_st for k in ("inprogress", "in progress", "half", "live", "1st", "2nd")):
+            est_norm = "in progress"
+        else:
+            est_norm = "scheduled"
         ev_map[gid] = {
             "completed": comp,
-            "estado_texto": str(e.get("status") or est_txt).lower(),
+            "estado_texto": est_norm,
             "marcador": marc,
+            "home_nombre": str(e.get("home_team") or "").strip(),
+            "away_nombre": str(e.get("away_team") or "").strip(),
         }
     return ev_map
 

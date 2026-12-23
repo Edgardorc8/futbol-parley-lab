@@ -1508,7 +1508,7 @@ def _adjuntar_picks_liquidados(centro: dict, f: dt.date) -> None:
     if not any(c.get("completado") for c in cards):
         return
     try:
-        liq_map = H.obtener_picks_liquidados_partidos(str(f))
+        liq_map = H.obtener_picks_liquidados_partidos(str(f), cards=cards)
     except Exception:
         liq_map = {}
     if not liq_map:
@@ -1892,7 +1892,9 @@ def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(requir
             cached = AI.obtener_cache_agente_reciente(str(f), perfil=perf, liga=lg, modo=modo_req)
             if cached and cached.get("ok"):
                 permitidas = CL.resolver_ligas_permitidas_usuario(user)
-                return _filtrar_agente_por_ligas(cached, permitidas) or cached
+                fil = _filtrar_agente_por_ligas(cached, permitidas) or cached
+                perfil_u = H.obtener_perfil_usuario_ia(int(user["id"]))
+                return AI.personalizar_picks_agente_para_usuario(fil, perfil_u) or fil
 
         jid = f"ag_{time.time_ns()}_{int(user['id'])}"
         with _AGENTE_JOBS_LOCK:
@@ -1920,6 +1922,8 @@ def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(requir
         def _worker_job():
             try:
                 res = _ejecutar_agente_picks_interno(payload, user_copy)
+                perfil_u = H.obtener_perfil_usuario_ia(int(user_copy["id"]))
+                res = AI.personalizar_picks_agente_para_usuario(res, perfil_u) or res
                 with _AGENTE_JOBS_LOCK:
                     if jid in _AGENTE_JOBS:
                         _AGENTE_JOBS[jid]["status"] = "DONE"
@@ -1946,7 +1950,9 @@ def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(requir
         return {"ok": True, "en_progreso": True, "job_id": jid}
 
     try:
-        return _ejecutar_agente_picks_interno(payload, user)
+        res_sync = _ejecutar_agente_picks_interno(payload, user)
+        perfil_u = H.obtener_perfil_usuario_ia(int(user["id"]))
+        return AI.personalizar_picks_agente_para_usuario(res_sync, perfil_u) or res_sync
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
@@ -1983,6 +1989,9 @@ def api_centro_pronosticos(fecha: str = None, refrescar: bool = False, user: dic
     if not _es_entorno_test() and congelados:
         agente_cache = AI.integrar_veredictos_congelados(agente_cache, congelados, centro=centro)
     agente_cache = _filtrar_agente_por_ligas(agente_cache, permitidas)
+    perfil_u = H.obtener_perfil_usuario_ia(uid)
+    agente_cache = AI.personalizar_picks_agente_para_usuario(agente_cache, perfil_u)
+    mis_tickets_dia = H.listar_tickets_usuario_fecha(uid, str(f))
     return {
         "fecha": str(f),
         "actualizado": d["hora"],
@@ -1991,8 +2000,16 @@ def api_centro_pronosticos(fecha: str = None, refrescar: bool = False, user: dic
         "riesgo": riesgo,
         "agente_cache": agente_cache,
         "ligas_permitidas": sorted(permitidas),
+        "mis_tickets_dia": mis_tickets_dia,
+        "perfil_usuario_ia": perfil_u,
         **centro,
     }
+
+
+@app.get("/api/user/perfil_ia")
+def api_user_perfil_ia(user: dict = Depends(require_active_subscription)):
+    """Perfil adaptativo personal de IA construido exclusivamente con los tickets del usuario autenticado."""
+    return {"ok": True, "perfil": H.obtener_perfil_usuario_ia(int(user["id"]))}
 
 
 # =============================================================================
@@ -2192,6 +2209,7 @@ def _procesar_consulta_chat(payload: dict, user: dict) -> dict:
                 ).fetchall()
             ][::-1]
 
+    perfil_u = H.obtener_perfil_usuario_ia(uid)
     res_chat = AI.responder_chat_usuario(
         centro,
         mensaje,
@@ -2205,6 +2223,7 @@ def _procesar_consulta_chat(payload: dict, user: dict) -> dict:
         partido_actual=str(payload.get("partido_actual") or "").strip() or None,
         modo=str(payload.get("modo") or "consenso"),
         usar_doble_agente=True,
+        perfil_usuario=perfil_u,
     )
 
     ahora2 = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -2640,7 +2659,16 @@ def programador():
         try:
             hoy = GR.fecha_operativa_hoy()
             banca = _obtener_banca_canonica()
-            _correr(hoy, bankroll=banca)
+            d_hoy = _correr(hoy, bankroll=banca)
+            try:
+                partidos_h = (d_hoy or {}).get("res", {}).get("partidos") or []
+                if partidos_h:
+                    riesgo_h = _construir_resumen_riesgo(hoy, banca, partidos_h)
+                    mem_h = _obtener_memoria_jornada(hoy, partidos_h)
+                    ag_h = AI.obtener_cache_agente_reciente(str(hoy))
+                    _construir_centro_congelado(hoy, partidos_h, riesgo_h, mem_h, agente_cache=ag_h, sellar=True)
+            except Exception as e_sel:
+                ERR.registrar_error("worker", "WORKER_SELLAR_CONGELADOS_ERROR", str(e_sel), endpoint_o_vista="programador.sellar_congelados", severidad="WARN", exc=e_sel)
             if ciclo % 5 == 0:
                 try:
                     _correr(hoy + dt.timedelta(days=1), bankroll=banca)

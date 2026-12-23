@@ -1855,6 +1855,8 @@
         const extraStk = stake > 0 ? ` · ${fmtUsd(stake)}` : " · Seguimiento";
         mostrarBanner("alert-ok", `✓ Ticket ${res.tipo} #${res.id} guardado en Mis Tickets (@${Number(res.cuota_total).toFixed(2)}${extraStk}).`);
         HIST = await apiJson("/api/historial?verificar=false&incluir_bloqueados=true");
+        const qC = `/api/centro_pronosticos?refrescar=false&fecha=${encodeURIComponent(fDef)}`;
+        CENTRO = await apiJson(qC).catch(() => CENTRO);
         renderTodo();
       } catch (err) {
         mostrarBanner("alert-err", mensajeAmigableError(err, "No pudimos guardar tu ticket en este momento. Intenta de nuevo.", "GUARDAR_BOLETA_ERROR"));
@@ -1884,6 +1886,8 @@
       try {
         await apiJson(`/api/tickets/${tid}`, { method: "DELETE" });
         HIST = await apiJson("/api/historial?verificar=false&incluir_bloqueados=true");
+        const fDef = _fechaActualSel();
+        CENTRO = await apiJson(`/api/centro_pronosticos?refrescar=false&fecha=${encodeURIComponent(fDef)}`).catch(() => CENTRO);
         renderTodo();
       } catch (err) { mostrarBanner("alert-err", mensajeAmigableError(err, "No pudimos eliminar la jugada en este momento.", "TICKET_DELETE_ERROR")); }
       finally { BUSY = false; }
@@ -2088,6 +2092,69 @@
       `;
     }
 
+    function renderBloqueMiTicketDelDia(compacto = false) {
+      const misTks = CENTRO?.mis_tickets_dia || [];
+      if (!misTks.length) return "";
+      if (compacto) {
+        return `
+          <div style="border-top:1px solid var(--brd);padding-top:8px;margin-top:4px;display:flex;flex-direction:column;gap:5px">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <b style="font-size:11.5px;color:#fff">🎟️ Mi Ticket del Día (${misTks.length})</b>
+              <button class="btn btn-xs btn-ghost" onclick="HIST_TAB='mis_apuestas';irVista('hist')">Ver →</button>
+            </div>
+            ${misTks.slice(0, 3).map(t => {
+              const patas = t.piernas_estado || t.patas || [];
+              const nG = patas.filter(p => ["GANADA", "MEDIA_GANADA"].includes(String(p.estado_liquidacion || "").toUpperCase())).length;
+              return `<div style="font-size:11px;display:flex;justify-content:space-between;align-items:center;gap:6px;background:var(--bg-elev);padding:5px 7px;border-radius:6px">
+                <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(t.notas || (patas.length === 1 ? "Simple" : `Comb. ${patas.length}`))}</b> · @${Number(t.cuota_total).toFixed(2)} (${nG}/${patas.length})</span>
+                ${badgeRes(t.resultado)}
+              </div>`;
+            }).join("")}
+          </div>`;
+      }
+      return `
+        <div class="card" style="margin-top:14px;border-color:var(--acc-bd)">
+          <div class="card-hdr" style="flex-wrap:wrap;gap:8px">
+            <h3>🎟️ Mi Ticket del Día (${misTks.length})</h3>
+            <button class="btn btn-xs btn-ghost" onclick="HIST_TAB='mis_apuestas';irVista('hist')">Ver todos en Historial →</button>
+          </div>
+          <div class="card-pad" style="display:flex;flex-direction:column;gap:10px">
+            ${misTks.map(t => {
+              const patas = t.piernas_estado || t.patas || [];
+              const tipoT = patas.length === 1 ? "SIMPLE" : `COMBINADA (${patas.length})`;
+              const stkT = Number(t.stake || 0);
+              const nG = patas.filter(p => ["GANADA", "MEDIA_GANADA"].includes(String(p.estado_liquidacion || "").toUpperCase())).length;
+              const nP = patas.filter(p => ["PERDIDA", "MEDIA_PERDIDA"].includes(String(p.estado_liquidacion || "").toUpperCase())).length;
+              return `
+                <div style="background:var(--bg-elev);border:1px solid var(--brd);border-radius:9px;padding:10px 12px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+                    <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                      <span class="tag info">${tipoT} #${t.id}</span>
+                      ${t.notas ? `<b style="color:#fff;font-size:12.5px">${esc(t.notas)}</b>` : ""}
+                      <span class="mut" style="font-size:11.5px">Cuota <b>@${Number(t.cuota_total).toFixed(2)}</b> · ${stkT > 0 ? fmtUsd(stkT) : "Solo seguimiento"} · ${nG}/${patas.length} acert.${nP ? ` · ${nP} fall.` : ""}</span>
+                    </div>
+                    ${badgeRes(t.resultado)}
+                  </div>
+                  <div style="display:flex;flex-direction:column;gap:4px">
+                    ${patas.map(pt => `
+                      <div class="leg-row" style="font-size:12px">
+                        <div>
+                          <b>${esc(nombrePartido(pt))}</b>
+                          ${pt.marcador ? `<span class="tag mut" style="margin-left:4px;font-size:10px">⚽ ${esc(pt.marcador)}</span>` : ""}
+                          · <span style="color:#fff">${esc(fmtSeleccionLimpia(pt.mercado, pt.seleccion))}</span>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:6px">
+                          <b>@${fmtCuota(pt.cuota)}</b>
+                          ${badgeRes(String(pt.estado_liquidacion || "PENDIENTE").toUpperCase())}
+                        </div>
+                      </div>`).join("")}
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>
+        </div>`;
+    }
+
     function renderDestacado() {
       const cardsDia = (CENTRO?.partidos_cards || []).filter(c => LIGA_FILTRO === "TODAS" || c.liga === LIGA_FILTRO);
       const finDia = cardsDia.filter(c => c.completado);
@@ -2114,6 +2181,7 @@
                 <span class="mut">${c.marcador_home != null ? `${esc(c.marcador_home)}-${esc(c.marcador_away)}` : "FIN"}</span>
               </div>`;
             }).join("")}
+            ${renderBloqueMiTicketDelDia(true)}
           </div>
         `;
         return;
@@ -2148,6 +2216,7 @@
               <button class="btn btn-sm btn-ok" style="width:100%;justify-content:center;margin-top:7px" onclick="cargarCombinadaEnBoleta('COMBINADA 1')">+ Cargar en Boleta</button>
             </div>
           ` : ""}
+          ${renderBloqueMiTicketDelDia(true)}
         </div>
       `;
     }
@@ -2940,9 +3009,9 @@
         return;
       }
 
-      // Si TODOS los partidos de la fecha ya terminaron, mostrar SOLO el balance de aciertos y fallos (cero picks apostables)
+      // Si TODOS los partidos de la fecha ya terminaron, mostrar SOLO el balance de aciertos y fallos (+ Mi Ticket del Día si guardó)
       if (cardsDia.length > 0 && pendDia.length === 0) {
-        $("main-stage").innerHTML = renderBloqueFinalizados();
+        $("main-stage").innerHTML = renderBloqueFinalizados() + renderBloqueMiTicketDelDia(false);
         return;
       }
 
@@ -3074,6 +3143,7 @@
           ` : `<div class="card-pad mut">El modelo no ha encontrado oportunidades que cumplan todos los criterios actuales.</div>`}
         </div>
         ${renderBloqueFinalizados()}
+        ${renderBloqueMiTicketDelDia(false)}
       `;
     }
 
@@ -3361,13 +3431,16 @@
         `;
       };
 
+      const perfilIa = CENTRO?.perfil_usuario_ia;
+      const adaptadoLbl = perfilIa?.activo_ia ? `<span class="tag info" style="font-size:9.5px;margin-left:5px" title="${esc(perfilIa.resumen_prompt || 'Recomendaciones adaptadas a tus tickets previos')}">✨ Adaptado a tu historial</span>` : "";
+
       root.innerHTML = `
         <div class="fchat-panel" role="dialog" aria-label="Chat Analista IA">
           <div class="fchat-hdr">
             <div style="display:flex;align-items:center;gap:7px;min-width:0">
               <span style="font-size:18px">🤖</span>
               <div style="min-width:0">
-                <b style="font-size:13px;color:#fff;display:block;line-height:1.15">Chat Analista IA</b>
+                <b style="font-size:13px;color:#fff;display:block;line-height:1.15">Chat Analista IA ${adaptadoLbl}</b>
                 <span class="mut" style="font-size:10.5px">${quotaTxt ? `⚡ ${esc(quotaTxt)} · ` : ""}${ctxPartNom ? `⚽ ${esc(ctxPartNom)}` : esc(LIGA_FILTRO === "TODAS" ? "Tus ligas activas" : ligaMeta(LIGA_FILTRO).nombre)}</span>
               </div>
             </div>
@@ -3618,6 +3691,15 @@
               <div class="card card-pad" style="border-left:3px solid var(--acc);background:rgba(56,189,248,.06)">
                 <div style="font-size:11px;font-weight:700;color:var(--acc);text-transform:uppercase;margin-bottom:4px">Lectura de ${esc(ligaLbl)}</div>
                 <div style="color:var(--txt);line-height:1.5">${esc(fmtEs(d.resumen_jornada))}</div>
+              </div>
+            ` : ""}
+            ${d.recomendacion_personal?.activo ? `
+              <div class="card card-pad" style="border-left:3px solid var(--ok);background:rgba(16,185,129,.07)">
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+                  <span class="tag ok" style="font-size:10px">✨ Adaptado a tu historial</span>
+                  <span class="mut" style="font-size:11px">Solo visible para tu cuenta</span>
+                </div>
+                <div style="color:var(--txt);font-size:12.5px;line-height:1.45">${esc(fmtEs(d.recomendacion_personal.nota || ""))}</div>
               </div>
             ` : ""}
 

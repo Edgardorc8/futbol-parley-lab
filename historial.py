@@ -751,6 +751,16 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             estado TEXT NOT NULL DEFAULT 'ABIERTO',
             nota_resolucion TEXT NOT NULL DEFAULT ''
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS user_ai_profiles (
+            user_id INTEGER PRIMARY KEY,
+            total_tickets INTEGER NOT NULL DEFAULT 0,
+            liquidados INTEGER NOT NULL DEFAULT 0,
+            ganados INTEGER NOT NULL DEFAULT 0,
+            perdidos INTEGER NOT NULL DEFAULT 0,
+            tasa_acierto REAL,
+            perfil_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL
+        )""")
         c.execute("CREATE INDEX IF NOT EXISTS idx_err_sis_firma_fecha ON errores_sistema(firma, fecha, estado)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_err_sis_estado_ult ON errores_sistema(estado, ultima_vez_at)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_odds_game ON odds_snapshots(game_id)")
@@ -1155,7 +1165,11 @@ def guardar_ticket(data: dict, user_id: int | None = None) -> int:
                    VALUES (?,?,?,?,NULL,'TICKET',?,?,'ACTIVA',?)""",
                 (uid, rk, f_str, p_key, tid, stake, ahora_utc),
             )
-        return tid
+    try:
+        construir_perfil_usuario_ia(uid, guardar=True)
+    except Exception:
+        pass
+    return tid
 
 
 def listar_tickets(user_id: int | None = 1) -> dict:
@@ -1221,23 +1235,39 @@ def estado_ticket(tid: int, resultado: str, notas: str = None, user_id: int | No
                 "UPDATE reservas_exposicion SET estado_reserva='LIBERADA', released_at=? WHERE tipo_apuesta='TICKET' AND ref_id=? AND estado_reserva='ACTIVA'",
                 (ahora_utc, int(tid)),
             )
+    if user_id is not None:
+        try:
+            construir_perfil_usuario_ia(int(user_id), guardar=True)
+        except Exception:
+            pass
     return True
 
 
 def borrar_ticket(tid: int, user_id: int | None = None) -> bool:
     ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    uid_del = user_id
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
         if user_id is not None:
             own = c.execute("SELECT id FROM tickets WHERE id=? AND COALESCE(user_id, 1)=?", (int(tid), int(user_id))).fetchone()
             if not own:
                 return False
+        else:
+            row_u = c.execute("SELECT user_id FROM tickets WHERE id=?", (int(tid),)).fetchone()
+            if row_u and row_u["user_id"] is not None:
+                uid_del = int(row_u["user_id"])
         c.execute(
             "UPDATE reservas_exposicion SET estado_reserva='LIBERADA', released_at=? WHERE tipo_apuesta='TICKET' AND ref_id=? AND estado_reserva='ACTIVA'",
             (ahora_utc, int(tid)),
         )
         cur = c.execute("DELETE FROM tickets WHERE id=?", (int(tid),))
-        return cur.rowcount > 0
+        ok = cur.rowcount > 0
+    if ok and uid_del is not None:
+        try:
+            construir_perfil_usuario_ia(int(uid_del), guardar=True)
+        except Exception:
+            pass
+    return ok
 
 
 def _clasificar_temporalidad_captura(
@@ -1910,12 +1940,41 @@ def _extraer_eventos_espn(sb: dict) -> dict[str, dict]:
                 sa = int(float(teams["away"]["score"]))
             except Exception:
                 sh = sa = None
+        h_nom = str(((teams.get("home") or {}).get("team") or {}).get("displayName") or "").strip()
+        a_nom = str(((teams.get("away") or {}).get("team") or {}).get("displayName") or "").strip()
         mapa[str(e["id"])] = {
             "completed": completed,
             "estado_texto": desc,
             "marcador": (sh, sa) if (sh is not None and sa is not None) else None,
+            "home_nombre": h_nom,
+            "away_nombre": a_nom,
         }
     return mapa
+
+
+def _buscar_evento_por_gid_o_equipos(
+    ev_map: dict[str, dict] | None,
+    gid: str,
+    home_nombre: str = "",
+    away_nombre: str = "",
+) -> dict | None:
+    """Busca un evento primero por game_id y, como respaldo (ESPN vs Bzzoiro), por equipos normalizados."""
+    if not ev_map:
+        return None
+    if gid and gid in ev_map:
+        return ev_map[gid]
+    nh = F.normalizar_nombre(home_nombre or "")
+    na = F.normalizar_nombre(away_nombre or "")
+    if not nh or not na:
+        return None
+    for ev in ev_map.values():
+        eh = F.normalizar_nombre(ev.get("home_nombre") or "")
+        ea = F.normalizar_nombre(ev.get("away_nombre") or "")
+        if not eh or not ea:
+            continue
+        if (nh == eh or nh in eh or eh in nh) and (na == ea or na in ea or ea in na):
+            return ev
+    return None
 
 
 def _mercado_requiere_stats_bzzoiro(mercado: str) -> bool:
@@ -2181,6 +2240,13 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
                     )
 
     _completar_piernas_tickets_perdidos(eventos)
+    if liquidados > 0:
+        uids_liq = {int(tk.get("user_id") or 1) for tk in tickets_pend if tk.get("user_id") is not None}
+        for u_l in uids_liq:
+            try:
+                construir_perfil_usuario_ia(u_l, guardar=True)
+            except Exception:
+                pass
     return liquidados
 
 
@@ -2195,7 +2261,7 @@ def verificar_resultados() -> int:
                           cuota, cuota_ejecutable, stake_aprobado, stake_asignado, odds_event_id
                    FROM picks
                    WHERE resultado='PENDIENTE'
-                      OR (resultado='REVISION_MANUAL' AND COALESCE(cuota_ejecutable, cuota, 0) <= 1.0)"""
+                      OR (resultado='REVISION_MANUAL' AND (COALESCE(marcador, '') = '' OR COALESCE(cuota_ejecutable, cuota, 0) <= 1.0))"""
             ).fetchall()
         ]
 
@@ -2210,7 +2276,9 @@ def verificar_resultados() -> int:
         agente_pend_meta = [
             dict(r)
             for r in c.execute(
-                "SELECT DISTINCT fecha, liga FROM agente_picks WHERE resultado='PENDIENTE'"
+                """SELECT DISTINCT fecha, liga FROM agente_picks
+                   WHERE resultado='PENDIENTE'
+                      OR (resultado='REVISION_MANUAL' AND COALESCE(marcador, '') = '')"""
             ).fetchall()
         ]
 
@@ -2264,6 +2332,7 @@ def verificar_resultados() -> int:
             eventos_global.update(ev_map)
 
     ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    limite_rev_manual = (GR.fecha_operativa_hoy() - dt.timedelta(days=2)).isoformat()
     actualizaciones = []
     stats_bzz_cache: dict[str, dict | None] = {}
 
@@ -2272,15 +2341,15 @@ def verificar_resultados() -> int:
         if not ev_map:
             continue
         gid = str(r["game_id"])
-        if gid not in ev_map:
-            # Evento no identificable en el scoreboard -> enviar a revisión manual sin inventar
-            actualizaciones.append((
-                "REVISION_MANUAL", "", 0.0, 0.0, 0.0, 0.0, 0.0,
-                "espn_scoreboard", ahora_utc, GR.REGLA_LIQUIDACION_VERSION, r["id"],
-            ))
+        ev_info = _buscar_evento_por_gid_o_equipos(ev_map, gid, r.get("home_nombre") or "", r.get("away_nombre") or "")
+        if ev_info is None:
+            # Solo marcar REVISION_MANUAL si la fecha ya tiene >48h de antigüedad; jamás en partidos de hoy o futuros
+            if str(r.get("fecha") or "") < limite_rev_manual:
+                actualizaciones.append((
+                    "REVISION_MANUAL", "", 0.0, 0.0, 0.0, 0.0, 0.0,
+                    "espn_scoreboard", ahora_utc, GR.REGLA_LIQUIDACION_VERSION, r["id"],
+                ))
             continue
-
-        ev_info = ev_map[gid]
         est_ev = "completed" if ev_info["completed"] else (ev_info["estado_texto"] or "scheduled")
         mkt = r.get("mercado_canonico") or r["mercado"] or ""
         ln = r["linea_canonica"] if r.get("linea_canonica") is not None else r.get("linea_alt")
@@ -2625,11 +2694,15 @@ def registrar_picks_agente(fecha: str, res_agente: dict) -> int:
 
 
 def liquidar_agente_picks_pendientes(eventos_por_juego: dict[str, dict] | None = None) -> int:
-    """Liquida automáticamente los picks registrados en agente_picks (incluyendo Córners, Roja y Sin Empate)."""
+    """Liquida automáticamente los picks registrados en agente_picks (y auto-recupera REVISION_MANUAL sin marcador)."""
     with _conn() as c:
         pend = [
             dict(r)
-            for r in c.execute("SELECT * FROM agente_picks WHERE resultado='PENDIENTE'").fetchall()
+            for r in c.execute(
+                """SELECT * FROM agente_picks
+                   WHERE resultado='PENDIENTE'
+                      OR (resultado='REVISION_MANUAL' AND COALESCE(marcador, '') = '')"""
+            ).fetchall()
         ]
     if not pend:
         return 0
@@ -2641,7 +2714,9 @@ def liquidar_agente_picks_pendientes(eventos_por_juego: dict[str, dict] | None =
 
     for r in pend:
         gid = str(r.get("game_id") or "")
-        ev_info = eventos.get(gid)
+        ev_info = _buscar_evento_por_gid_o_equipos(
+            eventos, gid, str(r.get("home_nombre") or ""), str(r.get("away_nombre") or "")
+        )
         if not ev_info:
             continue
         est_ev = "completed" if ev_info.get("completed") else (ev_info.get("estado_texto") or "scheduled")
@@ -2682,7 +2757,9 @@ def liquidar_agente_picks_pendientes(eventos_por_juego: dict[str, dict] | None =
         c.execute("BEGIN IMMEDIATE")
         for est_l, marc, ben_u, liq_at, aid in updates:
             cur = c.execute(
-                "UPDATE agente_picks SET resultado=?, marcador=?, beneficio_u=?, liquidado_at=? WHERE id=? AND resultado='PENDIENTE'",
+                """UPDATE agente_picks
+                   SET resultado=?, marcador=?, beneficio_u=?, liquidado_at=?
+                   WHERE id=? AND resultado IN ('PENDIENTE', 'REVISION_MANUAL')""",
                 (est_l, marc, ben_u, liq_at, aid),
             )
             liq_n += cur.rowcount
@@ -3111,72 +3188,430 @@ def construir_memoria_sistema(
     return mem
 
 
-def obtener_picks_liquidados_partidos(fecha: str) -> dict[str, dict]:
+def obtener_picks_liquidados_partidos(fecha: str, cards: list[dict] | None = None) -> dict[str, dict]:
     """Devuelve el pick original registrado y su resultado real (GANADA/PERDIDA/PUSH) para partidos de una fecha.
 
-    Prioriza `agente_picks` (el pick oficial dado antes del partido) y cae en `picks` si no hay registro en agente_picks.
-    Sirve para mostrar con total honestidad ✓ ACERTADO o ✕ FALLADO en partidos ya finalizados.
+    Triple respaldo determinista (Plan V16):
+      1. `agente_picks` (pick oficial del Agente IA; si quedó en REVISION_MANUAL sin marcador pero el card tiene marcador final, lo liquida al vuelo).
+      2. `predicciones_congeladas` (foto inmutable pre-partido T-30m liquidada contra el marcador final).
+      3. `picks` del modelo (por game_id o por equipos normalizados para compatibilidad ESPN <-> Bzzoiro).
     """
     f_str = str(fecha or "").strip()
     if not f_str:
         return {}
     mapa: dict[str, dict] = {}
+    mapa_equipos: dict[tuple[str, str], dict] = {}
+
+    def _pair_key(h: str, a: str) -> tuple[str, str]:
+        return (F.normalizar_nombre(h or ""), F.normalizar_nombre(a or ""))
+
+    def _match_pair(h: str, a: str) -> dict | None:
+        nh, na = _pair_key(h, a)
+        if not nh or not na:
+            return None
+        if (nh, na) in mapa_equipos:
+            return mapa_equipos[(nh, na)]
+        for (eh, ea), val in mapa_equipos.items():
+            if eh and ea and (nh == eh or nh in eh or eh in nh) and (na == ea or na in ea or ea in na):
+                return val
+        return None
+
+    cards_by_gid: dict[str, dict] = {}
+    for c_it in (cards or []):
+        gid_c = str(c_it.get("game_id") or "").strip()
+        if gid_c:
+            cards_by_gid[gid_c] = c_it
+
     try:
         with _conn() as c:
             try:
                 ag_rows = c.execute(
-                    """SELECT game_id, partido, mercado, seleccion, cuota, probabilidad,
-                              resultado, marcador, razon, rol, id
+                    """SELECT id, game_id, partido, home_nombre, away_nombre, mercado, seleccion, linea,
+                              cuota, probabilidad, resultado, marcador, razon, rol
                        FROM agente_picks
-                       WHERE fecha = ? AND resultado IN ('GANADA', 'PERDIDA', 'PUSH')
-                       ORDER BY CASE WHEN rol='PICK_ESTRELLA' THEN 0 ELSE 1 END, id DESC""",
+                       WHERE fecha = ?
+                       ORDER BY CASE WHEN resultado IN ('GANADA','PERDIDA','PUSH') THEN 0 ELSE 1 END,
+                                CASE WHEN rol='PICK_ESTRELLA' THEN 0 ELSE 1 END, id DESC""",
                     (f_str,),
                 ).fetchall()
             except Exception:
                 ag_rows = []
             for r in ag_rows:
                 gid = str(r["game_id"] or "").strip()
-                if not gid or gid in mapa:
+                res_u = str(r["resultado"] or "").upper()
+                marc_u = str(r["marcador"] or "")
+                # Si el partido ya terminó en cards pero agente_picks aún no liquidó, liquidar determinísticamente al vuelo
+                if res_u not in ("GANADA", "PERDIDA", "PUSH") and gid in cards_by_gid:
+                    cd = cards_by_gid[gid]
+                    if cd.get("completado") and cd.get("marcador_home") is not None and cd.get("marcador_away") is not None:
+                        sh_c, sa_c = int(cd["marcador_home"]), int(cd["marcador_away"])
+                        liq_on = GR.liquidar_mercado_asiatico(
+                            mercado=str(r["mercado"] or ""),
+                            seleccion=str(r["seleccion"] or ""),
+                            linea=r["linea"],
+                            marcador_final=(sh_c, sa_c),
+                            cuota=max(1.01, float(r["cuota"] or 1.01)),
+                            stake=1.0,
+                            home_nombre=str(r["home_nombre"] or (cd.get("home") or {}).get("nombre") or ""),
+                            away_nombre=str(r["away_nombre"] or (cd.get("away") or {}).get("nombre") or ""),
+                            estado_evento="completed",
+                        )
+                        if liq_on["estado_liquidacion"] in ("GANADA", "PERDIDA", "PUSH"):
+                            res_u = liq_on["estado_liquidacion"]
+                            marc_u = f"{sh_c}-{sa_c}"
+                if res_u not in ("GANADA", "PERDIDA", "PUSH"):
                     continue
-                mapa[gid] = {
+                entry = {
                     "disponible": True,
                     "mercado": r["mercado"],
                     "seleccion": r["seleccion"],
                     "cuota_ejecutable": float(r["cuota"] or 0.0),
                     "probabilidad": float(r["probabilidad"] or 0.0),
-                    "resultado": str(r["resultado"] or "").upper(),
-                    "marcador": str(r["marcador"] or ""),
+                    "resultado": res_u,
+                    "marcador": marc_u,
                     "razon": str(r["razon"] or ""),
                     "origen": "agente",
                 }
+                if gid and gid not in mapa:
+                    mapa[gid] = entry
+                pk_eq = _pair_key(r["home_nombre"] or "", r["away_nombre"] or "")
+                if pk_eq[0] and pk_eq[1] and pk_eq not in mapa_equipos:
+                    mapa_equipos[pk_eq] = entry
+
+            # Prioridad 2: predicciones_congeladas (foto inmutable T-30m liquidada contra marcador real)
+            if cards:
+                try:
+                    cong = obtener_predicciones_congeladas(f_str)
+                except Exception:
+                    cong = {}
+                for c_it in cards:
+                    if not c_it.get("completado") or c_it.get("marcador_home") is None or c_it.get("marcador_away") is None:
+                        continue
+                    gid_c = str(c_it.get("game_id") or "").strip()
+                    if not gid_c or gid_c in mapa:
+                        continue
+                    fz = cong.get(gid_c)
+                    if not fz:
+                        continue
+                    cm = fz.get("card_motor") or {}
+                    pd_f = cm.get("pick_duro") or {}
+                    if not pd_f.get("disponible") or not pd_f.get("mercado"):
+                        continue
+                    sh_c, sa_c = int(c_it["marcador_home"]), int(c_it["marcador_away"])
+                    cuo_f = float(pd_f.get("cuota_ejecutable") or 0.0)
+                    liq_f = GR.liquidar_mercado_asiatico(
+                        mercado=str(pd_f.get("mercado") or ""),
+                        seleccion=str(pd_f.get("seleccion") or ""),
+                        linea=pd_f.get("linea"),
+                        marcador_final=(sh_c, sa_c),
+                        cuota=cuo_f if cuo_f > 1.0 else 1.01,
+                        stake=1.0,
+                        home_nombre=str((c_it.get("home") or {}).get("nombre") or ""),
+                        away_nombre=str((c_it.get("away") or {}).get("nombre") or ""),
+                        estado_evento="completed",
+                    )
+                    if liq_f["estado_liquidacion"] in ("GANADA", "PERDIDA", "PUSH"):
+                        mapa[gid_c] = {
+                            "disponible": True,
+                            "mercado": pd_f.get("mercado"),
+                            "seleccion": pd_f.get("seleccion"),
+                            "cuota_ejecutable": cuo_f if cuo_f > 1.0 else None,
+                            "probabilidad": float(pd_f.get("probabilidad") or 0.0),
+                            "resultado": liq_f["estado_liquidacion"],
+                            "marcador": f"{sh_c}-{sa_c}",
+                            "razon": str(pd_f.get("razon") or ""),
+                            "origen": "congelado",
+                        }
+
+            # Prioridad 3: picks del modelo (prioriza cuota real > 1.0, luego mejor prob_real; empareja por gid o equipos)
             pk_rows = c.execute(
-                """SELECT game_id, partido, COALESCE(NULLIF(mercado_canonico,''), mercado) AS mkt,
+                """SELECT game_id, partido, home_nombre, away_nombre,
+                          COALESCE(NULLIF(mercado_canonico,''), mercado) AS mkt,
                           seleccion, COALESCE(cuota_ejecutable, cuota) AS cuo, prob_real,
                           resultado, marcador, es_recomendado
                    FROM picks
                    WHERE fecha = ? AND resultado IN ('GANADA', 'PERDIDA', 'PUSH')
-                     AND COALESCE(cuota_ejecutable, cuota) > 1.0
-                   ORDER BY es_recomendado DESC, prob_real DESC""",
+                   ORDER BY CASE WHEN COALESCE(cuota_ejecutable, cuota, 0) > 1.0 THEN 0 ELSE 1 END,
+                            es_recomendado DESC, prob_real DESC""",
                 (f_str,),
             ).fetchall()
             for r in pk_rows:
                 gid = str(r["game_id"] or "").strip()
-                if not gid or gid in mapa:
-                    continue
-                mapa[gid] = {
+                cuo_v = float(r["cuo"] or 0.0)
+                entry = {
                     "disponible": True,
                     "mercado": r["mkt"],
                     "seleccion": r["seleccion"],
-                    "cuota_ejecutable": float(r["cuo"] or 0.0),
+                    "cuota_ejecutable": cuo_v if cuo_v > 1.0 else None,
                     "probabilidad": float(r["prob_real"] or 0.0),
                     "resultado": str(r["resultado"] or "").upper(),
                     "marcador": str(r["marcador"] or ""),
                     "razon": "",
                     "origen": "modelo",
                 }
+                if gid and gid not in mapa:
+                    mapa[gid] = entry
+                pk_eq = _pair_key(r["home_nombre"] or "", r["away_nombre"] or "")
+                if pk_eq[0] and pk_eq[1] and pk_eq not in mapa_equipos:
+                    mapa_equipos[pk_eq] = entry
+
+            # Enlazar cards cuyo game_id difiera (ej. ESPN local vs Bzzoiro) mediante equipos normalizados
+            for c_it in (cards or []):
+                gid_c = str(c_it.get("game_id") or "").strip()
+                if not gid_c or gid_c in mapa:
+                    continue
+                h_c = str((c_it.get("home") or {}).get("nombre") or "")
+                a_c = str((c_it.get("away") or {}).get("nombre") or "")
+                hit = _match_pair(h_c, a_c)
+                if hit:
+                    mapa[gid_c] = hit
     except Exception:
         return {}
     return mapa
+
+
+# =============================================================================
+# PLAN V16: TICKETS DEL DÍA Y PERFIL ADAPTATIVO DE IA POR USUARIO
+# =============================================================================
+
+def _familia_mercado_usuario(mercado: str) -> str:
+    u = str(mercado or "").strip().upper()
+    if not u:
+        return "Otros"
+    if u == "1X2":
+        return "1X2"
+    if "OVER" in u or "UNDER" in u or "MÁS DE" in u or "MENOS DE" in u:
+        if "CÓRNER" in u or "CORNER" in u:
+            return "Córners"
+        if "TARJETA" in u:
+            return "Tarjetas"
+        return "Goles Más/Menos"
+    if "AMBOS" in u or "BTTS" in u:
+        return "Ambos Anotan"
+    if "DOBLE" in u:
+        return "Doble Oportunidad"
+    if "SIN EMPATE" in u or "DNB" in u:
+        return "Sin Empate"
+    if "HÁNDICAP" in u or "HANDICAP" in u or u.startswith("AH"):
+        return "Hándicap"
+    if "CÓRNER" in u or "CORNER" in u:
+        return "Córners"
+    if "TARJETA" in u or "ROJA" in u:
+        return "Tarjetas"
+    return u[:28]
+
+
+def listar_tickets_usuario_fecha(user_id: int, fecha: str) -> list[dict]:
+    """Devuelve exclusivamente los tickets del usuario asociados a una fecha (fecha principal o cualquier pata)."""
+    f_str = str(fecha or "").strip()
+    if not f_str:
+        return []
+    res = listar_tickets(user_id=int(user_id))
+    out = []
+    for tk in res.get("tickets") or []:
+        patas = tk.get("piernas_estado") or tk.get("patas") or []
+        if str(tk.get("fecha") or "") == f_str or any(str(p.get("fecha") or "") == f_str for p in patas):
+            out.append(tk)
+    return out
+
+
+def construir_perfil_usuario_ia(user_id: int, *, guardar: bool = True, umbral_activo: int = 3) -> dict:
+    """Construye y persiste el perfil adaptativo de un usuario a partir de sus tickets guardados y liquidados."""
+    uid = int(user_id)
+    res_tks = listar_tickets(user_id=uid)
+    tickets = res_tks.get("tickets") or []
+
+    total_tks = len(tickets)
+    gan_tks = sum(1 for t in tickets if str(t.get("resultado") or "").upper() == "GANADA")
+    per_tks = sum(1 for t in tickets if str(t.get("resultado") or "").upper() == "PERDIDA")
+    pen_tks = sum(1 for t in tickets if str(t.get("resultado") or "").upper() == "PENDIENTE")
+    liq_tks = gan_tks + per_tks
+    tasa_tk = round(gan_tks / liq_tks, 4) if liq_tks > 0 else None
+    activo_ia = liq_tks >= int(umbral_activo)
+
+    mkt_stats: dict[str, dict] = {}
+    liga_stats: dict[str, dict] = {}
+    cuotas_patas: list[float] = []
+    cuotas_tks: list[float] = []
+    n_patas_list: list[int] = []
+    por_tamano: dict[str, dict] = {
+        "SIMPLE": {"g": 0, "p": 0},
+        "COMBINADA_CORTA": {"g": 0, "p": 0},
+        "PARLEY_LARGO": {"g": 0, "p": 0},
+    }
+
+    decididos_recientes: list[str] = []
+    for tk in tickets:
+        patas = tk.get("piernas_estado") or tk.get("patas") or []
+        n_p = len(patas)
+        if n_p > 0:
+            n_patas_list.append(n_p)
+        cuo_t = float(tk.get("cuota_total") or 0.0)
+        if cuo_t > 1.0:
+            cuotas_tks.append(cuo_t)
+        res_u = str(tk.get("resultado") or "").upper()
+        cat_tam = "SIMPLE" if n_p <= 1 else ("COMBINADA_CORTA" if n_p <= 3 else "PARLEY_LARGO")
+        if res_u in ("GANADA", "PERDIDA"):
+            if len(decididos_recientes) < 10:
+                decididos_recientes.append("G" if res_u == "GANADA" else "P")
+            por_tamano[cat_tam]["g" if res_u == "GANADA" else "p"] += 1
+
+        for pt in patas:
+            cuo_p = float(pt.get("cuota") or 0.0)
+            if cuo_p > 1.0:
+                cuotas_patas.append(cuo_p)
+            fam = _familia_mercado_usuario(pt.get("mercado") or "")
+            ms = mkt_stats.setdefault(fam, {"total": 0, "ganadas": 0, "perdidas": 0})
+            ms["total"] += 1
+            lg = str(pt.get("liga_nombre") or pt.get("liga") or "").strip()
+            ls = liga_stats.setdefault(lg, {"total": 0, "ganadas": 0, "perdidas": 0}) if lg else None
+            if ls is not None:
+                ls["total"] += 1
+
+            est_p = str(pt.get("estado_liquidacion") or "").upper()
+            if not est_p and n_p == 1 and res_u in ("GANADA", "PERDIDA"):
+                est_p = res_u
+            if est_p in ("GANADA", "MEDIA_GANADA"):
+                ms["ganadas"] += 1
+                if ls is not None:
+                    ls["ganadas"] += 1
+            elif est_p in ("PERDIDA", "MEDIA_PERDIDA"):
+                ms["perdidas"] += 1
+                if ls is not None:
+                    ls["perdidas"] += 1
+
+    mercados_fuertes = []
+    mercados_debiles = []
+    for fam, st in mkt_stats.items():
+        dec = st["ganadas"] + st["perdidas"]
+        if dec >= 2:
+            rate = round(st["ganadas"] / dec, 4)
+            item = {"mercado": fam, "ganadas": st["ganadas"], "perdidas": st["perdidas"], "acierto": rate}
+            if rate >= 0.60:
+                mercados_fuertes.append(item)
+            elif rate <= 0.42:
+                mercados_debiles.append(item)
+    mercados_fuertes.sort(key=lambda x: (-x["acierto"], -(x["ganadas"] + x["perdidas"])))
+    mercados_debiles.sort(key=lambda x: (x["acierto"], -(x["ganadas"] + x["perdidas"])))
+
+    ligas_fuertes = []
+    for lg, st in liga_stats.items():
+        dec = st["ganadas"] + st["perdidas"]
+        if dec >= 2:
+            rate = round(st["ganadas"] / dec, 4)
+            if rate >= 0.55:
+                ligas_fuertes.append({"liga": lg, "ganadas": st["ganadas"], "perdidas": st["perdidas"], "acierto": rate})
+    ligas_fuertes.sort(key=lambda x: (-x["acierto"], -x["ganadas"]))
+
+    prom_patas = round(sum(n_patas_list) / len(n_patas_list), 2) if n_patas_list else 0.0
+    if prom_patas <= 1.4:
+        estilo_ticket = "SIMPLE"
+    elif prom_patas <= 3.2:
+        estilo_ticket = "COMBINADA_CORTA"
+    else:
+        estilo_ticket = "PARLEY_LARGO"
+
+    cuo_p_avg = round(sum(cuotas_patas) / len(cuotas_patas), 2) if cuotas_patas else None
+    cuo_t_avg = round(sum(cuotas_tks) / len(cuotas_tks), 2) if cuotas_tks else None
+
+    alertas: list[str] = []
+    if mercados_debiles:
+        d0 = mercados_debiles[0]
+        alertas.append(f"Tu mercado más flojo es {d0['mercado']} ({d0['acierto']*100:.0f}% en {d0['ganadas']+d0['perdidas']} patas).")
+    pl_st = por_tamano["PARLEY_LARGO"]
+    cc_st = por_tamano["COMBINADA_CORTA"]
+    if (pl_st["g"] + pl_st["p"]) >= 2 and (cc_st["g"] + cc_st["p"]) >= 2:
+        r_pl = pl_st["g"] / (pl_st["g"] + pl_st["p"])
+        r_cc = cc_st["g"] / (cc_st["g"] + cc_st["p"])
+        if r_pl + 0.15 < r_cc:
+            alertas.append("Tus combinadas cortas (2-3 patas) aciertan bastante más que tus parleys de 4+ patas.")
+
+    racha_txt = "".join(decididos_recientes) if decididos_recientes else ""
+    partes_res: list[str] = []
+    if activo_ia:
+        partes_res.append(
+            f"Historial personal del usuario: {liq_tks} tickets liquidados ({gan_tks}G/{per_tks}P, acierto {(tasa_tk or 0)*100:.0f}%), "
+            f"estilo habitual={estilo_ticket} (prom. {prom_patas:.1f} patas"
+            + (f", cuota media por pata @{cuo_p_avg:.2f}" if cuo_p_avg else "")
+            + ")."
+        )
+        if mercados_fuertes:
+            partes_res.append("Mercados fuertes del usuario: " + ", ".join(f"{m['mercado']} ({m['acierto']*100:.0f}%)" for m in mercados_fuertes[:3]) + ".")
+        if mercados_debiles:
+            partes_res.append("Mercados débiles del usuario (evitar o advertir): " + ", ".join(f"{m['mercado']} ({m['acierto']*100:.0f}%)" for m in mercados_debiles[:2]) + ".")
+        if ligas_fuertes:
+            partes_res.append("Ligas fuertes: " + ", ".join(l["liga"] for l in ligas_fuertes[:3]) + ".")
+        if racha_txt:
+            partes_res.append(f"Últimos tickets (reciente->antiguo): {racha_txt}.")
+
+    perfil = {
+        "user_id": uid,
+        "activo_ia": activo_ia,
+        "umbral_activo": int(umbral_activo),
+        "total_tickets": total_tks,
+        "liquidados": liq_tks,
+        "ganados": gan_tks,
+        "perdidos": per_tks,
+        "pendientes": pen_tks,
+        "tasa_acierto": tasa_tk,
+        "estilo_ticket": estilo_ticket,
+        "promedio_patas": prom_patas,
+        "cuota_media_pata": cuo_p_avg,
+        "cuota_media_ticket": cuo_t_avg,
+        "mercados_fuertes": mercados_fuertes[:4],
+        "mercados_debiles": mercados_debiles[:3],
+        "ligas_fuertes": ligas_fuertes[:4],
+        "racha_reciente": racha_txt,
+        "alertas_propias": alertas,
+        "resumen_prompt": " ".join(partes_res).strip(),
+    }
+
+    if guardar:
+        ahora_iso = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        try:
+            with _conn() as c:
+                c.execute(
+                    """CREATE TABLE IF NOT EXISTS user_ai_profiles (
+                        user_id INTEGER PRIMARY KEY,
+                        total_tickets INTEGER NOT NULL DEFAULT 0,
+                        liquidados INTEGER NOT NULL DEFAULT 0,
+                        ganados INTEGER NOT NULL DEFAULT 0,
+                        perdidos INTEGER NOT NULL DEFAULT 0,
+                        tasa_acierto REAL,
+                        perfil_json TEXT NOT NULL DEFAULT '{}',
+                        updated_at TEXT NOT NULL
+                    )"""
+                )
+                c.execute(
+                    """INSERT INTO user_ai_profiles
+                       (user_id, total_tickets, liquidados, ganados, perdidos, tasa_acierto, perfil_json, updated_at)
+                       VALUES (?,?,?,?,?,?,?,?)
+                       ON CONFLICT(user_id) DO UPDATE SET
+                         total_tickets=excluded.total_tickets,
+                         liquidados=excluded.liquidados,
+                         ganados=excluded.ganados,
+                         perdidos=excluded.perdidos,
+                         tasa_acierto=excluded.tasa_acierto,
+                         perfil_json=excluded.perfil_json,
+                         updated_at=excluded.updated_at""",
+                    (uid, total_tks, liq_tks, gan_tks, per_tks, tasa_tk, json.dumps(perfil, ensure_ascii=False), ahora_iso),
+                )
+        except Exception:
+            pass
+    return perfil
+
+
+def obtener_perfil_usuario_ia(user_id: int) -> dict:
+    """Lee el perfil adaptativo cacheado en SQLite o lo construye al instante si aún no existe."""
+    uid = int(user_id)
+    try:
+        with _conn() as c:
+            row = c.execute("SELECT perfil_json FROM user_ai_profiles WHERE user_id=?", (uid,)).fetchone()
+            if row and row["perfil_json"]:
+                return json.loads(row["perfil_json"])
+    except Exception:
+        pass
+    return construir_perfil_usuario_ia(uid, guardar=True)
 
 
 # =============================================================================

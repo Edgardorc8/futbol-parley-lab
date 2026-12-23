@@ -598,7 +598,13 @@ def liquidar_mercado_asiatico(
     est_ev = str(estado_evento or "").strip().lower()
     if any(k in est_ev for k in ("postponed", "aplazado", "canceled", "cancelled", "suspended", "abandoned")):
         return _resultado_simple_liquidador("REVISION_MANUAL", cuota, stake)
-    if any(k in est_ev for k in ("in progress", "halftime", "first half", "second half", "live", "scheduled")):
+    if est_ev in ("ns", "ht", "tbd", "pre", "1h", "2h", "et", "pen") or any(
+        k in est_ev for k in (
+            "in progress", "inprogress", "halftime", "half time", "first half", "second half",
+            "1st_half", "2nd_half", "1st half", "2nd half", "live", "scheduled",
+            "notstarted", "not_started", "not started", "upcoming", "timed", "pending",
+        )
+    ):
         return _resultado_simple_liquidador("PENDIENTE", cuota, stake)
 
     if marcador_final is None:

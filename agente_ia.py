@@ -1718,6 +1718,7 @@ def responder_chat_usuario(
     partido_actual: str | None = None,
     modo: str = "consenso",
     usar_doble_agente: bool = True,
+    perfil_usuario: dict | None = None,
 ) -> dict:
     """Chatbox Interactivo Doble IA (Analista + Auditor Escéptico) 100% conectado al motor matemático, V11 y V12."""
     q = str(pregunta or "").strip()
@@ -1807,6 +1808,22 @@ def responder_chat_usuario(
                 partido_enfoque = {"game_id": p_doc.get("game_id"), "equipos": p_doc.get("equipos"), "liga": p_doc.get("liga")}
                 break
 
+    perfil_activo = bool(perfil_usuario and perfil_usuario.get("activo_ia"))
+    perfil_ctx = None
+    if perfil_activo:
+        perfil_ctx = {
+            "liquidados": perfil_usuario.get("liquidados"),
+            "tasa_acierto": perfil_usuario.get("tasa_acierto"),
+            "estilo_ticket": perfil_usuario.get("estilo_ticket"),
+            "promedio_patas": perfil_usuario.get("promedio_patas"),
+            "cuota_media_pata": perfil_usuario.get("cuota_media_pata"),
+            "mercados_fuertes": perfil_usuario.get("mercados_fuertes") or [],
+            "mercados_debiles": perfil_usuario.get("mercados_debiles") or [],
+            "ligas_fuertes": perfil_usuario.get("ligas_fuertes") or [],
+            "alertas_propias": perfil_usuario.get("alertas_propias") or [],
+            "resumen": perfil_usuario.get("resumen_prompt") or "",
+        }
+
     prompt = (
         "Eres el Analista Cuantitativo Interactivo de Fútbol Parley Lab. "
         "Responde al usuario en español claro y directo basándote EXCLUSIVAMENTE en los hechos reales del DOSSIER, "
@@ -1821,6 +1838,9 @@ def responder_chat_usuario(
         "si una pata es débil o está en CUARENTENA, propón un 'reemplazo_id' exacto del catálogo.\n"
         "5. Si el usuario pregunta por TARJETAS, usa los datos reales de 'tarjetas_modelo' (tarjetas esperadas, disciplina de cada equipo, faltas, árbitro y probabilidades de Más/Menos 3.5, 4.5, 5.5 y Roja); aclara si la línea es proyección estadística del modelo cuando no haya cuota publicada.\n"
         "6. Usa SIEMPRE español ('Más de'/'Menos de', nunca 'Over'/'Under') y prioriza mercados 'ALTO_ACIERTO' evitando 'CUARENTENA'.\n"
+        "7. Si PERFIL_PERSONAL_USUARIO no es null, adapta tus sugerencias y alertas al historial real de ese usuario "
+        "(priorizando entre los picks sólidos del catálogo los mercados, ligas y tamaño de combinada donde mejor rinde, y advirtiéndole con tacto si incluye un mercado débil suyo), "
+        "pero JAMÁS recomiendes una mala apuesta solo por costumbre del usuario.\n"
         "Devuelve SOLO un objeto JSON con esta estructura exacta:\n"
         "{\n"
         '  "respuesta": "Explicación clara y directa con los números reales del motor.",\n'
@@ -1833,7 +1853,7 @@ def responder_chat_usuario(
         '  "nota_combinada": "Breve opinión de solidez/riesgo o vacío si no aplica."\n'
         "}\n\n"
         f"PARTIDO_EN_PANTALLA_USUARIO: {json.dumps(partido_enfoque, ensure_ascii=False)}\n"
-        f"BANCA_Y_RIESGO_USUARIO: {json.dumps(ctx_riesgo, ensure_ascii=False)}\n"
+        f"PERFIL_PERSONAL_USUARIO: {json.dumps(perfil_ctx, ensure_ascii=False)}\n"
         f"BOLETA_USUARIO_A_VALIDAR: {json.dumps(boleta_ctx, ensure_ascii=False)}\n"
         f"HISTORIAL_RECIENTE: {json.dumps(hist_corto, ensure_ascii=False)}\n"
         f"PREGUNTA_USUARIO: {q}\n"
@@ -1991,8 +2011,95 @@ def responder_chat_usuario(
         "combinada": combinada,
         "validacion_boleta": validacion_boleta,
         "auditoria_doble_ia": auditoria_doble_ia,
+        "adaptado_usuario": perfil_activo,
         "modelo_ia": f"{prov_usado}:{modelo_usado}",
     }
+
+
+def personalizar_picks_agente_para_usuario(res_ia: dict | None, perfil_usuario: dict | None) -> dict | None:
+    """Agrega una capa ligera de adaptación personal (sin mutar la caché global ni gastar llamadas LLM extra)."""
+    if not isinstance(res_ia, dict) or not res_ia.get("ok"):
+        return res_ia
+    if not isinstance(perfil_usuario, dict) or not perfil_usuario.get("activo_ia"):
+        return res_ia
+
+    fuertes = {str(m.get("mercado") or "").lower() for m in (perfil_usuario.get("mercados_fuertes") or [])}
+    debiles = {str(m.get("mercado") or "").lower() for m in (perfil_usuario.get("mercados_debiles") or [])}
+    ligas_f = {str(l.get("liga") or "").lower() for l in (perfil_usuario.get("ligas_fuertes") or [])}
+    cuo_pref = perfil_usuario.get("cuota_media_pata")
+
+    def _fam(mkt: str) -> str:
+        u = str(mkt or "").upper()
+        if u == "1X2":
+            return "1x2"
+        if "CÓRNER" in u or "CORNER" in u:
+            return "córners"
+        if "TARJETA" in u or "ROJA" in u:
+            return "tarjetas"
+        if "OVER" in u or "UNDER" in u or "MÁS DE" in u or "MENOS DE" in u:
+            return "goles más/menos"
+        if "AMBOS" in u or "BTTS" in u:
+            return "ambos anotan"
+        if "DOBLE" in u:
+            return "doble oportunidad"
+        if "SIN EMPATE" in u or "DNB" in u:
+            return "sin empate"
+        if "HÁNDICAP" in u or "HANDICAP" in u or u.startswith("AH"):
+            return "hándicap"
+        return u.lower()
+
+    picks_base = list(res_ia.get("picks_oficiales") or res_ia.get("selecciones") or [])
+    puntuados: list[tuple[float, dict]] = []
+    for pk in picks_base:
+        if not isinstance(pk, dict):
+            continue
+        sc = float(pk.get("probabilidad") or 0.5) * 100.0
+        fm = _fam(pk.get("mercado") or "")
+        lg_n = str(pk.get("liga_nombre") or pk.get("liga") or "").lower()
+        if fm in fuertes:
+            sc += 18.0
+        elif fm in debiles:
+            sc -= 15.0
+        if lg_n and lg_n in ligas_f:
+            sc += 8.0
+        if cuo_pref and pk.get("cuota"):
+            try:
+                diff = abs(float(pk["cuota"]) - float(cuo_pref))
+                if diff <= 0.35:
+                    sc += 5.0
+            except Exception:
+                pass
+        puntuados.append((sc, pk))
+    puntuados.sort(key=lambda x: -x[0])
+    afines = [p for _, p in puntuados[:3]]
+
+    estilo_map = {
+        "SIMPLE": "apuestas simples",
+        "COMBINADA_CORTA": "combinadas cortas (2-3 patas)",
+        "PARLEY_LARGO": "parleys largos (4+ patas)",
+    }
+    est_lbl = estilo_map.get(str(perfil_usuario.get("estilo_ticket") or ""), "tus tickets")
+    ac_pct = round(float(perfil_usuario.get("tasa_acierto") or 0.0) * 100.0, 0)
+    nota_parts = [f"Adaptado a tus {perfil_usuario.get('liquidados')} tickets liquidados ({ac_pct:.0f}% acierto · {est_lbl})."]
+    if perfil_usuario.get("mercados_fuertes"):
+        nota_parts.append(
+            "Tus mercados fuertes: " + ", ".join(m["mercado"] for m in perfil_usuario["mercados_fuertes"][:2]) + "."
+        )
+    if perfil_usuario.get("alertas_propias"):
+        nota_parts.append(perfil_usuario["alertas_propias"][0])
+
+    out = dict(res_ia)
+    out["adaptado_usuario"] = True
+    out["recomendacion_personal"] = {
+        "activo": True,
+        "liquidados": perfil_usuario.get("liquidados"),
+        "tasa_acierto": perfil_usuario.get("tasa_acierto"),
+        "estilo_ticket": perfil_usuario.get("estilo_ticket"),
+        "nota": " ".join(nota_parts),
+        "picks_afines": afines,
+        "alertas_propias": perfil_usuario.get("alertas_propias") or [],
+    }
+    return out
 
 
 def fusionar_resultados_agente(resultados: list[dict]) -> dict | None:
