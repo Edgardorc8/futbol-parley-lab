@@ -1267,6 +1267,19 @@ def api_historial(
     return res
 
 
+@app.get("/api/historial/agente")
+def api_historial_agente_fecha(
+    fecha: str | None = None,
+    user: dict = Depends(require_active_subscription),
+):
+    """Devuelve todos los picks del Agente IA para una fecha específica (sin truncamiento) respetando las ligas del plan."""
+    f = _fecha(fecha)
+    permitidas = CL.resolver_ligas_permitidas_usuario(user)
+    ligas_fil = None if len(permitidas) >= len(F.LIGAS) else permitidas
+    data = H.listar_picks_agente_por_fecha(str(f), ligas_permitidas=ligas_fil)
+    return {"ok": True, **data}
+
+
 @app.post("/api/apuestas/simple")
 def api_registrar_simple(datos: dict = Body(...), user: dict = Depends(require_active_subscription)):
     """Registra una reserva atómica de apuesta simple usando exclusivamente la banca privada del suscriptor."""

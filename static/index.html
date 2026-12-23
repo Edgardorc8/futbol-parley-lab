@@ -710,7 +710,7 @@
     let AGENTE_USAR_CONSENSO = true, AGENTE_AUTO = (localStorage.getItem("fpl_auto_ia") === "1");
     let AGENTE_PROG = null, AGENTE_START_MS = 0, AGENTE_TIMER_ID = null, AGENTE_POLL_ID = null;
     let VISTA = "centro", MKT_TAB = "1x2", MATCH_MKT_TAB = "todos", BEST_MKT_FILTRO = "TODOS", AGENTE_MKT_TAB = "RESUMEN", LIGA_FILTRO = "TODAS", BUSQ_TXT = "";
-    let HIST_TAB = "mis_apuestas", HIST_TK_FILTRO = "TODOS", HIST_MODELO_FECHA = "", BUSY = false, UNIV_PAGE = 1, SOLO_LIMPIOS = false;
+    let HIST_TAB = "mis_apuestas", HIST_TK_FILTRO = "TODOS", HIST_MODELO_FECHA = "", HIST_AGENTE_FECHA = "", HIST_AGENTE_CACHE = {}, HIST_AGENTE_FETCHING = "", HIST_AGENTE_TRIED = new Set(), BUSY = false, UNIV_PAGE = 1, SOLO_LIMPIOS = false;
     let CAL_Y = new Date().getFullYear(), CAL_M = new Date().getMonth();
     let CARRITO_SELS = new Map(); // "fecha|partido|mercado|seleccion" -> { g, s }
     let TICKET_EVAL = null, STAKE_INPUT = "", NOTAS_INPUT = "";
@@ -1272,6 +1272,7 @@
         }
         if (seq !== REQ_SEQ) return;
         JORNADA = j; HIST = h; DIAG = d; CENTRO = c; OBS_DATA = o;
+        HIST_AGENTE_CACHE = {}; HIST_AGENTE_TRIED = new Set();
         // Si la liga seleccionada no tiene partidos en la nueva fecha pero sí hay otras ligas, volver a Todas automáticamente
         const cardsNuevas = c?.partidos_cards || [];
         if (LIGA_FILTRO !== "TODAS" && cardsNuevas.length > 0 && !cardsNuevas.some(x => x.liga === LIGA_FILTRO)) {
@@ -1330,6 +1331,7 @@
     async function sincronizarHistorialAuto() {
       try {
         HIST = await apiJson(`/api/historial?verificar=true&solo_limpios=${SOLO_LIMPIOS ? "true" : "false"}&incluir_bloqueados=true`);
+        HIST_AGENTE_CACHE = {}; HIST_AGENTE_TRIED = new Set();
         renderTodo();
       } catch (_) {}
     }
@@ -3834,6 +3836,35 @@
     // =========================================================================
     // 6. HISTORIAL UNIFICADO (MIS APUESTAS/TICKETS + RESULTADOS DEL MODELO)
     // =========================================================================
+    async function cargarHistorialAgenteFecha(fechaIso, force = false) {
+      const f = String(fechaIso || "").trim() || isoLocalDate(0);
+      if (!force && (HIST_AGENTE_CACHE[f] || HIST_AGENTE_TRIED.has(f) || HIST_AGENTE_FETCHING === f)) return;
+      HIST_AGENTE_FETCHING = f;
+      HIST_AGENTE_TRIED.add(f);
+      try {
+        const res = await apiJson(`/api/historial/agente?fecha=${encodeURIComponent(f)}`);
+        HIST_AGENTE_CACHE[f] = {
+          picks: Array.isArray(res?.picks) ? res.picks : [],
+          resumen: res?.resumen || null,
+        };
+      } catch (err) {
+        reportarErrorInterno("HIST_AGENTE_FECHA_ERR", err, { fecha: f });
+      } finally {
+        if (HIST_AGENTE_FETCHING === f) HIST_AGENTE_FETCHING = "";
+        if (VISTA === "hist" && HIST_TAB === "agente_ia" && (HIST_AGENTE_FECHA || isoLocalDate(0)) === f) {
+          renderHistorialUnificado();
+        }
+      }
+    }
+
+    function seleccionarFechaHistorialAgente(fechaStr) {
+      const f = String(fechaStr || "").trim() || isoLocalDate(0);
+      HIST_AGENTE_FECHA = f;
+      HIST_AGENTE_TRIED.delete(f);
+      renderHistorialUnificado();
+      cargarHistorialAgenteFecha(f, !HIST_AGENTE_CACHE[f]);
+    }
+
     function renderHistorialUnificado() {
       const tks = HIST?.tickets_resumen?.tickets || [];
       const tkRes = HIST?.tickets_resumen || {};
@@ -3844,7 +3875,8 @@
       const acMod = u.acierto ?? HIST?.acierto ?? ((ganMod + perMod) > 0 ? ganMod / (ganMod + perMod) : null);
       const pm = HIST?.por_mercado || [];
       const agRes = HIST?.agente_resumen || {};
-      const agPicks = agRes.picks_recientes || [];
+      const agPicksTodos = agRes.picks_recientes || [];
+      const agFechasDisp = Array.isArray(agRes.fechas_disponibles) ? agRes.fechas_disponibles : [];
       const agGl = agRes.global || {};
       const agCons = agRes.consenso || {};
       const picksLiq = (HIST?.picks || []).filter(p => p.resultado && p.resultado !== "REVISION_MANUAL");
@@ -3873,6 +3905,22 @@
       const fechasDispMod = [...new Set(grpTodos.map(g => g.fecha).filter(Boolean))].sort((a, b) => String(b).localeCompare(String(a)));
       const hoyIso = isoLocalDate(0);
       const ayerIso = isoLocalDate(-1);
+      const fechaAgAct = HIST_AGENTE_FECHA || hoyIso;
+      const agCacheDia = HIST_AGENTE_CACHE[fechaAgAct] || null;
+      const agPicks = agCacheDia
+        ? agCacheDia.picks
+        : agPicksTodos.filter(p => String(p.fecha || "") === fechaAgAct);
+      const agDiaStats = agCacheDia?.resumen || {
+        total: agPicks.length,
+        ganadas: agPicks.filter(p => p.resultado === "GANADA").length,
+        perdidas: agPicks.filter(p => p.resultado === "PERDIDA").length,
+        pendientes: agPicks.filter(p => !p.resultado || p.resultado === "PENDIENTE").length,
+      };
+      const agFechaCercana = agFechasDisp.find(fd => fd.fecha && fd.fecha !== fechaAgAct) || null;
+      const agCargandoDia = HIST_AGENTE_FETCHING === fechaAgAct && !agCacheDia;
+      if (HIST_TAB === "agente_ia" && !agCacheDia && !HIST_AGENTE_TRIED.has(fechaAgAct) && HIST_AGENTE_FETCHING !== fechaAgAct) {
+        setTimeout(() => cargarHistorialAgenteFecha(fechaAgAct), 0);
+      }
       const fechaModAct = HIST_MODELO_FECHA || hoyIso;
       const grpOrdenado = fechaModAct === "TODAS"
         ? grpTodos.slice(0, 60)
@@ -4004,9 +4052,14 @@
           </div>
         ` : HIST_TAB === "agente_ia" ? `
           <div class="card">
-            <div class="card-hdr">
+            <div class="card-hdr" style="flex-wrap:wrap;gap:8px">
               <h3>🤖 Rendimiento Real del Agente IA vs Consenso Doble IA</h3>
-              <span class="tag ok">Liquidación automática</span>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                ${fechaAgAct !== hoyIso ? `<button class="btn btn-xs btn-ghost" onclick="seleccionarFechaHistorialAgente('${hoyIso}')">Hoy</button>` : ""}
+                <input type="date" id="hist-agente-fecha" value="${esc(fechaAgAct)}" aria-label="Seleccionar fecha"
+                       style="padding:4px 9px;font-size:12px;border-radius:8px;background:var(--bg-elev);color:var(--txt);border:1px solid var(--brd);cursor:pointer"
+                       onchange="seleccionarFechaHistorialAgente(this.value)">
+              </div>
             </div>
             <div class="card-pad" style="display:flex;flex-direction:column;gap:12px">
               <div class="kpi-row">
@@ -4031,7 +4084,20 @@
                   <div class="k-s">${u.ganadas ?? 0}G / ${u.perdidas ?? 0}P base</div>
                 </div>
               </div>
-              ${agPicks.length ? `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:2px 2px 0">
+                <div style="font-size:12.5px;font-weight:700;color:var(--txt)">
+                  📅 ${fechaAgAct === hoyIso ? `Hoy · ${esc(fechaAgAct)}` : esc(fechaAgAct)}
+                  <span class="mut" style="font-weight:500">(${agPicks.length} ${agPicks.length === 1 ? "pick" : "picks"})</span>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                  <span class="tag ok">✓ ${agDiaStats.ganadas ?? 0} Acertados</span>
+                  <span class="tag bad">✕ ${agDiaStats.perdidas ?? 0} Fallados</span>
+                  ${(agDiaStats.pendientes ?? 0) > 0 ? `<span class="tag">⏳ ${agDiaStats.pendientes} Pend.</span>` : ""}
+                </div>
+              </div>
+              ${agCargandoDia && !agPicks.length ? `
+                <div class="alert alert-ok">Cargando picks del <b>${esc(fechaAgAct)}</b>...</div>
+              ` : agPicks.length ? `
                 <div class="fb-table-wrap">
                   <table class="fb-tbl">
                     <thead><tr><th class="th-l">Fecha / Partido</th><th class="th-l">Selección</th><th>Cuota</th><th>Marcador</th><th>Resultado</th></tr></thead>
@@ -4046,7 +4112,12 @@
                     </tbody>
                   </table>
                 </div>
-              ` : `<div class="alert alert-warn">Todavía no hay picks del Agente IA registrados. Entra en la pestaña <b>🤖 Agente IA</b> y genera tu primer análisis para empezar el seguimiento automático.</div>`}
+              ` : `
+                <div class="alert alert-warn" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                  <span>No hay picks registrados para ${fechaAgAct === hoyIso ? `hoy (<b>${esc(fechaAgAct)}</b>)` : `el <b>${esc(fechaAgAct)}</b>`}.</span>
+                  ${agFechaCercana ? `<button class="btn btn-xs btn-ok" onclick="seleccionarFechaHistorialAgente('${esc(agFechaCercana.fecha)}')">Ver ${esc(agFechaCercana.fecha)} (${agFechaCercana.total})</button>` : ""}
+                </div>
+              `}
             </div>
           </div>
         ` : HIST_TAB === "modelo" ? `
@@ -4629,7 +4700,7 @@
       setAuthTokens("", "");
       CURRENT_USER = null;
       CHAT_OPEN = false; CHAT_MESSAGES = []; CHAT_SESSIONS = []; CHAT_SESSION_ID = null;
-      JORNADA = null; HIST = null; CENTRO = null;
+      JORNADA = null; HIST = null; CENTRO = null; HIST_AGENTE_FECHA = ""; HIST_AGENTE_CACHE = {}; HIST_AGENTE_FETCHING = ""; HIST_AGENTE_TRIED = new Set();
       CARRITO_SELS.clear(); TICKET_EVAL = null; STAKE_INPUT = ""; NOTAS_INPUT = "";
       try { localStorage.removeItem("fpl_boleta_draft_v1"); } catch (_) {}
       renderHeaderUsuario();

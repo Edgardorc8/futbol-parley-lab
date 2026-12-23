@@ -2766,12 +2766,73 @@ def liquidar_agente_picks_pendientes(eventos_por_juego: dict[str, dict] | None =
     return liq_n
 
 
-def resumen_agente_ia(fecha_antes_de: str | None = None) -> dict:
+def _clave_orden_fecha_prioridad_hoy(fecha_txt: str, hoy_iso: str) -> tuple[int, int]:
+    """Ordena fechas dando prioridad absoluta a hoy, luego pasado reciente y al final futuro próximo."""
+    f = str(fecha_txt or "").strip()
+    if f == hoy_iso:
+        return (0, 0)
+    try:
+        d_f = dt.date.fromisoformat(f)
+        d_h = dt.date.fromisoformat(hoy_iso)
+        diff = (d_f - d_h).days
+        if diff < 0:
+            return (1, -diff)  # pasado más cercano primero (ayer=1, anteayer=2...)
+        return (2, diff)       # futuro más cercano primero (+1, +2...)
+    except Exception:
+        return (3, 0)
+
+
+def _agregar_stats_agente(sub: list[dict]) -> dict:
+    g = sum(1 for x in sub if x.get("resultado") == "GANADA")
+    p = sum(1 for x in sub if x.get("resultado") == "PERDIDA")
+    pu = sum(1 for x in sub if x.get("resultado") in ("PUSH", "ANULADA"))
+    pe = sum(1 for x in sub if x.get("resultado") == "PENDIENTE")
+    dec = g + p
+    ben = round(sum(float(x.get("beneficio_u") or 0.0) for x in sub if x.get("resultado") in GR.ESTADOS_TERMINALES), 2)
+    return {
+        "total": len(sub),
+        "ganadas": g,
+        "perdidas": p,
+        "push": pu,
+        "pendientes": pe,
+        "acierto_pct": round((g / dec) * 100.0, 1) if dec else None,
+        "roi_pct": round((ben / dec) * 100.0, 1) if dec else None,
+        "beneficio_u": ben,
+    }
+
+
+def listar_picks_agente_por_fecha(
+    fecha: str,
+    ligas_permitidas: set[str] | None = None,
+) -> dict:
+    """Devuelve todos los picks registrados del Agente IA para una fecha exacta (sin truncamiento)."""
+    f_norm = str(fecha or "").strip() or str(dt.date.today())
+    with _conn() as c:
+        rows = [
+            dict(r)
+            for r in c.execute(
+                """SELECT * FROM agente_picks
+                   WHERE fecha = ?
+                   ORDER BY CASE WHEN UPPER(COALESCE(rol,''))='PICK_ESTRELLA' THEN 0 ELSE 1 END, id DESC""",
+                (f_norm,),
+            ).fetchall()
+        ]
+    if ligas_permitidas is not None:
+        rows = [r for r in rows if not r.get("liga") or str(r.get("liga") or "") in ligas_permitidas]
+    return {
+        "fecha": f_norm,
+        "resumen": _agregar_stats_agente(rows),
+        "picks": rows,
+    }
+
+
+def resumen_agente_ia(fecha_antes_de: str | None = None, fecha_referencia: str | None = None) -> dict:
     """Calcula estadísticas reales del Agente IA (Global vs Consenso Doble IA) y post-mortem de fallos.
 
     Si se indica `fecha_antes_de`, solo incluye registros estrictamente anteriores (`fecha < fecha_antes_de`)
     para evitar que el post-mortem lea resultados del mismo día que se está analizando.
     """
+    hoy_iso = str(fecha_referencia or "").strip() or str(dt.date.today())
     with _conn() as c:
         if fecha_antes_de:
             rows = [
@@ -2781,29 +2842,33 @@ def resumen_agente_ia(fecha_antes_de: str | None = None) -> dict:
                     (str(fecha_antes_de),),
                 ).fetchall()
             ]
+            fechas_rows = c.execute(
+                """SELECT fecha,
+                          COUNT(*) AS total,
+                          SUM(CASE WHEN resultado='GANADA' THEN 1 ELSE 0 END) AS ganadas,
+                          SUM(CASE WHEN resultado='PERDIDA' THEN 1 ELSE 0 END) AS perdidas,
+                          SUM(CASE WHEN resultado='PENDIENTE' THEN 1 ELSE 0 END) AS pendientes
+                   FROM agente_picks
+                   WHERE fecha < ?
+                   GROUP BY fecha""",
+                (str(fecha_antes_de),),
+            ).fetchall()
         else:
             rows = [
                 dict(r)
                 for r in c.execute("SELECT * FROM agente_picks ORDER BY fecha DESC, id DESC LIMIT 500").fetchall()
             ]
+            fechas_rows = c.execute(
+                """SELECT fecha,
+                          COUNT(*) AS total,
+                          SUM(CASE WHEN resultado='GANADA' THEN 1 ELSE 0 END) AS ganadas,
+                          SUM(CASE WHEN resultado='PERDIDA' THEN 1 ELSE 0 END) AS perdidas,
+                          SUM(CASE WHEN resultado='PENDIENTE' THEN 1 ELSE 0 END) AS pendientes
+                   FROM agente_picks
+                   GROUP BY fecha"""
+            ).fetchall()
 
-    def _agg(sub: list[dict]) -> dict:
-        g = sum(1 for x in sub if x["resultado"] == "GANADA")
-        p = sum(1 for x in sub if x["resultado"] == "PERDIDA")
-        pu = sum(1 for x in sub if x["resultado"] in ("PUSH", "ANULADA"))
-        pe = sum(1 for x in sub if x["resultado"] == "PENDIENTE")
-        dec = g + p
-        ben = round(sum(float(x.get("beneficio_u") or 0.0) for x in sub if x["resultado"] in GR.ESTADOS_TERMINALES), 2)
-        return {
-            "total": len(sub),
-            "ganadas": g,
-            "perdidas": p,
-            "push": pu,
-            "pendientes": pe,
-            "acierto_pct": round((g / dec) * 100.0, 1) if dec else None,
-            "roi_pct": round((ben / dec) * 100.0, 1) if dec else None,
-            "beneficio_u": ben,
-        }
+    _agg = _agregar_stats_agente
 
     cons_rows = [r for r in rows if str(r.get("consenso_estado") or "").upper() == "CONSENSO_DOBLE_IA"]
     est_rows = [r for r in rows if str(r.get("rol") or "").upper() == "PICK_ESTRELLA"]
@@ -2819,14 +2884,38 @@ def resumen_agente_ia(fecha_antes_de: str | None = None) -> dict:
 
     fallos = [r for r in rows if r["resultado"] == "PERDIDA"][:6]
     aciertos = [r for r in rows if r["resultado"] == "GANADA"][:6]
+
+    fechas_disp = [
+        {
+            "fecha": str(fr["fecha"] or ""),
+            "total": int(fr["total"] or 0),
+            "ganadas": int(fr["ganadas"] or 0),
+            "perdidas": int(fr["perdidas"] or 0),
+            "pendientes": int(fr["pendientes"] or 0),
+        }
+        for fr in fechas_rows
+        if fr["fecha"]
+    ]
+    fechas_disp.sort(key=lambda x: _clave_orden_fecha_prioridad_hoy(x["fecha"], hoy_iso))
+
+    rows_priorizados = sorted(
+        rows,
+        key=lambda r: (
+            _clave_orden_fecha_prioridad_hoy(str(r.get("fecha") or ""), hoy_iso),
+            0 if str(r.get("rol") or "").upper() == "PICK_ESTRELLA" else 1,
+            -int(r.get("id") or 0),
+        ),
+    )
     return {
+        "fecha_hoy": hoy_iso,
         "global": _agg(rows),
         "consenso": _agg(cons_rows),
         "pick_estrella": _agg(est_rows),
         "por_mercado": res_mkt[:10],
         "ultimos_fallos": fallos,
         "ultimos_aciertos": aciertos,
-        "picks_recientes": rows[:60],
+        "fechas_disponibles": fechas_disp,
+        "picks_recientes": rows_priorizados[:150],
     }
 
 

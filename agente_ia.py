@@ -1076,7 +1076,7 @@ def generar_picks_agente(
             for c in (centro.get("partidos_cards") or [])
         )
         motivo_v = (
-            "Todos los partidos de esta fecha/liga ya entraron en la ventana de cierre (30 min antes del inicio) o finalizaron."
+            "No hay partidos disponibles para análisis en esta fecha o liga."
             if hay_cards_lg
             else "No hay partidos con cuotas directas disponibles para analizar en esta fecha o liga."
         )
@@ -1751,7 +1751,7 @@ def responder_chat_usuario(
     if not catalogo and not boleta_usuario:
         return {
             "ok": True,
-            "respuesta": "No hay partidos abiertos con cuotas directas disponibles en tus ligas para esa fecha (los partidos a menos de 30 minutos o ya iniciados están cerrados).",
+            "respuesta": "No hay partidos disponibles con cuotas directas en tus ligas para esa fecha.",
             "picks": [],
             "combinada": None,
             "validacion_boleta": None,
@@ -2303,7 +2303,7 @@ def integrar_veredictos_congelados(
             "modo": "consenso",
             "instruccion": "",
             "from_cache": True,
-            "resumen_jornada": "Selecciones congeladas previas al cierre de 30 minutos antes del inicio.",
+            "resumen_jornada": "Selecciones confirmadas para la jornada.",
             "pick_estrella": None,
             "combinada_ia": None,
             "combinada_alt_ia": None,
@@ -2351,7 +2351,7 @@ def integrar_veredictos_congelados(
             sels_map.pop(p_up, None)
             for k in claves_m:
                 por_mkt_map[k].pop(p_up, None)
-            trampas_map[p_up] = {"partido": verd.get("partido"), "motivo": verd.get("motivo_evitar") or "Partido evitado en cierre pre-partido."}
+            trampas_map[p_up] = {"partido": verd.get("partido"), "motivo": verd.get("motivo_evitar") or "Partido descartado por alto riesgo."}
         else:
             trampas_map.pop(p_up, None)
             po = verd.get("pick_oficial")
@@ -2393,7 +2393,7 @@ def integrar_veredictos_congelados(
             pc *= float(pt["probabilidad"])
         base["combinada_ia"] = {
             "titulo": "Combinada Recomendada",
-            "razon": "Selecciones concordantes con el análisis congelado de la jornada.",
+            "razon": "Selecciones alineadas con el análisis principal de la jornada.",
             "cuota_total": round(ct, 2),
             "probabilidad_conjunta": round(pc, 4),
             "piernas": pts,
