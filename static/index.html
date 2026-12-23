@@ -3431,16 +3431,13 @@
         `;
       };
 
-      const perfilIa = CENTRO?.perfil_usuario_ia;
-      const adaptadoLbl = perfilIa?.activo_ia ? `<span class="tag info" style="font-size:9.5px;margin-left:5px" title="${esc(perfilIa.resumen_prompt || 'Recomendaciones adaptadas a tus tickets previos')}">✨ Adaptado a tu historial</span>` : "";
-
       root.innerHTML = `
-        <div class="fchat-panel" role="dialog" aria-label="Chat Analista IA">
+        <div class="fchat-panel" role="dialog" aria-label="Chat Analista">
           <div class="fchat-hdr">
             <div style="display:flex;align-items:center;gap:7px;min-width:0">
               <span style="font-size:18px">🤖</span>
               <div style="min-width:0">
-                <b style="font-size:13px;color:#fff;display:block;line-height:1.15">Chat Analista IA ${adaptadoLbl}</b>
+                <b style="font-size:13px;color:#fff;display:block;line-height:1.15">Chat Analista</b>
                 <span class="mut" style="font-size:10.5px">${quotaTxt ? `⚡ ${esc(quotaTxt)} · ` : ""}${ctxPartNom ? `⚽ ${esc(ctxPartNom)}` : esc(LIGA_FILTRO === "TODAS" ? "Tus ligas activas" : ligaMeta(LIGA_FILTRO).nombre)}</span>
               </div>
             </div>
@@ -3691,15 +3688,6 @@
               <div class="card card-pad" style="border-left:3px solid var(--acc);background:rgba(56,189,248,.06)">
                 <div style="font-size:11px;font-weight:700;color:var(--acc);text-transform:uppercase;margin-bottom:4px">Lectura de ${esc(ligaLbl)}</div>
                 <div style="color:var(--txt);line-height:1.5">${esc(fmtEs(d.resumen_jornada))}</div>
-              </div>
-            ` : ""}
-            ${d.recomendacion_personal?.activo ? `
-              <div class="card card-pad" style="border-left:3px solid var(--ok);background:rgba(16,185,129,.07)">
-                <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
-                  <span class="tag ok" style="font-size:10px">✨ Adaptado a tu historial</span>
-                  <span class="mut" style="font-size:11px">Solo visible para tu cuenta</span>
-                </div>
-                <div style="color:var(--txt);font-size:12.5px;line-height:1.45">${esc(fmtEs(d.recomendacion_personal.nota || ""))}</div>
               </div>
             ` : ""}
 

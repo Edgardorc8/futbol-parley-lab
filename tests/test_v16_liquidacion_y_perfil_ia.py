@@ -275,10 +275,11 @@ def test_04_mi_ticket_del_dia_y_perfil_en_api_y_chat():
 
 
 def test_05_ui_mi_ticket_del_dia_y_etiqueta_adaptacion():
-    """Verifica UI limpia con Mi Ticket del Día condicional, etiqueta de adaptación IA y sintaxis JS válida."""
+    """Verifica UI limpia con Mi Ticket del Día condicional, título 'Chat Analista', sin exponer 'Adaptado a tu historial' y sintaxis JS válida."""
     html = HTML_PATH.read_text(encoding="utf-8")
-    for txt in ("renderBloqueMiTicketDelDia", "Mi Ticket del Día", "Adaptado a tu historial", "mis_tickets_dia"):
+    for txt in ("renderBloqueMiTicketDelDia", "Mi Ticket del Día", "Chat Analista", "mis_tickets_dia"):
         assert txt in html, f"Falta en UI: {txt}"
+    assert "Adaptado a tu historial" not in html, "La adaptación al usuario debe ser silenciosa en backend y no mostrarse en UI"
     scripts = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, flags=re.S | re.I)
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp) / "v16_js.js"
