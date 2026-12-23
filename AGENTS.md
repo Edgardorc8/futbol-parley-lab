@@ -341,3 +341,113 @@ Antes de generar código, UI, SQL o plan, el agente DEBE:
 - **Fuente de verdad del diseño:** este archivo, secciones 3–7.
 - **Cualquier divergencia** entre código y este archivo se reporta como bug y se corrige antes de añadir features.
 - **No** confiar en `db_schema_export/` como verdad; son exports de referencia generados localmente.
+
+---
+
+## 14. Autenticación y sesión (frontend)
+
+- **Almacenamiento del access token:** memoria del proceso JS (variable de módulo). **Nunca** `localStorage` ni `sessionStorage`.
+- **Refresh token:** cookie `httpOnly`, `Secure`, `SameSite=Strict`, path `/api/auth/refresh`. El frontend **no lo lee ni lo manipula**.
+- **Refresh proactivo:** si `exp - now < 60s`, refrescar antes de la siguiente request. No esperar el 401.
+- **Refresh reactivo:** si una request devuelve `401`, intentar **un solo** refresh; si falla, limpiar estado de sesión y redirigir a `/login` con `?expired=1`. **No** reintentar la request original más de una vez.
+- **Logout:** llamar `POST /api/auth/logout` (revoca refresh token en BD), limpiar estado en memoria, redirigir a `/login`. Nunca solo borrar en cliente.
+- **Rutas protegidas:** guard de ruta valida sesión antes de renderizar; si no hay sesión, redirige sin flash de contenido.
+- **Roles:** `admin` y `user` son los únicos válidos. Rutas `/admin/*` exigen rol `admin`; si `user` intenta entrar → `403` y redirect a `/dashboard`. No ocultar solo en UI, también validar en servidor.
+
+---
+
+## 15. Contrato de errores de API
+
+Toda respuesta de error (4xx, 5xx) usa este envelope:
+
+```json
+{
+  "ok": false,
+  "error": {
+    "codigo": "ERR_AUTH_TOKEN_EXPIRED",
+    "mensaje": "La sesión expiró.",
+    "accion": "Inicia sesión nuevamente.",
+    "detalles": null
+  },
+  "request_id": "req_01HX..."
+}
+```
+
+- `codigo`: `ERR_*` en `UPPER_SNAKE_CASE`. Prefijos por dominio: `ERR_AUTH_*`, `ERR_PAGO_*`, `ERR_TICKET_*`, `ERR_IA_*`, `ERR_VALIDACION_*`.
+- `mensaje`: frase corta en español, mostrable al usuario.
+- `accion`: qué debe hacer el usuario (puede ser `null`).
+- `detalles`: objeto con campos por campo (solo en `ERR_VALIDACION_*`).
+- `request_id`: trazabilidad; se loguea en `errores_sistema.contexto_json`.
+
+Respuesta exitosa **no** usa este envelope; devuelve el recurso directamente.
+
+---
+
+## 16. Paginación y filtros
+
+- **Por defecto:** cursor-based. `GET /api/picks?cursor=<opaque>&limit=50`. El cursor es opaco (base64 de `(fecha, id)`), nunca un número de página.
+- **`limit` máximo:** `200`. Valores mayores se rechazan con `ERR_VALIDACION_LIMIT`.
+- **`OFFSET` solo permitido** en endpoints de admin con datasets pequeños (< 10k filas) y justificado en comentario.
+- **Orden estable obligatorio:** todo endpoint paginado incluye un tie-breaker (`id` o `(fecha, id)`) para evitar duplicados/saltos entre páginas.
+- **Filtros por query params tipados** (`fecha_desde`, `fecha_hasta`, `liga`, `mercado`, `estado`). Validación estricta en servidor; el cliente no construye SQL.
+
+---
+
+## 17. Tiempo real — polling vs SSE vs WebSocket
+
+Tu sistema muestra cuotas y picks que cambian en vivo. Reglas:
+
+- **`odds_snapshots` / cuotas en vivo:** **SSE** (`/api/stream/odds?game_id=...`) cuando el usuario está en la vista de un partido activo. Cierre del stream al salir de la ruta o cambiar de `game_id`.
+- **Picks del agente y CLV:** **polling con SWR**, `refreshInterval: 30000` (30 s) solo mientras la pestaña está visible (`focus` revalidation activa). Fuera de vista → pausar.
+- **Listados generales (dashboard, historial):** polling con `staleTime: 60000` (60 s). Sin `refreshInterval` automático.
+- **WebSocket bidireccional:** solo si se implementa chat analista en vivo. Hasta entonces, no introducirlo.
+- **Prohibido:** `setInterval` manual en componentes. Usar la librería de data fetching configurada.
+- **Reconexión SSE/WS:** backoff exponencial (1s, 2s, 4s, 8s, máx 30s), con límite de 5 reintentos y aviso al usuario al superar el límite.
+
+---
+
+## 18. Accesibilidad mínima (WCAG AA)
+
+- **Contraste:** texto normal ≥ 4.5:1; texto grande (≥ 18px o ≥ 14px bold) ≥ 3:1. Verificar todos los pares token sobre fondo antes de aprobar un componente.
+- **Foco visible:** todo elemento interactivo tiene `outline` de 2px `--accent` en `:focus-visible`. Nunca `outline: none` sin reemplazo.
+- **Navegación por teclado:** todo flujo transaccional (guardar ticket, aprobar pago) operable sin ratón.
+- **Elementos semánticos:** botones = `<button>`, enlaces = `<a>`. Prohibido `<div onClick>`.
+- **Tablas:** `<table>` con `<thead>`, `<th scope="col">`. Cabeceras accesibles.
+- **Iconos decorativos:** `aria-hidden="true"`. Iconos con significado: `aria-label` o texto visible.
+- **Estados de carga:** `role="status"` y `aria-live="polite"` en skeletons y banners de error.
+- **Formularios:** `<label for>` siempre. Errores asociados con `aria-describedby` y `aria-invalid="true"`.
+
+---
+
+## 19. Observabilidad frontend
+
+- **Errores JS no capturados:** capturar con `window.onerror` + `unhandledrejection` y enviar a `POST /api/errors/client` (que escribe en `errores_sistema` con `origen: "frontend"`).
+- **Datos mínimos por error:** `firma` (hash estable de mensaje + stack resumido), `endpoint_o_vista`, `user_id` (si hay sesión), `contexto_json` con `{ruta, user_agent_resumido, build_hash}`.
+- **`console.error`:** permitido en dev. En producción se silencia vía build; los errores van al endpoint.
+- **No** integrar Sentry/LogRocket/Datadog sin justificación explícita (coste y peso). Si se integra, sustituye el pipeline anterior, no lo duplica.
+
+---
+
+## 20. Versionado de API y breaking changes
+
+- Prefijo `/api/v1/` obligatorio en todas las rutas. `/api/*` sin versión se rechaza.
+- **Breaking change** (rename de campo, cambio de tipo, eliminación de endpoint): crear `/api/v2/`, mantener v1 con `Deprecation` header y sunset de 90 días mínimo.
+- **Non-breaking** (campo nuevo opcional, endpoint nuevo): se añade a v1 sin bump.
+- **Regla:** ningún PR que rompa contrato sin bumpear versión y actualizar `AGENTS.md` si afecta reglas.
+
+---
+
+## 21. Modo de color
+
+- **Dark-only por ahora.** No hay modo claro en roadmap. Tokens `--bg-*`, `--text-*` son la única fuente.
+- Si en el futuro se añade light mode: crear `tokens.light.css` con la misma estructura de variables y un `data-theme="light"` en `<html>`. No introducir colores ad-hoc fuera de tokens.
+- **No** usar `@media (prefers-color-scheme)` sin tokens equivalentes; la app respeta el tema de la app, no el del SO.
+
+---
+
+## 22. Editor de reglas y evolución de este archivo
+
+- Este `AGENTS.md` es **fuente de verdad** de diseño y convenciones. Cambios a este archivo requieren PR con label `agents`.
+- Si un agente detecta que una regla está obsoleta o bloquea una mejora, **propone el cambio en el PR** (diff sobre `AGENTS.md`), no la ignora silenciosamente.
+- **Editor config recomendado:** cargar este archivo automáticamente en Cursor (`.cursorrules` apunta a `AGENTS.md`), en Gemini Code Assist y Claude Projects como contexto obligatorio.
+- Cuando el archivo supere ~500 líneas, dividir en: `AGENTS.md` (índice + reglas duras), `docs/frontend-rules.md`, `docs/backend-rules.md`, `docs/design-tokens.md`. El `AGENTS.md` raíz mantiene el checklist de la sección 11 y enlaza a los demás.
