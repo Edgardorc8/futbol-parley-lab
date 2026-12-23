@@ -1105,6 +1105,55 @@ def reservar_exposicion_atomica(
         }
 
 
+def _sincronizar_ticket_legs_en_conn(
+    c,
+    ticket_id: int,
+    fecha_default: str,
+    patas: list[dict],
+    liquidado_at: str | None = None,
+) -> None:
+    """Mantiene sincronizada la tabla normalizada `ticket_legs` (Fase 3) en PostgreSQL dentro de la misma transacción."""
+    if not getattr(c, "is_postgres", False):
+        return
+    for orden, pt in enumerate(patas or [], start=1):
+        if not isinstance(pt, dict):
+            continue
+        f_pt = str(pt.get("fecha") or fecha_default or "").strip() or fecha_default
+        gid = str(pt.get("game_id") or "").strip() or None
+        liga = str(pt.get("liga") or "").strip() or None
+        partido = str(pt.get("partido") or "Partido").strip() or "Partido"
+        mercado = str(pt.get("mercado") or "Otro").strip() or "Otro"
+        seleccion = str(pt.get("seleccion") or "").strip()
+        try:
+            linea = float(pt["linea"]) if pt.get("linea") not in (None, "") else None
+        except Exception:
+            linea = None
+        try:
+            cuota = max(1.0, float(pt.get("cuota") or 1.0))
+        except Exception:
+            cuota = 1.0
+        try:
+            prob_raw = pt.get("prob") if pt.get("prob") is not None else pt.get("probabilidad")
+            prob_est = float(prob_raw) if prob_raw not in (None, "") else None
+            if prob_est is not None and not (0.0 <= prob_est <= 1.0):
+                prob_est = None
+        except Exception:
+            prob_est = None
+        est_liq = str(pt.get("estado_liquidacion") or "PENDIENTE").strip().upper()
+        marc = str(pt.get("marcador") or "").strip()[:24]
+        liq_ts = liquidado_at if est_liq in GR.ESTADOS_TERMINALES else None
+        c.execute(
+            """INSERT INTO ticket_legs
+               (ticket_id, orden, fecha, game_id, liga, partido, mercado, seleccion, linea, cuota, prob_estimada, estado_liquidacion, marcador, liquidado_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT (ticket_id, orden) DO UPDATE SET
+                 estado_liquidacion = EXCLUDED.estado_liquidacion,
+                 marcador = CASE WHEN EXCLUDED.marcador <> '' THEN EXCLUDED.marcador ELSE ticket_legs.marcador END,
+                 liquidado_at = COALESCE(EXCLUDED.liquidado_at, ticket_legs.liquidado_at)""",
+            (int(ticket_id), orden, f_pt, gid, liga, partido, mercado, seleccion, linea, cuota, prob_est, est_liq, marc, liq_ts),
+        )
+
+
 def guardar_ticket(data: dict, user_id: int | None = None) -> int:
     uid = int(user_id if user_id is not None else (data.get("user_id") or 1))
     f_str = str(dt.date.fromisoformat(str(data["fecha"])))
@@ -1178,6 +1227,7 @@ def guardar_ticket(data: dict, user_id: int | None = None) -> int:
             ),
         )
         tid = int(cur.lastrowid)
+        _sincronizar_ticket_legs_en_conn(c, tid, f_str, patas, liquidado_at=(ahora_utc if es_activo == 0 else None))
         if not modo_libre and stake > 0 and es_activo == 1:
             rk = idemp_key or f"u{uid}:ticket:{tid}"
             p_key = "|".join(str(p.get("partido") or "") for p in patas) or f"ticket_{tid}"
@@ -1621,6 +1671,37 @@ def registrar_jornada(fecha, partidos) -> dict:
 
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
+        if DBA.es_postgres():
+            for a in partidos:
+                g_ev = a.get("g") or {}
+                gid_ev = str(g_ev.get("id") or "").strip()
+                if not gid_ev:
+                    continue
+                c.execute(
+                    """INSERT INTO eventos_partidos
+                       (game_id, fecha, inicio_iso, liga, partido, home_nombre, away_nombre, odds_event_id, estado)
+                       VALUES (?,?,?,?,?,?,?,?,?)
+                       ON CONFLICT (game_id) DO UPDATE SET
+                         fecha = EXCLUDED.fecha,
+                         inicio_iso = COALESCE(EXCLUDED.inicio_iso, eventos_partidos.inicio_iso),
+                         liga = EXCLUDED.liga,
+                         partido = EXCLUDED.partido,
+                         home_nombre = COALESCE(EXCLUDED.home_nombre, eventos_partidos.home_nombre),
+                         away_nombre = COALESCE(EXCLUDED.away_nombre, eventos_partidos.away_nombre),
+                         odds_event_id = COALESCE(EXCLUDED.odds_event_id, eventos_partidos.odds_event_id),
+                         updated_at = NOW()""",
+                    (
+                        gid_ev,
+                        f_str,
+                        g_ev.get("inicio_iso"),
+                        str(g_ev.get("liga") or "desconocida"),
+                        str(g_ev.get("partido") or ""),
+                        (g_ev.get("home") or {}).get("nombre"),
+                        (g_ev.get("away") or {}).get("nombre"),
+                        g_ev.get("odds_event_id"),
+                        "PROGRAMADO",
+                    ),
+                )
         if not DBA.es_postgres():
             for snap in snapshots_lote:
                 c.execute(
@@ -2246,6 +2327,10 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
                 "UPDATE tickets SET piernas_estado_json=? WHERE id=? AND resultado='PENDIENTE'",
                 (p_json_p, tid_p),
             )
+            try:
+                _sincronizar_ticket_legs_en_conn(c, tid_p, str(dt.date.today()), json.loads(p_json_p), liquidado_at=ahora_utc)
+            except Exception:
+                pass
         for est, ben, imp, p_json, liq_at, reg_v, activo, tid in actualizaciones_tk:
             cur = c.execute(
                 """UPDATE tickets SET
@@ -2254,6 +2339,10 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
                    WHERE id=? AND resultado='PENDIENTE' AND COALESCE(es_activo, 1)=1""",
                 (est, ben, imp, p_json, liq_at, reg_v, activo, tid),
             )
+            try:
+                _sincronizar_ticket_legs_en_conn(c, tid, str(dt.date.today()), json.loads(p_json), liquidado_at=liq_at)
+            except Exception:
+                pass
             if cur.rowcount > 0:
                 liquidados += cur.rowcount
                 if activo == 0:
@@ -2444,6 +2533,20 @@ def verificar_resultados() -> int:
 
     liquidados += liquidar_tickets_pendientes(eventos_global)
     liquidados += liquidar_agente_picks_pendientes(eventos_global)
+    if DBA.es_postgres() and eventos_global:
+        try:
+            with _conn() as c:
+                for gid_ev, ev_inf in eventos_global.items():
+                    marc_ev = _fmt_marcador_leg(ev_inf.get("marcador"))
+                    if marc_ev and str(ev_inf.get("estado") or "").upper() in ("FINALIZADO", "FINAL", "STATUS_FINAL", "POST", "FT"):
+                        c.execute(
+                            "UPDATE eventos_partidos SET marcador_final=?, estado='FINALIZADO', updated_at=NOW() WHERE game_id=?",
+                            (marc_ev, str(gid_ev)),
+                        )
+        except Exception:
+            pass
+    if liquidados > 0 and DBA.es_postgres():
+        DBA.refrescar_vista_rendimiento_pg()
     return liquidados
 
 

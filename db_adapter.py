@@ -41,6 +41,7 @@ except Exception:  # pragma: no cover - entorno sin psycopg instalado
 
 ROOT = Path(__file__).resolve().parent
 MIGRATION_V2_SQL = ROOT / "migrations" / "001_schema_postgres_v2.sql"
+MIGRATION_FASE3_SQL = ROOT / "migrations" / "002_fase3_normalizacion_3fn.sql"
 
 if _HAS_PSYCOPG:
     DBError: tuple[type[BaseException], ...] = (sqlite3.Error, psycopg.Error)
@@ -119,6 +120,7 @@ TABLES_WITH_ID_PK: frozenset[str] = frozenset({
     "errores_sistema",
     "errores_integracion",
     "informes_observacion",
+    "ticket_legs",
 })
 
 _RE_BOOL_CMP = re.compile(
@@ -612,6 +614,11 @@ def asegurar_esquema_postgres(dsn: str | None = None) -> None:
                     cur.execute(sql_txt)
                 conn.commit()
             _asegurar_particiones_odds_pg(conn)
+            if MIGRATION_FASE3_SQL.exists():
+                sql_f3 = MIGRATION_FASE3_SQL.read_text(encoding="utf-8")
+                with conn.cursor() as cur:
+                    cur.execute(sql_f3)
+                conn.commit()
             _SCHEMA_INIT_DONE.add(url)
         except Exception:
             conn.rollback()
@@ -633,6 +640,18 @@ def bloquear_usuario_en_conn(c: Any, user_id: int | None) -> None:
     if not getattr(c, "is_postgres", False) or not user_id:
         return
     c.execute("SELECT user_id FROM user_risk_config WHERE user_id = ? FOR UPDATE", (int(user_id),))
+
+
+def refrescar_vista_rendimiento_pg(dsn: str | None = None) -> bool:
+    """Refresca `mv_rendimiento_liga_mercado` CONCURRENTLY en PostgreSQL sin bloquear lecturas."""
+    if not es_postgres(dsn):
+        return False
+    try:
+        with abrir_conexion_postgres(dsn) as c:
+            c.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY mv_rendimiento_liga_mercado")
+        return True
+    except Exception:
+        return False
 
 
 def cerrar_pools() -> None:

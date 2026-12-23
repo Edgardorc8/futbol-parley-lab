@@ -243,10 +243,18 @@ def reservar_recompensas_en_pago_en_conn(c: sqlite3.Connection, reward_ids: list
         f"UPDATE referral_rewards SET estado='APLICADO', usado_en_payment_id=? WHERE id IN ({ph}) AND estado='DISPONIBLE'",
         [int(payment_id), *[int(i) for i in reward_ids]],
     )
+    if getattr(c, "is_postgres", False):
+        for rid in reward_ids:
+            c.execute(
+                "INSERT INTO payment_reward_redemptions (payment_id, reward_id) VALUES (?, ?)",
+                (int(payment_id), int(rid)),
+            )
 
 
 def liberar_recompensas_de_pago_en_conn(c: sqlite3.Connection, payment_id: int) -> int:
     """Restaura recompensas a DISPONIBLE si el Administrador rechaza el pago."""
+    if getattr(c, "is_postgres", False):
+        c.execute("DELETE FROM payment_reward_redemptions WHERE payment_id=?", (int(payment_id),))
     cur = c.execute(
         "UPDATE referral_rewards SET estado='DISPONIBLE', usado_en_payment_id=NULL WHERE usado_en_payment_id=? AND estado='APLICADO'",
         (int(payment_id),),
