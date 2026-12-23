@@ -347,10 +347,10 @@ Antes de generar código, UI, SQL o plan, el agente DEBE:
 ## 14. Autenticación y sesión (frontend)
 
 - **Almacenamiento del access token:** memoria del proceso JS (variable de módulo). **Nunca** `localStorage` ni `sessionStorage`.
-- **Refresh token:** cookie `httpOnly`, `Secure`, `SameSite=Strict`, path `/api/auth/refresh`. El frontend **no lo lee ni lo manipula**.
+- **Refresh token:** cookie `httpOnly`, `Secure`, `SameSite=Strict`, path `/api/v1/auth/refresh`. El frontend **no lo lee ni lo manipula**.
 - **Refresh proactivo:** si `exp - now < 60s`, refrescar antes de la siguiente request. No esperar el 401.
 - **Refresh reactivo:** si una request devuelve `401`, intentar **un solo** refresh; si falla, limpiar estado de sesión y redirigir a `/login` con `?expired=1`. **No** reintentar la request original más de una vez.
-- **Logout:** llamar `POST /api/auth/logout` (revoca refresh token en BD), limpiar estado en memoria, redirigir a `/login`. Nunca solo borrar en cliente.
+- **Logout:** llamar `POST /api/v1/auth/logout` (revoca refresh token en BD), limpiar estado en memoria, redirigir a `/login`. Nunca solo borrar en cliente.
 - **Rutas protegidas:** guard de ruta valida sesión antes de renderizar; si no hay sesión, redirige sin flash de contenido.
 - **Roles:** `admin` y `user` son los únicos válidos. Rutas `/admin/*` exigen rol `admin`; si `user` intenta entrar → `403` y redirect a `/dashboard`. No ocultar solo en UI, también validar en servidor.
 
@@ -385,7 +385,7 @@ Respuesta exitosa **no** usa este envelope; devuelve el recurso directamente.
 
 ## 16. Paginación y filtros
 
-- **Por defecto:** cursor-based. `GET /api/picks?cursor=<opaque>&limit=50`. El cursor es opaco (base64 de `(fecha, id)`), nunca un número de página.
+- **Por defecto:** cursor-based. `GET /api/v1/picks?cursor=<opaque>&limit=50`. El cursor es opaco (base64 de `(fecha, id)`), nunca un número de página.
 - **`limit` máximo:** `200`. Valores mayores se rechazan con `ERR_VALIDACION_LIMIT`.
 - **`OFFSET` solo permitido** en endpoints de admin con datasets pequeños (< 10k filas) y justificado en comentario.
 - **Orden estable obligatorio:** todo endpoint paginado incluye un tie-breaker (`id` o `(fecha, id)`) para evitar duplicados/saltos entre páginas.
@@ -397,7 +397,7 @@ Respuesta exitosa **no** usa este envelope; devuelve el recurso directamente.
 
 Tu sistema muestra cuotas y picks que cambian en vivo. Reglas:
 
-- **`odds_snapshots` / cuotas en vivo:** **SSE** (`/api/stream/odds?game_id=...`) cuando el usuario está en la vista de un partido activo. Cierre del stream al salir de la ruta o cambiar de `game_id`.
+- **`odds_snapshots` / cuotas en vivo:** **SSE** (`/api/v1/stream/odds?game_id=...`) cuando el usuario está en la vista de un partido activo. Cierre del stream al salir de la ruta o cambiar de `game_id`.
 - **Picks del agente y CLV:** **polling con SWR**, `refreshInterval: 30000` (30 s) solo mientras la pestaña está visible (`focus` revalidation activa). Fuera de vista → pausar.
 - **Listados generales (dashboard, historial):** polling con `staleTime: 60000` (60 s). Sin `refreshInterval` automático.
 - **WebSocket bidireccional:** solo si se implementa chat analista en vivo. Hasta entonces, no introducirlo.
@@ -421,7 +421,7 @@ Tu sistema muestra cuotas y picks que cambian en vivo. Reglas:
 
 ## 19. Observabilidad frontend
 
-- **Errores JS no capturados:** capturar con `window.onerror` + `unhandledrejection` y enviar a `POST /api/errors/client` (que escribe en `errores_sistema` con `origen: "frontend"`).
+- **Errores JS no capturados:** capturar con `window.onerror` + `unhandledrejection` y enviar a `POST /api/v1/errors/client` (que escribe en `errores_sistema` con `origen: "frontend"`).
 - **Datos mínimos por error:** `firma` (hash estable de mensaje + stack resumido), `endpoint_o_vista`, `user_id` (si hay sesión), `contexto_json` con `{ruta, user_agent_resumido, build_hash}`.
 - **`console.error`:** permitido en dev. En producción se silencia vía build; los errores van al endpoint.
 - **No** integrar Sentry/LogRocket/Datadog sin justificación explícita (coste y peso). Si se integra, sustituye el pipeline anterior, no lo duplica.
@@ -430,7 +430,7 @@ Tu sistema muestra cuotas y picks que cambian en vivo. Reglas:
 
 ## 20. Versionado de API y breaking changes
 
-- Prefijo `/api/v1/` obligatorio en todas las rutas. `/api/*` sin versión se rechaza.
+- Prefijo `/api/v1/` obligatorio en todas las rutas nuevas. `/api/*` sin versión se rechaza (salvo alias legacy temporales durante la migración de `static/index.html`, marcados con header `Deprecation`).
 - **Breaking change** (rename de campo, cambio de tipo, eliminación de endpoint): crear `/api/v2/`, mantener v1 con `Deprecation` header y sunset de 90 días mínimo.
 - **Non-breaking** (campo nuevo opcional, endpoint nuevo): se añade a v1 sin bump.
 - **Regla:** ningún PR que rompa contrato sin bumpear versión y actualizar `AGENTS.md` si afecta reglas.
