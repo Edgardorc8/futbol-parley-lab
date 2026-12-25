@@ -136,9 +136,17 @@ def test_07_live_postgres_end_to_end_si_hay_database_url():
     assert any(int(t["id"]) == tid for t in tks["tickets"])
     assert H.borrar_ticket(tid, user_id=uid) is True
 
-    # 3. Verificar telemetría de errores (lectura admin)
+    # 3. Verificar telemetría de errores y panel administrativo completo (métricas, usuarios, pagos, auditoría)
     errs = ERR.listar_errores(limite=5)
     assert isinstance(errs, dict) and ("errores" in errs or "items" in errs)
+    met = BILL.obtener_metricas_admin()
+    assert isinstance(met, dict) and "ingresos_usd_mes" in met and "usuarios" in met
+    usrs = BILL.listar_usuarios_admin()
+    assert isinstance(usrs, list) and len(usrs) >= 1
+    pags = BILL.listar_pagos_admin()
+    assert isinstance(pags, list)
+    auds = BILL.listar_auditoria_admin(limit=10)
+    assert isinstance(auds, list)
 
 
 def main():

@@ -490,6 +490,14 @@ def obtener_metricas_admin() -> dict:
     ahora_iso = ahora_dt.isoformat(timespec="seconds")
     pronto_iso = (ahora_dt + dt.timedelta(days=3)).isoformat(timespec="seconds")
     ym = ahora_dt.strftime("%Y-%m")
+    mes_ini = ahora_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    mes_fin = (
+        mes_ini.replace(year=mes_ini.year + 1, month=1)
+        if mes_ini.month == 12
+        else mes_ini.replace(month=mes_ini.month + 1)
+    )
+    mes_ini_iso = mes_ini.isoformat(timespec="seconds")
+    mes_fin_iso = mes_fin.isoformat(timespec="seconds")
 
     with H._conn() as c:
         por_estado = dict(
@@ -513,8 +521,12 @@ def obtener_metricas_admin() -> dict:
         )
         ing_mes = float(
             c.execute(
-                "SELECT COALESCE(SUM(monto_usd), 0) FROM payment_records WHERE status='APPROVED' AND substr(COALESCE(reviewed_at, created_at), 1, 7) = ?",
-                (ym,),
+                """SELECT COALESCE(SUM(monto_usd), 0)
+                   FROM payment_records
+                   WHERE status='APPROVED'
+                     AND COALESCE(reviewed_at, created_at) >= ?
+                     AND COALESCE(reviewed_at, created_at) < ?""",
+                (mes_ini_iso, mes_fin_iso),
             ).fetchone()[0]
             or 0.0
         )
