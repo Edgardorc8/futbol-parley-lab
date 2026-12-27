@@ -2650,9 +2650,18 @@
       const ctxAmp = card.contexto_ampliado || {};
       const arb = ctxAmp.arbitro || bzz.referee || null;
 
-      // H2H
-      const h2hList = enr.h2h || [];
+      // H2H (enriquecimiento ESPN o respaldo directo desde Bzzoiro)
       const h2hBzz = bzz.head_to_head || null;
+      const h2hList = (Array.isArray(enr.h2h) && enr.h2h.length)
+        ? enr.h2h
+        : (Array.isArray(h2hBzz?.recent_matches)
+            ? h2hBzz.recent_matches.map(m => ({
+                fecha: String(m.date || "").slice(0, 10),
+                local: m.home || "",
+                marcador: m.score || (m.home_score != null && m.away_score != null ? `${m.home_score}-${m.away_score}` : ""),
+                visitante: m.away || "",
+              }))
+            : []);
 
       // Standings resaltando los 2 equipos
       const hid = String(card.home?.id || ""), aid = String(card.away?.id || "");
