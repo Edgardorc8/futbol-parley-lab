@@ -925,9 +925,23 @@ def _score_pick_duro(m: dict, analisis_previo: dict, memoria: dict | None = None
     elif perfiles_eq and all(p == "CONFIABLE" for p in perfiles_eq):
         eq_bonus = 0.015
 
+    # Señal 11 (Sprint 3): Movimiento de dinero inteligente (Steam Move desde odds_snapshots prepartido)
+    steam_bonus = 0.0
+    st_mv = m.get("steam_move")
+    if isinstance(st_mv, dict) and int(st_mv.get("n_snaps") or 0) >= 2:
+        d_pp = float(st_mv.get("delta_prob_pp") or 0.0)
+        if d_pp >= 4.5:
+            steam_bonus = 0.04
+        elif d_pp >= 2.5:
+            steam_bonus = 0.025
+        elif d_pp <= -6.0:
+            steam_bonus = -0.08
+        elif d_pp <= -3.5:
+            steam_bonus = -0.05
+
     return round(
         prob * 0.74 + estab_bonus + ev_bonus + val_bonus + coh_bonus + alin
-        + hist_bonus + v11_bonus + tail_pen + clv_bonus + cal_bonus + eq_bonus,
+        + hist_bonus + v11_bonus + tail_pen + clv_bonus + cal_bonus + eq_bonus + steam_bonus,
         4,
     )
 
@@ -1705,6 +1719,16 @@ def construir_centro_pronosticos(
     cong_map = congelados_por_gid if isinstance(congelados_por_gid, dict) else {}
     now_ref = ahora_utc or F._ahora_utc()
 
+    # Sprint 3: Cargar Steam Moves prepartido (apertura -> última cuota) en una sola lectura rápida
+    gids_steam = [str((a.get("g") or {}).get("id") or "").strip() for a in (analisis or []) if (a.get("g") or {}).get("id")]
+    steam_map: dict[tuple[str, str], dict] = {}
+    if gids_steam:
+        try:
+            import historial as H
+            steam_map = H.obtener_steam_moves_jornada(gids_steam)
+        except Exception:
+            steam_map = {}
+
     for a in analisis or []:
         g = a.get("g") or {}
         gid_str = str(g.get("id") or "").strip()
@@ -1853,6 +1877,12 @@ def construir_centro_pronosticos(
         h_nom_d = (g.get("home") or {}).get("nombre") or ""
         a_nom_d = (g.get("away") or {}).get("nombre") or ""
         mercados_eval = deduplicar_mercados_equivalentes(mercados_eval, h_nom_d, a_nom_d)
+        if steam_map and gid_str:
+            for m_st in mercados_eval:
+                sel_st_k = str(m_st.get("seleccion") or "").strip().lower()
+                mv_info = steam_map.get((gid_str, sel_st_k))
+                if mv_info:
+                    m_st["steam_move"] = mv_info
         mercados_eval.sort(key=_prioridad_mercado_partido)
         es_partido_fin = bool(g.get("completado")) or en_juego_o_fin
         if not es_partido_fin:

@@ -456,6 +456,18 @@ def analizar(fecha, log=print, bankroll: float = 100.0):
             return dm
         return st
 
+    # Sprint 3: Cargar perfil histórico real de córners/tarjetas/xG propios desde evento_estadisticas_reales (1 query por jornada)
+    equipos_dia_sr = {
+        nm
+        for g_sr in juegos
+        for nm in ((g_sr.get("home") or {}).get("nombre"), (g_sr.get("away") or {}).get("nombre"))
+        if nm
+    }
+    try:
+        stats_reales_map = H.obtener_perfil_stats_reales_equipos(equipos_dia_sr, fecha_corte=str(fecha))
+    except Exception:
+        stats_reales_map = {}
+
     analisis = []
     for g in juegos:
         slug = g["liga"]
@@ -480,10 +492,17 @@ def analizar(fecha, log=print, bankroll: float = 100.0):
 
         n_muestra = min(sh.get("pj", 4) or 4, sa.get("pj", 4) or 4)
         ctx_bzz = (info_bzz.get("contexto_por_partido") or {}).get(str(g.get("id") or g.get("partido"))) or {}
-        # Bloque 3 + V4: el motor consume directamente el catálogo estructurado y contexto ampliado (árbitro/córners/DNB)
-        sel, p1, p2 = M.evaluar_partido(g, proy, cat_vigente, n_muestra=n_muestra, obsoletas=obsoletas_p, ctx_bzz=ctx_bzz)
+        sr_h = stats_reales_map.get(str((g.get("home") or {}).get("nombre") or "").strip().lower())
+        sr_a = stats_reales_map.get(str((g.get("away") or {}).get("nombre") or "").strip().lower())
+        # Bloque 3 + V4 + Sprint 3: motor + stats reales propios (córners/tarjetas/xG) + media por liga
+        sel, p1, p2 = M.evaluar_partido(
+            g, proy, cat_vigente, n_muestra=n_muestra, obsoletas=obsoletas_p, ctx_bzz=ctx_bzz,
+            stats_reales_home=sr_h, stats_reales_away=sr_a,
+        )
         props = M.sugerir_props(g, proy, pl_h, pl_a, lg)
-        ctx_amp = M.proyectar_contexto_ampliado(proy, ctx_bzz)
+        ctx_amp = M.proyectar_contexto_ampliado(
+            proy, ctx_bzz, liga=slug, stats_reales_home=sr_h, stats_reales_away=sr_a,
+        )
         analisis.append(dict(
             g=g, sh=sh, sa=sa, lg=lg, l5h=l5h, l5a=l5a,
             dias_h=dh, dias_a=da, proy=proy, sel=sel, props=props,

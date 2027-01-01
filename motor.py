@@ -247,19 +247,44 @@ def calcular_ajuste_contextual_goles(ctx_bzz: dict | None) -> tuple[float, float
     return adj_h, adj_a
 
 
-def proyectar_contexto_ampliado(proy: dict, ctx_bzz: dict | None = None, *, liga: str | None = None) -> dict:
-    """Sub-modelos cuantitativos V4/V13: Córners (NB2), Tarjetas (Equipos + Árbitro + Liga + Derbi) y ajuste contextual."""
+def proyectar_contexto_ampliado(
+    proy: dict,
+    ctx_bzz: dict | None = None,
+    *,
+    liga: str | None = None,
+    stats_reales_home: dict | None = None,
+    stats_reales_away: dict | None = None,
+) -> dict:
+    """Sub-modelos cuantitativos V4/V13/Sprint3: Córners (NB2 + datos reales BD), Tarjetas (Equipos + Árbitro + Liga + Derbi) y ajuste contextual."""
     ctx = ctx_bzz or {}
     cal_h = float(proy.get("cal_h") or 1.40)
     cal_a = float(proy.get("cal_a") or 1.15)
     liga_eff = str(liga or ctx.get("liga") or "").strip()
 
-    # 1. Córners esperados (NB2 calibrado por media de liga, r=10.0) anclados al volumen ofensivo proyectado
+    # 1. Córners esperados (NB2 calibrado por media de liga, r=10.0) + Empirical Bayes con stats reales propios cuando n >= 3
     media_c_lg = CL.media_corners_liga(liga_eff)
     c_base_h = media_c_lg * 0.535
     c_base_a = media_c_lg * 0.465
-    c_h = max(2.8, min(8.5, c_base_h * (0.72 + 0.28 * (cal_h / 1.45))))
-    c_a = max(2.4, min(7.8, c_base_a * (0.72 + 0.28 * (cal_a / 1.18))))
+    c_h_prior = max(2.8, min(8.5, c_base_h * (0.72 + 0.28 * (cal_h / 1.45))))
+    c_a_prior = max(2.4, min(7.8, c_base_a * (0.72 + 0.28 * (cal_a / 1.18))))
+
+    srh = stats_reales_home if isinstance(stats_reales_home, dict) else {}
+    sra = stats_reales_away if isinstance(stats_reales_away, dict) else {}
+    nh_c = int(srh.get("n_corners") or 0)
+    na_c = int(sra.get("n_corners") or 0)
+    fuente_corners = "liga+ofensiva"
+    if nh_c >= 3 and na_c >= 3 and srh.get("corners_favor_pp") is not None and sra.get("corners_favor_pp") is not None:
+        # Combinar ataque propio + concesión rival con suavizado bayesiano (n / (n + 6))
+        est_h_real = 0.55 * float(srh["corners_favor_pp"]) + 0.45 * float(sra.get("corners_contra_pp") or c_base_h)
+        est_a_real = 0.55 * float(sra["corners_favor_pp"]) + 0.45 * float(srh.get("corners_contra_pp") or c_base_a)
+        w_real = min(0.70, min(nh_c, na_c) / (min(nh_c, na_c) + 6.0))
+        c_h = max(2.6, min(8.8, w_real * est_h_real + (1.0 - w_real) * c_h_prior))
+        c_a = max(2.2, min(8.2, w_real * est_a_real + (1.0 - w_real) * c_a_prior))
+        fuente_corners = "stats_reales_bd"
+    else:
+        c_h = c_h_prior
+        c_a = c_a_prior
+
     c_tot = round(c_h + c_a, 2)
     p_c_o85 = round(nb2_over(9, c_tot, r=10.0), 4)
     p_c_o95 = round(nb2_over(10, c_tot, r=10.0), 4)
@@ -269,10 +294,24 @@ def proyectar_contexto_ampliado(proy: dict, ctx_bzz: dict | None = None, *, liga
     pc_d = sum(m_c[i][i] for i in range(len(m_c)))
     pc_a = max(0.01, 1.0 - pc_h - pc_d)
 
-    # 2. Tarjetas esperadas V13 (NB2: 45% disciplina real de ambos equipos + 35% árbitro + 20% media liga + derbi/copa)
+    # 2. Tarjetas esperadas V13/Sprint3 (NB2: 45% disciplina real de ambos equipos [Bzzoiro o BD propia] + 35% árbitro + 20% media liga)
     ref = ctx.get("referee") if isinstance(ctx.get("referee"), dict) else None
     hd = ctx.get("home_discipline") if isinstance(ctx.get("home_discipline"), dict) else None
     ad = ctx.get("away_discipline") if isinstance(ctx.get("away_discipline"), dict) else None
+    if not (hd and hd.get("tarjetas_pp") is not None) and int(srh.get("n_tarjetas") or 0) >= 3 and srh.get("tarjetas_pp") is not None:
+        hd = {
+            "tarjetas_pp": srh["tarjetas_pp"],
+            "rojas_pp": srh.get("rojas_pp"),
+            "faltas_pp": srh.get("faltas_pp"),
+            "fuente": "stats_reales_bd",
+        }
+    if not (ad and ad.get("tarjetas_pp") is not None) and int(sra.get("n_tarjetas") or 0) >= 3 and sra.get("tarjetas_pp") is not None:
+        ad = {
+            "tarjetas_pp": sra["tarjetas_pp"],
+            "rojas_pp": sra.get("rojas_pp"),
+            "faltas_pp": sra.get("faltas_pp"),
+            "fuente": "stats_reales_bd",
+        }
     media_lg = CL.media_tarjetas_liga(liga_eff)
     ref_am = float(ref["amarillas_pp"]) if (ref and ref.get("amarillas_pp")) else None
     ref_rj = float(ref["rojas_pp"]) if (ref and ref.get("rojas_pp")) else None
@@ -368,6 +407,7 @@ def proyectar_contexto_ampliado(proy: dict, ctx_bzz: dict | None = None, *, liga
         "arbitro": ref,
         "home_discipline": hd,
         "away_discipline": ad,
+        "fuente_corners": fuente_corners,
         "fuente_tarjetas": fuente_tarj,
         "notas_contexto": notas_ctx,
         "ajuste_contextual_h": adj_ctx_h,
@@ -901,7 +941,17 @@ def _armar_registro_seleccion(
     return out
 
 
-def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None, ctx_bzz=None):
+def evaluar_partido(
+    g,
+    proy,
+    catalogo_o_plano,
+    n_muestra=10,
+    *,
+    obsoletas=None,
+    ctx_bzz=None,
+    stats_reales_home: dict | None = None,
+    stats_reales_away: dict | None = None,
+):
     """Evalúa todos los mercados consumiendo directamente el catálogo estructurado del Bloque 2."""
     cat, obs_map = _normalizar_entrada_catalogo(catalogo_o_plano, obsoletas=obsoletas)
 
@@ -1128,18 +1178,21 @@ def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None, 
             extra={"base1": p1[key_o], "base2": p2[key_o], "adj": adj_o, "motivo": mot_o},
         ))
 
-    # 5. TAREA 4: Ambos Marcan (BTTS) evaluando ambos lados con un único bookmaker
+    # 5. TAREA 4 + Sprint 3: Ambos Marcan (BTTS) con recalibración empírica anti-sobreestimación (-2.5 pp y peso moderado)
     par_bt = resolver_par_2way(cat, "btts_si", "btts_no", lado_op_a="si", lado_op_b="no", linea_esperada=None)
+    p1_btts_cal = round(max(0.08, min(0.88, float(p1["p_btts"]) - 0.025)), 4)
+    p2_btts_cal = round(max(0.08, min(0.88, float(p2["p_btts"]) - 0.025)), 4)
+    w_mod_btts = round(w_mod * 0.65, 4)
     cand_si = _armar_registro_seleccion(
         tipo="Ambos Marcan",
         seleccion="Ambos Marcan — SÍ",
         categoria_regla="btts",
         linea_principal=linea,
         linea_mercado=None,
-        p_esc1=p1["p_btts"],
-        p_esc2=p2["p_btts"],
+        p_esc1=p1_btts_cal,
+        p_esc2=p2_btts_cal,
         prob_novig=par_bt["p_a"] if par_bt["completo"] else None,
-        w_mod=w_mod,
+        w_mod=w_mod_btts,
         cot=cat.get("btts_si"),
         cot_obs=obs_map.get("btts_si"),
         bookmaker_ref=par_bt.get("bookmaker_ref"),
@@ -1155,10 +1208,10 @@ def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None, 
         categoria_regla="btts",
         linea_principal=linea,
         linea_mercado=None,
-        p_esc1=1.0 - p1["p_btts"],
-        p_esc2=1.0 - p2["p_btts"],
+        p_esc1=round(1.0 - p1_btts_cal, 4),
+        p_esc2=round(1.0 - p2_btts_cal, 4),
         prob_novig=par_bt["p_b"] if par_bt["completo"] else None,
-        w_mod=w_mod,
+        w_mod=w_mod_btts,
         cot=cat.get("btts_no"),
         cot_obs=obs_map.get("btts_no"),
         bookmaker_ref=par_bt.get("bookmaker_ref"),
@@ -1240,8 +1293,15 @@ def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None, 
             forzar_rechazo=None if es_binario_puro else "HANDICAP_CON_PUSH_O_MEDIA_LIQUIDACION_NO_HABILITADO",
         ))
 
-    # 7. Mercados ampliados V4 (solo si existen cuotas directas reales en catálogo: DNB, Córners, Roja)
-    ctx_amp = proyectar_contexto_ampliado(proy, ctx_bzz, liga=g.get("liga"))
+    # 7. Mercados ampliados V4/Sprint3 (solo si existen cuotas directas reales en catálogo: DNB, Córners, Roja)
+    ctx_amp = proyectar_contexto_ampliado(
+        proy,
+        ctx_bzz,
+        liga=g.get("liga"),
+        stats_reales_home=stats_reales_home,
+        stats_reales_away=stats_reales_away,
+    )
+    w_corners_eff = round(min(0.30, w_mod * 0.35), 4) if ctx_amp.get("fuente_corners") == "stats_reales_bd" else round(min(0.22, w_mod * 0.25), 4)
 
     # 7a. Apuesta Sin Empate (Draw No Bet)
     if "dnb_local" in cat and "dnb_visita" in cat:
@@ -1295,7 +1355,7 @@ def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None, 
                         p_esc1=pc_m,
                         p_esc2=pc_m,
                         prob_novig=pnv_c,
-                        w_mod=round(min(0.22, w_mod * 0.25), 4),
+                        w_mod=w_corners_eff,
                         cot=cat.get(kc_s),
                         cot_obs=obs_map.get(kc_s),
                         bookmaker_ref=par_c.get("bookmaker_ref"),
@@ -1325,7 +1385,7 @@ def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None, 
                         p_esc1=pm_c1,
                         p_esc2=pm_c1,
                         prob_novig=nv_c1,
-                        w_mod=round(min(0.22, w_mod * 0.25), 4),
+                        w_mod=w_corners_eff,
                         cot=cat.get(kc1),
                         cot_obs=obs_map.get(kc1),
                         bookmaker_ref=c_loc.get("bookmaker"),

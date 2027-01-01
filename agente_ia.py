@@ -702,6 +702,13 @@ def _construir_dossier_jornada(
             }
             if es_of_motor:
                 opt_doc["pick_motor"] = True
+            st_mv = m.get("steam_move")
+            if isinstance(st_mv, dict) and st_mv.get("estado_steam") in ("STEAM_A_FAVOR", "CONTRA_STEAM"):
+                etq_st = "SHARP" if st_mv["estado_steam"] == "STEAM_A_FAVOR" else "CONTRA"
+                opt_doc["mov_cuota"] = (
+                    f"@{float(st_mv['cuota_apertura']):.2f}->@{float(st_mv['cuota_actual']):.2f} "
+                    f"({float(st_mv['delta_prob_pp']):+.1f}pp {etq_st})"
+                )
             coh_est = (m.get("coherencia") or {}).get("estado")
             if coh_est and coh_est != "COHERENTE":
                 opt_doc["coherencia"] = coh_est
@@ -1123,7 +1130,7 @@ PROTOCOLO DE ANÁLISIS CONJUNTO POR PARTIDO Y POR TIPO DE APUESTA (OBLIGATORIO):
 7. AUTO-ADAPTACIÓN CON TODA LA MEMORIA VIVA DEL SISTEMA (OBJETIVO: MÁXIMO ACIERTO EN TICKETS):
    - Revisa "rendimiento_historico_sistema": prioriza para "pick_estrella" y "combinada_ia" los mercados que hoy estén en estado "ALTO_ACIERTO"; entre mercados con acierto similar, usa "roi_pct" positivo como desempate.
    - Evita elegir mercados que hoy estén en estado "CUARENTENA" o en "patrones_fallo_7d" para "pick_estrella" o "combinada_ia" mientras existan opciones sanas en ese partido.
-   - Cruza también "rendimiento_liga_mercado" (acierto, ROI y CLV por liga), "calibracion_cuotas" (sé más estricto en bandas sobreestimadas), "hist_local_sistema"/"hist_visita_sistema" (evita 1X2 con equipos IMPREDECIBLE), "apuestas_aceptadas_usuario" (respeta cualquier apuesta ya pendiente hoy salvo alerta grave nueva), "post_mortem_agente" y "bajas_local"/"bajas_visita".
+   - Cruza también "rendimiento_liga_mercado" (acierto, ROI y CLV por liga), "calibracion_cuotas" (sé más estricto en bandas sobreestimadas), "hist_local_sistema"/"hist_visita_sistema" (evita 1X2 con equipos IMPREDECIBLE), "mov_cuota" (si aparece CONTRA es alerta roja de dinero profesional en contra; si aparece SHARP confirma el movimiento), "apuestas_aceptadas_usuario" (respeta cualquier apuesta ya pendiente hoy salvo alerta grave nueva), "post_mortem_agente" y "bajas_local"/"bajas_visita".
 
 DEVUELVE ÚNICAMENTE UN JSON CON ESTA ESTRUCTURA EXACTA:
 {{

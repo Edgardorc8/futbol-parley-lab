@@ -2546,6 +2546,199 @@ def backfill_estadisticas_reales_desde_cache(cache_dir: Path | str | None = None
     return guardados
 
 
+def obtener_steam_moves_jornada(game_ids: list[str] | set[str]) -> dict[tuple[str, str], dict]:
+    """Detecta movimiento real de mercado (Steam Moves) entre apertura y última cuota prepartido en `odds_snapshots`.
+
+    Compatible dual SQLite 3.25+ y PostgreSQL 16 vía funciones de ventana.
+    Retorna `{(game_id, seleccion_lower): {cuota_apertura, cuota_actual, delta_prob_pp, n_snaps, estado_steam, bookmaker}}`.
+    """
+    gids = sorted({str(g).strip() for g in (game_ids or []) if str(g or "").strip()})
+    if not gids:
+        return {}
+    ph = ",".join("?" for _ in gids)
+    try:
+        with _conn() as c:
+            rows = c.execute(
+                f"""WITH base AS (
+                        SELECT game_id, seleccion, bookmaker, cuota, captured_at_utc,
+                               ROW_NUMBER() OVER (PARTITION BY game_id, seleccion, bookmaker ORDER BY captured_at_utc ASC) AS rn_asc,
+                               ROW_NUMBER() OVER (PARTITION BY game_id, seleccion, bookmaker ORDER BY captured_at_utc DESC) AS rn_desc,
+                               COUNT(*) OVER (PARTITION BY game_id, seleccion, bookmaker) AS n_snaps
+                        FROM odds_snapshots
+                        WHERE game_id IN ({ph})
+                          AND es_valida_clv = 1
+                          AND estado_mercado = 'PREPARTIDO'
+                          AND cuota > 1.0
+                          AND seleccion IS NOT NULL
+                    )
+                    SELECT game_id, seleccion, bookmaker, cuota, captured_at_utc, rn_asc, rn_desc, n_snaps
+                    FROM base
+                    WHERE rn_asc = 1 OR rn_desc = 1""",
+                tuple(gids),
+            ).fetchall()
+    except Exception:
+        return {}
+
+    por_serie: dict[tuple[str, str, str], dict] = {}
+    for r in rows:
+        gid = str(r["game_id"] or "").strip()
+        sel_k = str(r["seleccion"] or "").strip().lower()
+        bm = str(r["bookmaker"] or "desconocido").strip()
+        if not gid or not sel_k:
+            continue
+        it = por_serie.setdefault(
+            (gid, sel_k, bm),
+            {"game_id": gid, "seleccion": r["seleccion"], "bookmaker": bm, "n_snaps": int(r["n_snaps"] or 1)},
+        )
+        if int(r["rn_asc"] or 0) == 1:
+            it["cuota_apertura"] = float(r["cuota"])
+            it["apertura_at"] = str(r["captured_at_utc"] or "")
+        if int(r["rn_desc"] or 0) == 1:
+            it["cuota_actual"] = float(r["cuota"])
+            it["actual_at"] = str(r["captured_at_utc"] or "")
+
+    out: dict[tuple[str, str], dict] = {}
+    for (gid, sel_k, _bm), it in por_serie.items():
+        c_ap = float(it.get("cuota_apertura") or 0.0)
+        c_ac = float(it.get("cuota_actual") or 0.0)
+        n_sn = int(it.get("n_snaps") or 1)
+        if c_ap <= 1.0 or c_ac <= 1.0:
+            continue
+        delta_pp = round(((1.0 / c_ac) - (1.0 / c_ap)) * 100.0, 2)
+        if n_sn >= 2 and delta_pp >= 2.5:
+            est = "STEAM_A_FAVOR"
+        elif n_sn >= 2 and delta_pp <= -3.5:
+            est = "CONTRA_STEAM"
+        else:
+            est = "NEUTRO"
+        prev = out.get((gid, sel_k))
+        # Si hay varios bookmakers para la misma selección, preferir la serie con más snapshots
+        if prev is None or n_sn > int(prev.get("n_snaps") or 0):
+            out[(gid, sel_k)] = {
+                "cuota_apertura": round(c_ap, 2),
+                "cuota_actual": round(c_ac, 2),
+                "delta_prob_pp": delta_pp,
+                "n_snaps": n_sn,
+                "estado_steam": est,
+                "bookmaker": it["bookmaker"],
+            }
+    return out
+
+
+def obtener_perfil_stats_reales_equipos(
+    equipos: list[str] | set[str] | None = None,
+    *,
+    fecha_corte: str | None = None,
+    limite_partidos: int = 15,
+) -> dict[str, dict]:
+    """Agrega promedios reales por equipo (córners a favor/contra, tarjetas, faltas y xG) desde `evento_estadisticas_reales`.
+
+    Aislamiento temporal estricto (`fecha < fecha_corte`) y compatibilidad dual SQLite / PostgreSQL 16.
+    """
+    eq_norm = {str(e or "").strip().lower() for e in (equipos or []) if str(e or "").strip()}
+    f_corte = str(fecha_corte or "").strip()[:10] or str(dt.date.today())
+    try:
+        with _conn() as c:
+            if eq_norm:
+                eq_list = sorted(eq_norm)
+                ph = ",".join("?" for _ in eq_list)
+                rows = c.execute(
+                    f"""SELECT fecha, home_nombre, away_nombre,
+                               corners_home, corners_away,
+                               amarillas_home, amarillas_away, rojas_home, rojas_away,
+                               faltas_home, faltas_away, xg_home, xg_away
+                        FROM evento_estadisticas_reales
+                        WHERE fecha < ?
+                          AND (LOWER(home_nombre) IN ({ph}) OR LOWER(away_nombre) IN ({ph}))
+                        ORDER BY fecha DESC""",
+                    (f_corte, *eq_list, *eq_list),
+                ).fetchall()
+            else:
+                rows = c.execute(
+                    """SELECT fecha, home_nombre, away_nombre,
+                              corners_home, corners_away,
+                              amarillas_home, amarillas_away, rojas_home, rojas_away,
+                              faltas_home, faltas_away, xg_home, xg_away
+                       FROM evento_estadisticas_reales
+                       WHERE fecha < ?
+                       ORDER BY fecha DESC
+                       LIMIT 1500""",
+                    (f_corte,),
+                ).fetchall()
+    except Exception:
+        return {}
+
+    acum: dict[str, dict] = {}
+
+    def _add(eq_raw: str | None, cf, ca, yh, ya, rh, ra, fh, xgf, xga):
+        k = str(eq_raw or "").strip().lower()
+        if not k or (eq_norm and k not in eq_norm):
+            return
+        st = acum.setdefault(
+            k,
+            {
+                "n": 0,
+                "c_n": 0, "c_f": 0.0, "c_a": 0.0,
+                "t_n": 0, "t_f": 0.0, "t_tot": 0.0, "r_f": 0.0,
+                "f_n": 0, "f_f": 0.0,
+                "x_n": 0, "x_f": 0.0, "x_a": 0.0,
+            },
+        )
+        if st["n"] >= limite_partidos:
+            return
+        st["n"] += 1
+        if cf is not None and ca is not None:
+            st["c_n"] += 1
+            st["c_f"] += float(cf)
+            st["c_a"] += float(ca)
+        if yh is not None and ya is not None:
+            rf_v = float(rh or 0)
+            ra_v = float(ra or 0)
+            st["t_n"] += 1
+            st["t_f"] += float(yh) + rf_v
+            st["t_tot"] += float(yh) + float(ya) + rf_v + ra_v
+            st["r_f"] += rf_v
+        if fh is not None:
+            st["f_n"] += 1
+            st["f_f"] += float(fh)
+        if xgf is not None and xga is not None:
+            st["x_n"] += 1
+            st["x_f"] += float(xgf)
+            st["x_a"] += float(xga)
+
+    for r in rows:
+        _add(
+            r["home_nombre"], r["corners_home"], r["corners_away"],
+            r["amarillas_home"], r["amarillas_away"], r["rojas_home"], r["rojas_away"],
+            r["faltas_home"], r["xg_home"], r["xg_away"],
+        )
+        _add(
+            r["away_nombre"], r["corners_away"], r["corners_home"],
+            r["amarillas_away"], r["amarillas_home"], r["rojas_away"], r["rojas_home"],
+            r["faltas_away"], r["xg_away"], r["xg_home"],
+        )
+
+    out: dict[str, dict] = {}
+    for k, st in acum.items():
+        entry = {
+            "n_partidos": st["n"],
+            "n_corners": st["c_n"],
+            "corners_favor_pp": round(st["c_f"] / st["c_n"], 2) if st["c_n"] > 0 else None,
+            "corners_contra_pp": round(st["c_a"] / st["c_n"], 2) if st["c_n"] > 0 else None,
+            "n_tarjetas": st["t_n"],
+            "tarjetas_pp": round(st["t_f"] / st["t_n"], 2) if st["t_n"] > 0 else None,
+            "tarjetas_partido_pp": round(st["t_tot"] / st["t_n"], 2) if st["t_n"] > 0 else None,
+            "rojas_pp": round(st["r_f"] / st["t_n"], 3) if st["t_n"] > 0 else None,
+            "n_faltas": st["f_n"],
+            "faltas_pp": round(st["f_f"] / st["f_n"], 1) if st["f_n"] > 0 else None,
+            "n_xg": st["x_n"],
+            "xg_favor_pp": round(st["x_f"] / st["x_n"], 2) if st["x_n"] > 0 else None,
+            "xg_contra_pp": round(st["x_a"] / st["x_n"], 2) if st["x_n"] > 0 else None,
+        }
+        out[k] = entry
+    return out
+
+
 def _fmt_marcador_leg(m) -> str:
     if isinstance(m, (tuple, list)) and len(m) >= 2:
         return f"{m[0]}-{m[1]}"
