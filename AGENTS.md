@@ -136,7 +136,7 @@
 
 - Dashboard: grid de 12 columnas, gutter `24px`, padding lateral `24px` (móvil `16px`).
 - Tablas densas: altura de fila `40px`, header sticky, `border-bottom` 1px `--border-subtle`, sin zebra. Números alineados a la derecha en mono.
-- Navegación: sidebar fija `240px` colapsable a `64px` en pantallas `< 1280px`.
+- Navegación: sidebar fija `260px` en escritorio (`≥ 1024px`, `248px` en `1024–1279px`), y **Drawer deslizable lateral + Bottom Navigation Bar** en tablet/móvil (`≤ 1023px`) con selector de ligas agrupado (`LeaguePicker`) sin barras horizontales infinitas.
 
 ---
 

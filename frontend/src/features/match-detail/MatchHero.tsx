@@ -203,8 +203,8 @@ export function MatchHero({
               <img
                 src={card.home.logo}
                 alt={card.home.nombre}
-                width={48}
-                height={48}
+                width={56}
+                height={56}
                 loading="lazy"
                 decoding="async"
               />
@@ -272,8 +272,8 @@ export function MatchHero({
               <img
                 src={card.away.logo}
                 alt={card.away.nombre}
-                width={48}
-                height={48}
+                width={56}
+                height={56}
                 loading="lazy"
                 decoding="async"
               />

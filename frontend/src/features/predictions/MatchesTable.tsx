@@ -375,10 +375,10 @@ export function MatchesTable({
                     {probHeaderLabel(marketTab)}
                   </th>
                   <th scope="col">Pred.</th>
-                  <th scope="col" className="col-num">
+                  <th scope="col" className="col-num col-hide-sm">
                     Marcador Pred.
                   </th>
-                  <th scope="col" className="col-num">
+                  <th scope="col" className="col-num col-hide-sm">
                     {marketTab === "tarjetas"
                       ? "Prom. Tarj."
                       : marketTab === "corners"
@@ -388,7 +388,9 @@ export function MatchesTable({
                   <th scope="col" className="col-num">
                     Cuota
                   </th>
-                  <th scope="col">Hora / Marcador</th>
+                  <th scope="col" className="col-hide-sm">
+                    Hora / Marcador
+                  </th>
                   <th scope="col">Boleta</th>
                 </tr>
               </thead>
@@ -406,8 +408,8 @@ export function MatchesTable({
                                 alt=""
                                 loading="lazy"
                                 decoding="async"
-                                width={16}
-                                height={16}
+                                width={22}
+                                height={22}
                               />
                             </span>
                           ) : (
@@ -463,8 +465,8 @@ export function MatchesTable({
                                       alt=""
                                       loading="lazy"
                                       decoding="async"
-                                      width={16}
-                                      height={16}
+                                      width={22}
+                                      height={22}
                                     />
                                   </span>
                                 ) : (
@@ -487,8 +489,8 @@ export function MatchesTable({
                                         alt=""
                                         loading="lazy"
                                         decoding="async"
-                                        width={16}
-                                        height={16}
+                                        width={24}
+                                        height={24}
                                       />
                                     ) : null}
                                     <span>{card.home?.nombre || card.partido}</span>
@@ -501,8 +503,8 @@ export function MatchesTable({
                                         alt=""
                                         loading="lazy"
                                         decoding="async"
-                                        width={16}
-                                        height={16}
+                                        width={24}
+                                        height={24}
                                       />
                                     ) : null}
                                     <span>{card.away?.nombre || ""}</span>
@@ -539,9 +541,9 @@ export function MatchesTable({
                             </span>
                           </td>
 
-                          <td className="col-num">{rt.marcador_pred || "—"}</td>
+                          <td className="col-num col-hide-sm">{rt.marcador_pred || "—"}</td>
 
-                          <td className="col-num">
+                          <td className="col-num col-hide-sm">
                             <span className={promVal >= 2.4 ? "text-positive" : "text-muted"}>
                               {promVal > 0 ? promVal.toFixed(2) : "—"}
                             </span>
@@ -555,7 +557,7 @@ export function MatchesTable({
                             )}
                           </td>
 
-                          <td>
+                          <td className="col-hide-sm">
                             {card.completado && card.marcador_home != null ? (
                               <span className="ft-score-box">
                                 FIN {card.marcador_home} - {card.marcador_away}

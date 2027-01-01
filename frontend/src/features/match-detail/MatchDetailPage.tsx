@@ -815,19 +815,19 @@ export function MatchDetailPage() {
                         <th scope="col" className="col-num">
                           PJ
                         </th>
-                        <th scope="col" className="col-num">
+                        <th scope="col" className="col-num col-hide-xs">
                           G
                         </th>
-                        <th scope="col" className="col-num">
+                        <th scope="col" className="col-num col-hide-xs">
                           E
                         </th>
-                        <th scope="col" className="col-num">
+                        <th scope="col" className="col-num col-hide-xs">
                           P
                         </th>
-                        <th scope="col" className="col-num">
+                        <th scope="col" className="col-num col-hide-sm">
                           GF
                         </th>
-                        <th scope="col" className="col-num">
+                        <th scope="col" className="col-num col-hide-sm">
                           GC
                         </th>
                         <th scope="col" className="col-num">
@@ -866,8 +866,8 @@ export function MatchDetailPage() {
                                   <img
                                     src={row.logo}
                                     alt=""
-                                    width={16}
-                                    height={16}
+                                    width={24}
+                                    height={24}
                                     className="team-crest"
                                     loading="lazy"
                                     decoding="async"
@@ -880,11 +880,11 @@ export function MatchDetailPage() {
                               <strong>{row.pts}</strong>
                             </td>
                             <td className="col-num mono">{row.pj}</td>
-                            <td className="col-num mono">{row.g}</td>
-                            <td className="col-num mono">{row.e}</td>
-                            <td className="col-num mono">{row.p}</td>
-                            <td className="col-num mono">{row.gf}</td>
-                            <td className="col-num mono">{row.gc}</td>
+                            <td className="col-num mono col-hide-xs">{row.g}</td>
+                            <td className="col-num mono col-hide-xs">{row.e}</td>
+                            <td className="col-num mono col-hide-xs">{row.p}</td>
+                            <td className="col-num mono col-hide-sm">{row.gf}</td>
+                            <td className="col-num mono col-hide-sm">{row.gc}</td>
                             <td className={dgCls}>
                               {row.dg > 0 ? `+${row.dg}` : String(row.dg)}
                             </td>

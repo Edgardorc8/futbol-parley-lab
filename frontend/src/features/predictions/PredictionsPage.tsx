@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { MarketTabId } from "../../types/centro";
 import { CalendarCard } from "../navigation/CalendarCard";
+import { LeaguePicker } from "../navigation/LeaguePicker";
 import { useWorkspace } from "../navigation/WorkspaceContext";
 import { useBetSlip } from "../tickets/BetSlipContext";
 import { TicketForm } from "../tickets/TicketForm";
@@ -16,7 +17,9 @@ export function PredictionsPage() {
     selectedDate,
     setSelectedDate,
     selectedLeague,
+    setSelectedLeague,
     searchText,
+    leagues,
     getLeagueMeta,
     centro,
     cards,
@@ -64,6 +67,18 @@ export function PredictionsPage() {
             <h1 className="page-title">{title}</h1>
             <p className="page-subtitle mono">{selectedDate}</p>
           </div>
+          {leagues.length > 0 ? (
+            <div className="mobile-only-block">
+              <LeaguePicker
+                leagues={leagues}
+                cards={cards}
+                selectedLeague={selectedLeague}
+                onSelectLeague={setSelectedLeague}
+                allowAll
+                fullWidth
+              />
+            </div>
+          ) : null}
         </div>
 
         <MatchesTable

@@ -1,26 +1,34 @@
-/* Layout principal — Grid 12 columnas, sidebar 240px colapsable a 64px en <1280px (§3.4) */
+/* Layout principal — Responsive Desktop (≥1280), Laptop (1024-1279), Tablet/Móvil (≤1023) (§3.4) */
 .app-topbar {
   position: sticky;
   top: 0;
-  z-index: 30;
-  height: var(--topbar-height);
+  z-index: 35;
+  min-height: var(--topbar-height);
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
-  padding: 0 var(--space-5);
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-5);
+}
+
+.app-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
 }
 
 .app-brand {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   color: var(--text-primary);
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: 16px;
+  font-size: 15.5px;
+  white-space: nowrap;
 }
 
 .app-brand:hover {
@@ -43,6 +51,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  flex-shrink: 0;
 }
 
 .app-shell {
@@ -58,7 +67,7 @@
   overflow-y: auto;
   background: var(--bg-surface);
   border-right: 1px solid var(--border-subtle);
-  padding: var(--space-4) var(--space-2);
+  padding: var(--space-4) var(--space-3);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -70,13 +79,14 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-muted);
-  padding: 0 var(--space-3) var(--space-2);
+  padding: var(--space-2) var(--space-3);
 }
 
 .nav-list {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  padding: 0 var(--space-1) var(--space-2);
 }
 
 .nav-link {
@@ -147,7 +157,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
 
@@ -165,7 +175,7 @@
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-4);
+  gap: var(--space-3);
 }
 
 .two-col-grid {
@@ -174,20 +184,76 @@
   gap: var(--space-4);
 }
 
-/* Sidebar colapsable a 64px en pantallas < 1280px (§3.4) */
+/* Visibilidad condicional por breakpoint */
+.mobile-drawer-trigger {
+  display: none;
+}
+
+.slip-topbar-trigger {
+  display: none;
+}
+
+.mobile-bottom-nav {
+  display: none;
+}
+
+.mobile-only-block {
+  display: none;
+}
+
+/* Drawer lateral deslizable para Tablet/Móvil (≤ 1023px) */
+.mobile-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+}
+
+.mobile-drawer-dismiss {
+  position: absolute;
+  inset: 0;
+  border: none;
+  padding: 0;
+  background: rgba(10, 14, 23, 0.78);
+  cursor: pointer;
+}
+
+.mobile-drawer-panel {
+  position: relative;
+  z-index: 1;
+  width: 300px;
+  max-width: 86vw;
+  height: 100%;
+  background: var(--bg-base);
+  border-right: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mobile-drawer-hdr {
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.mobile-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* Laptop (1024px – 1279px): 2 columnas (Sidebar 248px + Centro) + botón Boleta en TopBar */
 @media (max-width: 1279px) {
   .app-shell {
-    grid-template-columns: var(--sidebar-collapsed) minmax(0, 1fr);
-  }
-
-  .nav-group-label,
-  .nav-link-text {
-    display: none;
-  }
-
-  .nav-link {
-    justify-content: center;
-    padding: 0;
+    grid-template-columns: var(--sidebar-compact) minmax(0, 1fr);
   }
 
   .dashboard-grid {
@@ -197,19 +263,133 @@
   .dashboard-aside {
     position: static;
   }
+
+  .slip-topbar-trigger {
+    display: inline-flex;
+  }
 }
 
-@media (max-width: 768px) {
+/* Tablet y Móvil (≤ 1023px): TopBar en 2 filas limpias, 1 columna, Drawer + Bottom Nav */
+@media (max-width: 1023px) {
   .app-topbar {
-    padding: 0 var(--space-4);
+    flex-wrap: wrap;
+    padding: var(--space-2) var(--space-4);
+    gap: var(--space-2);
+  }
+
+  .app-topbar-left {
+    order: 1;
+  }
+
+  .app-topbar-actions {
+    order: 2;
+    margin-left: auto;
+  }
+
+  .topbar-controls {
+    order: 3;
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+  }
+
+  .mobile-drawer-trigger {
+    display: inline-flex;
+  }
+
+  .mobile-only-block {
+    display: block;
+  }
+
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-sidebar {
+    display: none;
   }
 
   .app-main {
     padding: var(--space-4);
+    padding-bottom: calc(var(--bottom-nav-height) + var(--space-6));
   }
 
-  .kpi-grid,
+  .mobile-bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    height: var(--bottom-nav-height);
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border-subtle);
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    align-items: center;
+  }
+
+  .bottom-nav-link {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    height: 100%;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .bottom-nav-link:hover {
+    text-decoration: none;
+    color: var(--text-primary);
+  }
+
+  .bottom-nav-link.is-active {
+    color: var(--accent);
+  }
+}
+
+/* KPI grid 2×2 en pantallas medianas y móviles (evita columna interminable) */
+@media (max-width: 899px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
   .two-col-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-main {
+    padding: var(--space-3);
+    padding-bottom: calc(var(--bottom-nav-height) + var(--space-6));
+  }
+
+  .page-title {
+    font-size: 18px;
+  }
+
+  .topbar-role-badge,
+  .topbar-logout-label {
+    display: none;
+  }
+}
+
+@media (max-width: 540px) {
+  .app-topbar {
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .topbar-controls {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .topbar-brand-full {
+    display: none;
   }
 }

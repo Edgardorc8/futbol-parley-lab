@@ -1,4 +1,10 @@
-import { IconBallFootball, IconLogout, IconUser } from "@tabler/icons-react";
+import {
+  IconBallFootball,
+  IconLogout,
+  IconMenu2,
+  IconTicket,
+  IconUser,
+} from "@tabler/icons-react";
 import { lazy, Suspense, useState } from "react";
 import { NavLink } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
@@ -9,7 +15,13 @@ import { useWorkspace } from "./WorkspaceContext";
 
 const AccountModal = lazy(() => import("../account/AccountModal"));
 
-export function TopBar() {
+export interface TopBarProps {
+  onOpenDrawer?: () => void;
+  onOpenSlip?: () => void;
+  slipCount?: number;
+}
+
+export function TopBar({ onOpenDrawer, onOpenSlip, slipCount = 0 }: TopBarProps) {
   const { user, logout } = useAuth();
   const { selectedDate, setSelectedDate, searchText, setSearchText } = useWorkspace();
   const [accountOpen, setAccountOpen] = useState(false);
@@ -22,12 +34,26 @@ export function TopBar() {
   return (
     <>
       <header className="app-topbar">
-        <NavLink to="/dashboard" className="app-brand">
-          <span className="app-brand-mark" aria-hidden="true">
-            <IconBallFootball size={20} stroke={1.5} aria-hidden="true" />
-          </span>
-          <span>Fútbol Parley Lab</span>
-        </NavLink>
+        <div className="app-topbar-left">
+          {onOpenDrawer ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="mobile-drawer-trigger"
+              aria-label="Abrir menú y ligas"
+              onClick={onOpenDrawer}
+            >
+              <IconMenu2 size={20} stroke={1.5} aria-hidden="true" />
+            </Button>
+          ) : null}
+
+          <NavLink to="/dashboard" className="app-brand">
+            <span className="app-brand-mark" aria-hidden="true">
+              <IconBallFootball size={20} stroke={1.5} aria-hidden="true" />
+            </span>
+            <span className="topbar-brand-full">Fútbol Parley Lab</span>
+          </NavLink>
+        </div>
 
         <div className="topbar-controls">
           <div className="date-pills" role="group" aria-label="Atajos de fecha">
@@ -81,11 +107,26 @@ export function TopBar() {
         </div>
 
         <div className="app-topbar-actions">
+          {onOpenSlip ? (
+            <Button
+              variant={slipCount > 0 ? "primary" : "secondary"}
+              size="sm"
+              className="slip-topbar-trigger"
+              aria-label={`Abrir Mi Boleta (${slipCount})`}
+              onClick={onOpenSlip}
+            >
+              <IconTicket size={16} stroke={2} aria-hidden="true" />
+              <span className="mono">{slipCount}</span>
+            </Button>
+          ) : null}
+
           {user ? (
             <>
-              <Badge variant={isAdmin ? "accent" : "neutral"}>
-                {isAdmin ? "Admin" : user.subscription.plan_nombre}
-              </Badge>
+              <span className="topbar-role-badge">
+                <Badge variant={isAdmin ? "accent" : "neutral"}>
+                  {isAdmin ? "Admin" : user.subscription.plan_nombre}
+                </Badge>
+              </span>
               <button
                 type="button"
                 className="account-trigger-btn"
@@ -95,9 +136,14 @@ export function TopBar() {
                 <IconUser size={16} stroke={1.5} aria-hidden="true" />
                 <span>{user.nombre}</span>
               </button>
-              <Button variant="ghost" size="sm" onClick={() => void logout()}>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label="Cerrar sesión"
+                onClick={() => void logout()}
+              >
                 <IconLogout size={16} stroke={2} aria-hidden="true" />
-                <span>Salir</span>
+                <span className="topbar-logout-label">Salir</span>
               </Button>
             </>
           ) : null}

@@ -1,4 +1,4 @@
-import { IconBallFootball, IconTrophy } from "@tabler/icons-react";
+import { IconTrophy } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { toApiClientError } from "../../api/errors";
@@ -8,6 +8,7 @@ import { Card } from "../../components/ui/Card";
 import { Skeleton, useMinimumSkeleton } from "../../components/ui/Skeleton";
 import type { StandingsApiResponse } from "../../types/centro";
 import { CalendarCard } from "../navigation/CalendarCard";
+import { LeaguePicker } from "../navigation/LeaguePicker";
 import { useWorkspace } from "../navigation/WorkspaceContext";
 import { FeaturedCard } from "../predictions/FeaturedCard";
 import { useBetSlip } from "../tickets/BetSlipContext";
@@ -68,38 +69,18 @@ export function StandingsPage() {
             <h1 className="page-title">Clasificación</h1>
             <p className="page-subtitle">Tabla general oficial por competición</p>
           </div>
-        </div>
 
-        {leagues.length > 0 ? (
-          <div className="mkt-bar" role="tablist" aria-label="Seleccionar competición">
-            {leagues.map((lg) => (
-              <button
-                key={lg.slug}
-                type="button"
-                role="tab"
-                aria-selected={activeSlug === lg.slug}
-                className={`mkt-tab ${activeSlug === lg.slug ? "is-active" : ""}`}
-                onClick={() => setSelectedLeague(lg.slug)}
-              >
-                {lg.logo ? (
-                  <span className="lg-badge">
-                    <img
-                      src={lg.logo}
-                      alt={lg.code}
-                      width={16}
-                      height={16}
-                      loading="lazy"
-                      decoding="async"
-                    />
-                  </span>
-                ) : (
-                  <IconBallFootball size={16} stroke={1.5} aria-hidden="true" />
-                )}
-                <span>{lg.nombre}</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
+          {leagues.length > 0 ? (
+            <LeaguePicker
+              leagues={leagues}
+              cards={cards}
+              selectedLeague={activeSlug}
+              onSelectLeague={setSelectedLeague}
+              align="right"
+              labelPrefix="Tabla"
+            />
+          ) : null}
+        </div>
 
         {showSkeleton ? (
           <Card padding="none">
@@ -154,19 +135,19 @@ export function StandingsPage() {
                       <th scope="col" className="col-num">
                         PJ
                       </th>
-                      <th scope="col" className="col-num">
+                      <th scope="col" className="col-num col-hide-xs">
                         G
                       </th>
-                      <th scope="col" className="col-num">
+                      <th scope="col" className="col-num col-hide-xs">
                         E
                       </th>
-                      <th scope="col" className="col-num">
+                      <th scope="col" className="col-num col-hide-xs">
                         P
                       </th>
-                      <th scope="col" className="col-num">
+                      <th scope="col" className="col-num col-hide-sm">
                         GF
                       </th>
-                      <th scope="col" className="col-num">
+                      <th scope="col" className="col-num col-hide-sm">
                         GC
                       </th>
                       <th scope="col" className="col-num">
@@ -203,8 +184,8 @@ export function StandingsPage() {
                                 <img
                                   src={row.logo}
                                   alt=""
-                                  width={16}
-                                  height={16}
+                                  width={24}
+                                  height={24}
                                   className="team-crest"
                                   loading="lazy"
                                   decoding="async"
@@ -217,11 +198,11 @@ export function StandingsPage() {
                             <strong>{row.pts}</strong>
                           </td>
                           <td className="col-num mono">{row.pj}</td>
-                          <td className="col-num mono">{row.g}</td>
-                          <td className="col-num mono">{row.e}</td>
-                          <td className="col-num mono">{row.p}</td>
-                          <td className="col-num mono">{row.gf}</td>
-                          <td className="col-num mono">{row.gc}</td>
+                          <td className="col-num mono col-hide-xs">{row.g}</td>
+                          <td className="col-num mono col-hide-xs">{row.e}</td>
+                          <td className="col-num mono col-hide-xs">{row.p}</td>
+                          <td className="col-num mono col-hide-sm">{row.gf}</td>
+                          <td className="col-num mono col-hide-sm">{row.gc}</td>
                           <td className={dgCls}>{dg > 0 ? `+${dg}` : String(dg)}</td>
                         </tr>
                       );

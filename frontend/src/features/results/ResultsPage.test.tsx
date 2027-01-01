@@ -115,7 +115,7 @@ describe("ResultsPage (Parte C)", () => {
     expect(screen.getByText("2026-12-26")).toBeInTheDocument();
     expect(screen.getByText("2026-12-25")).toBeInTheDocument();
     expect(screen.getByText("2 - 0")).toBeInTheDocument();
-    expect(screen.getByText("2G")).toBeInTheDocument();
+    expect(screen.getAllByText("2G").length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByRole("button", { name: /Arsenal/i }));
     expect(screen.getByText("Vista Partido Abierta")).toBeInTheDocument();

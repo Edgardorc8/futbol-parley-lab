@@ -8,7 +8,6 @@ import {
   IconRobot,
   IconStar,
   IconTicket,
-  IconWorld,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
@@ -37,6 +36,7 @@ import {
   formatSelectionClean,
 } from "../../utils/format";
 import { CalendarCard } from "../navigation/CalendarCard";
+import { LeaguePicker } from "../navigation/LeaguePicker";
 import { useWorkspace } from "../navigation/WorkspaceContext";
 import { FeaturedCard } from "../predictions/FeaturedCard";
 import { useBetSlip } from "../tickets/BetSlipContext";
@@ -548,40 +548,14 @@ export function AnalystJornadaPage() {
 
           <div className="card-stack">
             {activeLeaguesToday.length > 1 ? (
-              <div className="sub-tab-group" aria-label="Filtrar liga del análisis">
-                <Button
-                  variant={selectedLeague === "TODAS" ? "primary" : "ghost"}
-                  size="sm"
-                  onClick={() => setSelectedLeague("TODAS")}
-                >
-                  <IconWorld size={16} stroke={1.5} aria-hidden="true" />
-                  <span>Todas ({cards.length})</span>
-                </Button>
-                {activeLeaguesToday.map((lg) => (
-                  <Button
-                    key={lg.slug}
-                    variant={selectedLeague === lg.slug ? "primary" : "ghost"}
-                    size="sm"
-                    onClick={() => setSelectedLeague(lg.slug)}
-                  >
-                    {lg.logo ? (
-                      <span className="lg-badge">
-                        <img
-                          src={lg.logo}
-                          alt={lg.code}
-                          width={16}
-                          height={16}
-                          loading="lazy"
-                          decoding="async"
-                        />
-                      </span>
-                    ) : null}
-                    <span>
-                      {lg.nombre} ({lg.count})
-                    </span>
-                  </Button>
-                ))}
-              </div>
+              <LeaguePicker
+                leagues={activeLeaguesToday}
+                cards={cards}
+                selectedLeague={selectedLeague}
+                onSelectLeague={setSelectedLeague}
+                allowAll
+                labelPrefix="Competición"
+              />
             ) : null}
 
             <div className="sub-tab-group" role="group" aria-label="Perfil de análisis">

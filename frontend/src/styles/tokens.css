@@ -63,7 +63,8 @@
   --shadow-subtle: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 2px 8px rgba(0, 0, 0, 0.25);
 
   /* Layout (§3.4) */
-  --sidebar-width: 240px;
-  --sidebar-collapsed: 64px;
+  --sidebar-width: 260px;
+  --sidebar-compact: 248px;
   --topbar-height: 56px;
+  --bottom-nav-height: 58px;
 }

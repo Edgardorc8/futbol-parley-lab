@@ -112,8 +112,8 @@ export function CountryLeaguesSidebar({
                     alt=""
                     loading="lazy"
                     decoding="async"
-                    width={18}
-                    height={13}
+                    width={22}
+                    height={16}
                   />
                 ) : (
                   <IconWorld size={16} stroke={2} aria-hidden="true" />
@@ -143,14 +143,14 @@ export function CountryLeaguesSidebar({
                     >
                       <span className="league-item-left">
                         {lg.logo ? (
-                          <span className="lg-badge">
+                          <span className="lg-badge lg-badge-sm">
                             <img
                               src={lg.logo}
                               alt=""
                               loading="lazy"
                               decoding="async"
-                              width={16}
-                              height={16}
+                              width={20}
+                              height={20}
                             />
                           </span>
                         ) : (

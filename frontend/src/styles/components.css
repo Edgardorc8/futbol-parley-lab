@@ -629,7 +629,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .date-pills {
@@ -640,6 +641,7 @@
   border-radius: var(--radius-pill);
   padding: 2px;
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .date-pill-btn {
@@ -665,17 +667,42 @@
 }
 
 .topbar-date-input {
-  width: 144px;
+  width: 138px;
   height: 32px;
   padding: 0 var(--space-2);
-  font-size: 12.5px;
+  font-size: 12px;
+  flex-shrink: 0;
 }
 
 .topbar-search-input {
-  width: 200px;
+  width: 196px;
+  min-width: 120px;
   height: 32px;
   padding: 0 var(--space-3);
   font-size: 12.5px;
+}
+
+@media (max-width: 1023px) {
+  .topbar-search-input {
+    flex: 1;
+    width: auto;
+  }
+}
+
+@media (max-width: 540px) {
+  .date-pill-btn {
+    padding: 0 var(--space-2);
+    font-size: 11.5px;
+  }
+
+  .topbar-date-input {
+    width: 126px;
+  }
+
+  .topbar-search-input {
+    width: 100%;
+    flex: 1 1 100%;
+  }
 }
 
 /* Sidebar de Países con Banderas y Ligas */
@@ -689,7 +716,7 @@
   background: transparent;
   color: var(--text-primary);
   padding: var(--space-2) var(--space-3);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
   display: flex;
   align-items: center;
@@ -711,10 +738,10 @@
 }
 
 .country-flag {
-  width: 18px;
-  height: 13px;
+  width: 22px;
+  height: 16px;
   object-fit: cover;
-  border-radius: 2px;
+  border-radius: 3px;
   flex-shrink: 0;
 }
 
@@ -731,7 +758,7 @@
   background: transparent;
   color: var(--text-secondary);
   padding: var(--space-2) var(--space-3);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   display: flex;
   align-items: center;
@@ -767,15 +794,22 @@
 }
 
 .lg-badge {
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
-  background: rgba(230, 237, 247, 0.94);
-  padding: 2px;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: rgba(236, 241, 249, 0.96);
+  padding: 3px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.lg-badge-sm {
+  width: 24px;
+  height: 24px;
+  padding: 2px;
+  border-radius: 5px;
 }
 
 .lg-badge img {
@@ -816,23 +850,29 @@
   flex-shrink: 0;
 }
 
-/* Barra de 8 mercados */
+/* Barra de mercados sin scrollbar nativo blanco */
 .mkt-bar {
   display: flex;
   align-items: center;
   gap: var(--space-1);
   overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   background: var(--bg-inset);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   padding: var(--space-1);
 }
 
+.mkt-bar::-webkit-scrollbar {
+  display: none;
+}
+
 .mkt-tab {
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  height: 32px;
+  height: 34px;
   padding: 0 var(--space-3);
   border-radius: var(--radius-input);
   font-size: 12.5px;
@@ -841,7 +881,8 @@
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
+  flex-shrink: 0;
 }
 
 .mkt-tab:hover {
@@ -855,11 +896,126 @@
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 
-/* Tabla de partidos con escudos HD */
+/* Selector escalable de ligas agrupado por país (LeaguePicker) */
+.league-picker {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+
+.league-picker-full {
+  width: 100%;
+}
+
+.league-picker-trigger {
+  width: 100%;
+  min-width: 240px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.league-picker-trigger:hover {
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+}
+
+.league-picker-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.league-picker-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.league-picker-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.league-picker-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.league-picker-popover {
+  position: absolute;
+  left: 0;
+  top: calc(100% + var(--space-2));
+  z-index: 55;
+  width: 330px;
+  max-width: calc(100vw - 32px);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-subtle);
+  overflow: hidden;
+}
+
+.league-picker-popover-right {
+  left: auto;
+  right: 0;
+}
+
+.league-picker-search-wrap {
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+}
+
+.league-picker-search {
+  height: 34px;
+  font-size: 12.5px;
+}
+
+.league-picker-list {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.league-picker-group-hdr {
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.league-picker-group-hdr:first-child {
+  border-top: none;
+}
+
+/* Tabla de partidos con escudos HD 24px y logo liga 28px */
 .lg-divider td {
   background: var(--bg-elevated);
-  color: var(--text-secondary);
-  font-size: 12px;
+  color: var(--text-primary);
+  font-size: 13px;
   font-weight: 700;
   padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--border-subtle);
@@ -875,20 +1031,20 @@
 .match-teams-cell {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-3);
 }
 
 .match-lg-col {
   display: flex;
   flex-direction: column;
   align-items: center;
-  width: 28px;
+  width: 32px;
   flex-shrink: 0;
 }
 
 .match-lg-code {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--text-muted);
   margin-top: 2px;
@@ -897,7 +1053,7 @@
 .match-names-col {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -909,14 +1065,14 @@
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 
 .team-line {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text-primary);
   line-height: 1.3;
@@ -927,8 +1083,15 @@
 }
 
 .team-crest {
-  width: 16px;
-  height: 16px;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.team-crest-sm {
+  width: 20px;
+  height: 20px;
   object-fit: contain;
   flex-shrink: 0;
 }
@@ -1195,8 +1358,8 @@
 }
 
 .mh-crest {
-  width: 64px;
-  height: 64px;
+  width: 76px;
+  height: 76px;
   border-radius: var(--radius);
   background: var(--bg-inset);
   border: 1px solid var(--border-subtle);
@@ -1207,8 +1370,8 @@
 }
 
 .mh-crest img {
-  width: 48px;
-  height: 48px;
+  width: 56px;
+  height: 56px;
   object-fit: contain;
 }
 
@@ -2194,6 +2357,197 @@
 
 .card-accent-border {
   border-color: var(--accent-border);
+}
+
+/* =========================================================================
+   RESPONSIVE PROFESIONAL POR SECCIÓN (V4.1 — 11 Vistas)
+   ========================================================================= */
+.res-row-top-mobile {
+  display: none;
+}
+
+.res-row-main {
+  display: contents;
+}
+
+@media (max-width: 1120px) {
+  .split-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1023px) {
+  .fchat-fab {
+    bottom: calc(var(--bottom-nav-height) + var(--space-3));
+    right: var(--space-4);
+    height: 40px;
+    padding: 0 var(--space-3);
+    font-size: 12.5px;
+  }
+
+  .fchat-panel {
+    left: var(--space-2);
+    right: var(--space-2);
+    bottom: calc(var(--bottom-nav-height) + var(--space-2));
+    width: auto;
+    max-width: none;
+    height: 70vh;
+    max-height: calc(100vh - 140px);
+  }
+
+  .league-picker-popover-right {
+    left: 0;
+    right: auto;
+  }
+}
+
+@media (max-width: 767px) {
+  .split-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .card-header {
+    flex-wrap: wrap;
+    padding: var(--space-3);
+    gap: var(--space-2);
+  }
+
+  .data-table thead th,
+  .data-table tbody td {
+    padding: var(--space-2);
+  }
+
+  .match-hero {
+    padding: var(--space-3);
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+
+  .mh-crest {
+    width: 54px;
+    height: 54px;
+    padding: var(--space-1);
+  }
+
+  .mh-crest img {
+    width: 42px;
+    height: 42px;
+  }
+
+  .mh-name {
+    font-size: 13.5px;
+  }
+
+  .mh-score-box {
+    padding: var(--space-1) var(--space-3);
+    font-size: 18px;
+  }
+
+  .f-dot {
+    width: 17px;
+    height: 17px;
+    font-size: 9.5px;
+  }
+
+  .admin-select-compact,
+  .admin-search-compact {
+    width: 100%;
+  }
+
+  .admin-toolbar {
+    width: 100%;
+  }
+
+  .league-picker {
+    width: 100%;
+  }
+
+  .league-picker-trigger {
+    min-width: 0;
+  }
+
+  .league-picker-popover {
+    width: 100%;
+    max-width: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .col-hide-sm {
+    display: none;
+  }
+
+  .match-lg-col {
+    display: none;
+  }
+
+  .team-line {
+    font-size: 13px;
+  }
+
+  .probs-trio {
+    gap: var(--space-1);
+    font-size: 12px;
+  }
+
+  /* Resultados en móvil: tarjeta de 2 líneas limpia sin cortar nombres largos */
+  .res-row-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+    padding: var(--space-3);
+  }
+
+  .res-row-top-mobile {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .res-row-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .res-desktop-only {
+    display: none;
+  }
+
+  .modal-backdrop {
+    padding: var(--space-2);
+  }
+
+  .modal-panel-wide {
+    max-height: 90vh;
+  }
+}
+
+@media (max-width: 520px) {
+  .recent-row {
+    grid-template-columns: 38px minmax(0, 1fr) 44px minmax(0, 1fr);
+  }
+
+  .recent-comp {
+    display: none;
+  }
+
+  .analyst-steps-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 440px) {
+  .col-hide-xs {
+    display: none;
+  }
+
+  .account-kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 

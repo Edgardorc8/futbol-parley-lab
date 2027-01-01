@@ -10,6 +10,7 @@ import { Card } from "../../components/ui/Card";
 import { Skeleton, useMinimumSkeleton } from "../../components/ui/Skeleton";
 import type { RecentResultItem, ResultadosApiResponse } from "../../types/centro";
 import { CalendarCard } from "../navigation/CalendarCard";
+import { LeaguePicker } from "../navigation/LeaguePicker";
 import { useWorkspace } from "../navigation/WorkspaceContext";
 import { FeaturedCard } from "../predictions/FeaturedCard";
 import { useBetSlip } from "../tickets/BetSlipContext";
@@ -22,7 +23,9 @@ export function ResultsPage() {
     selectedDate,
     setSelectedDate,
     selectedLeague,
+    setSelectedLeague,
     searchText,
+    leagues,
     getLeagueMeta,
     centro,
     cards,
@@ -87,6 +90,18 @@ export function ResultsPage() {
             <h1 className="page-title">{title}</h1>
             <p className="page-subtitle mono">Hasta {selectedDate} (últimos 5 días)</p>
           </div>
+          {leagues.length > 0 ? (
+            <div className="mobile-only-block">
+              <LeaguePicker
+                leagues={leagues}
+                cards={cards}
+                selectedLeague={selectedLeague}
+                onSelectLeague={setSelectedLeague}
+                allowAll
+                fullWidth
+              />
+            </div>
+          ) : null}
         </div>
 
         {showSkeleton ? (
@@ -138,47 +153,85 @@ export function ResultsPage() {
                             )
                           }
                         >
-                          <span className="team-meta mono">{ev.hora || "FIN"}</span>
-
-                          <span
-                            className={`res-home ${ev.ganador === "home" ? "res-winner" : ""}`}
-                          >
-                            <span className="res-team-label">{ev.home}</span>
-                            {ev.home_logo ? (
-                              <img
-                                src={ev.home_logo}
-                                alt=""
-                                width={16}
-                                height={16}
-                                className="team-crest"
-                                loading="lazy"
-                                decoding="async"
-                              />
-                            ) : null}
+                          <span className="res-row-top-mobile">
+                            <span className="team-meta mono">{ev.hora || "FIN"}</span>
+                            <span className="meta-inline">
+                              {hasModel ? (
+                                <>
+                                  <Badge variant="success">
+                                    {ev.picks_modelo?.ganadas ?? 0}G
+                                  </Badge>
+                                  <Badge variant="danger">
+                                    {ev.picks_modelo?.perdidas ?? 0}P
+                                  </Badge>
+                                </>
+                              ) : (
+                                <span className="meta-inline team-meta mono">
+                                  {lgMeta.logo ? (
+                                    <span className="lg-badge lg-badge-sm">
+                                      <img
+                                        src={lgMeta.logo}
+                                        alt={lgMeta.code}
+                                        width={20}
+                                        height={20}
+                                        loading="lazy"
+                                        decoding="async"
+                                      />
+                                    </span>
+                                  ) : (
+                                    <IconBallFootball size={16} stroke={1.5} aria-hidden="true" />
+                                  )}
+                                  <span>{lgMeta.code}</span>
+                                </span>
+                              )}
+                            </span>
                           </span>
 
-                          <span className="res-score-col">
-                            <span className="ft-score-box">{ev.marcador}</span>
+                          <span className="team-meta mono res-desktop-only">
+                            {ev.hora || "FIN"}
                           </span>
 
-                          <span
-                            className={`res-away ${ev.ganador === "away" ? "res-winner" : ""}`}
-                          >
-                            {ev.away_logo ? (
-                              <img
-                                src={ev.away_logo}
-                                alt=""
-                                width={16}
-                                height={16}
-                                className="team-crest"
-                                loading="lazy"
-                                decoding="async"
-                              />
-                            ) : null}
-                            <span className="res-team-label">{ev.away}</span>
+                          <span className="res-row-main">
+                            <span
+                              className={`res-home ${ev.ganador === "home" ? "res-winner" : ""}`}
+                            >
+                              <span className="res-team-label">{ev.home}</span>
+                              {ev.home_logo ? (
+                                <img
+                                  src={ev.home_logo}
+                                  alt=""
+                                  width={24}
+                                  height={24}
+                                  className="team-crest"
+                                  loading="lazy"
+                                  decoding="async"
+                                />
+                              ) : null}
+                            </span>
+
+                            <span className="res-score-col">
+                              <span className="ft-score-box">{ev.marcador}</span>
+                            </span>
+
+                            <span
+                              className={`res-away ${ev.ganador === "away" ? "res-winner" : ""}`}
+                            >
+                              {ev.away_logo ? (
+                                <img
+                                  src={ev.away_logo}
+                                  alt=""
+                                  width={24}
+                                  height={24}
+                                  className="team-crest"
+                                  loading="lazy"
+                                  decoding="async"
+                                />
+                              ) : null}
+                              <span className="res-team-label">{ev.away}</span>
+                            </span>
                           </span>
 
-                          <span className="res-meta-col">
+                          <span className="res-meta-col res-desktop-only">
                             {hasModel ? (
                               <>
                                 <Badge variant="success">
@@ -191,12 +244,12 @@ export function ResultsPage() {
                             ) : (
                               <span className="meta-inline team-meta mono">
                                 {lgMeta.logo ? (
-                                  <span className="lg-badge">
+                                  <span className="lg-badge lg-badge-sm">
                                     <img
                                       src={lgMeta.logo}
                                       alt={lgMeta.code}
-                                      width={16}
-                                      height={16}
+                                      width={20}
+                                      height={20}
                                       loading="lazy"
                                       decoding="async"
                                     />

@@ -37,6 +37,7 @@ import {
   formatUsd,
 } from "../../utils/format";
 import { CalendarCard } from "../navigation/CalendarCard";
+import { LeaguePicker } from "../navigation/LeaguePicker";
 import { useWorkspace } from "../navigation/WorkspaceContext";
 import { FeaturedCard } from "../predictions/FeaturedCard";
 import { useBetSlip } from "../tickets/BetSlipContext";
@@ -158,6 +159,7 @@ export function BestPicksPage() {
     selectedLeague,
     setSelectedLeague,
     searchText,
+    leagues,
     getLeagueMeta,
     centro,
     cards,
@@ -514,6 +516,18 @@ export function BestPicksPage() {
             <h1 className="page-title">{title}</h1>
             <p className="page-subtitle mono">{selectedDate}</p>
           </div>
+          {leagues.length > 0 ? (
+            <div className="mobile-only-block">
+              <LeaguePicker
+                leagues={leagues}
+                cards={cards}
+                selectedLeague={selectedLeague}
+                onSelectLeague={setSelectedLeague}
+                allowAll
+                fullWidth
+              />
+            </div>
+          ) : null}
         </div>
 
         {showSkeleton ? (
@@ -736,8 +750,8 @@ export function BestPicksPage() {
                                     <img
                                       src={homeLogo}
                                       alt=""
-                                      width={16}
-                                      height={16}
+                                      width={24}
+                                      height={24}
                                       className="team-crest"
                                       loading="lazy"
                                       decoding="async"
@@ -748,8 +762,8 @@ export function BestPicksPage() {
                                     <img
                                       src={awayLogo}
                                       alt=""
-                                      width={16}
-                                      height={16}
+                                      width={24}
+                                      height={24}
                                       className="team-crest"
                                       loading="lazy"
                                       decoding="async"

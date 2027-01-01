@@ -105,11 +105,11 @@ describe("StandingsPage (Parte C)", () => {
     apiRequestMock.mockResolvedValue(standingsResponse);
   });
 
-  it("muestra barra horizontal de ligas con logos y tabla general completa (#, Equipo, PTS..+/-)", async () => {
+  it("muestra LeaguePicker escalable con buscador y tabla general completa (#, Equipo, PTS..+/-)", async () => {
     renderPage();
 
-    const tablist = screen.getByRole("tablist", { name: /Seleccionar competición/i });
-    expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
+    const trigger = screen.getByRole("button", { name: "Seleccionar competición" });
+    expect(trigger).toHaveTextContent("Tabla · Championship");
 
     await waitFor(() => {
       expect(screen.getByText("Middlesbrough")).toBeInTheDocument();
@@ -129,7 +129,8 @@ describe("StandingsPage (Parte C)", () => {
     expect(within(table).getByText("GC")).toBeInTheDocument();
     expect(within(table).getByText("+/-")).toBeInTheDocument();
 
-    fireEvent.click(within(tablist).getByRole("tab", { name: /Premier League/i }));
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("option", { name: /Premier League/i }));
     expect(setSelectedLeagueMock).toHaveBeenCalledWith("eng.1");
   });
 });
