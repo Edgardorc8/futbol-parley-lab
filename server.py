@@ -41,7 +41,14 @@ import main as P
 import observacion_operativa as OO
 import referral_service as REF
 
+from app.api.v1.router import api_v1_router
+from app.core.errors import register_exception_handlers
+from app.core.middleware import RequestContextMiddleware
+
 app = FastAPI(title="Fútbol Parley Lab V3")
+app.add_middleware(RequestContextMiddleware)
+register_exception_handlers(app)
+app.include_router(api_v1_router)
 
 
 def _uid_opcional_request(request: Request) -> int | None:
@@ -53,26 +60,6 @@ def _uid_opcional_request(request: Request) -> int | None:
         return int(payload["uid"]) if (payload and payload.get("uid")) else None
     except Exception:
         return None
-
-
-@app.exception_handler(Exception)
-async def _global_exception_handler(request: Request, exc: Exception):
-    """Captura interna de excepciones no controladas: persiste detalle técnico y responde limpio al usuario."""
-    uid = _uid_opcional_request(request)
-    ERR.registrar_error(
-        "backend",
-        "UNHANDLED_EXCEPTION",
-        f"{type(exc).__name__}: {exc}",
-        endpoint_o_vista=f"{request.method} {request.url.path}",
-        severidad="CRITICAL",
-        user_id=uid,
-        contexto={"query": str(request.url.query)[:200]},
-        exc=exc,
-    )
-    return JSONResponse(
-        status_code=500,
-        content={"detail": "Ocurrió un inconveniente temporal. Intenta de nuevo en unos segundos."},
-    )
 
 
 CACHE: dict[str, dict] = {}
