@@ -119,6 +119,7 @@ function _filtrarCards() {{ return CENTRO?.partidos_cards || []; }}
 function ligaMeta(slug) {{ return {{ nombre: slug === "fra.1" ? "Ligue 1" : slug }}; }}
 function getConsensoPartido() {{ return {{}}; }}
 function fmtEs(s) {{ return String(s || ""); }}
+function ti() {{ return ""; }}
 
 {fn_src}
 

@@ -127,7 +127,7 @@ def test_03_sse_push_y_ui_chat_flotante_sin_boton_recarga():
     assert 'id="floating-chat-root"' in html
     assert "fchat-fab" in html and "fchat-panel" in html
     assert "country-group" in html and "country-flag" in html
-    assert "🟨 Tarjetas 4.5" in html
+    assert "Tarjetas 4.5" in html
     assert 'new EventSource("/api/sync/stream")' in html
     # Cero botones manuales de recarga en toda la UI
     assert "btn-refrescar" not in html
