@@ -9,35 +9,22 @@ import type {
   CentroMatchCard,
   CentroPronosticosResponse,
 } from "../../types/centro";
+import { getResultBadge, resolveMatchTitle, resolveUnifiedSource } from "../../utils/centroHelpers";
 import { formatEs, formatOdds, formatPct } from "../../utils/format";
 
 export interface FeaturedCardProps {
   centro: CentroPronosticosResponse | undefined;
   cards: CentroMatchCard[];
   selectedDate: string;
+  selectedLeague?: string;
   onLoadCombinada: (legs: TicketLeg[]) => void;
-}
-
-function resolveMatchTitle(item: {
-  home?: { nombre?: string };
-  away?: { nombre?: string };
-  home_nombre?: string;
-  away_nombre?: string;
-  partido?: string;
-}): string {
-  if (item.home?.nombre && item.away?.nombre) {
-    return `${item.home.nombre} vs ${item.away.nombre}`;
-  }
-  if (item.home_nombre && item.away_nombre) {
-    return `${item.home_nombre} vs ${item.away_nombre}`;
-  }
-  return item.partido || "";
 }
 
 export function FeaturedCard({
   centro,
   cards,
   selectedDate,
+  selectedLeague = "TODAS",
   onLoadCombinada,
 }: FeaturedCardProps) {
   const navigate = useNavigate();
@@ -45,6 +32,7 @@ export function FeaturedCard({
   const completed = cards.filter((c) => Boolean(c.completado));
   const pending = cards.filter((c) => !c.completado);
   const myTickets = centro?.mis_tickets_dia ?? [];
+  const unified = resolveUnifiedSource(centro, selectedLeague);
 
   const handleLoadComb = (comb: CentroCombinada) => {
     const piernas = comb.piernas ?? [];
@@ -103,8 +91,8 @@ export function FeaturedCard({
     );
   }
 
-  const pickDuro = centro?.pick_duro;
-  const comb1 = centro?.combinada_1;
+  const pickDuro = unified.pickDuro;
+  const comb1 = unified.comb1;
 
   return (
     <Card padding="none">
@@ -182,17 +170,18 @@ export function FeaturedCard({
                 Ver
               </Button>
             </div>
-            {myTickets.slice(0, 3).map((tk) => (
-              <div key={tk.id} className="featured-row">
-                <span className="team-meta">
-                  {tk.notas || (tk.patas.length === 1 ? "Simple" : `Comb. ${tk.patas.length}`)} · @
-                  {formatOdds(tk.cuota_total)}
-                </span>
-                <Badge variant={tk.resultado === "GANADA" ? "success" : tk.resultado === "PERDIDA" ? "danger" : "warning"}>
-                  {tk.resultado}
-                </Badge>
-              </div>
-            ))}
+            {myTickets.slice(0, 3).map((tk) => {
+              const badge = getResultBadge(tk.resultado);
+              return (
+                <div key={tk.id} className="featured-row">
+                  <span className="team-meta">
+                    {tk.notas || (tk.patas.length === 1 ? "Simple" : `Comb. ${tk.patas.length}`)} · @
+                    {formatOdds(tk.cuota_total)}
+                  </span>
+                  <Badge variant={badge.variant}>{badge.label}</Badge>
+                </div>
+              );
+            })}
           </div>
         ) : null}
       </div>

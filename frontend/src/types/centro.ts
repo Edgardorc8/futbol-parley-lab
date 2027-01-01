@@ -30,8 +30,10 @@ export interface ConfigLigasResponse {
 }
 
 export interface TeamInfo {
+  id?: string | number;
   nombre: string;
   logo?: string;
+  record?: string;
   pos?: number | null;
   pts?: number | null;
   racha?: string[];
@@ -84,6 +86,11 @@ export interface CentroMercadoItem {
   cuota_ejecutable?: number | null;
   probabilidad?: number | null;
   es_valor_positivo?: boolean;
+  tipo_cuota?: string;
+  autorizado_operativamente?: boolean;
+  proyeccion_solo_modelo?: boolean;
+  nota_disciplina?: string;
+  nota_mercado?: string;
 }
 
 export interface CentroPickDestacado {
@@ -103,12 +110,110 @@ export interface CentroPickDestacado {
   probabilidad?: number | null;
   cuota_ejecutable?: number | null;
   es_valor_positivo?: boolean;
+  es_pick_oficial?: boolean;
+  proyeccion_solo_modelo?: boolean;
+  razon?: string;
+  nota_mercado?: string;
+  nota_disciplina?: string;
+  resultado?: string;
 }
 
 export interface CentroPickLiquidado {
   resultado?: string;
   seleccion?: string;
   mercado?: string;
+  marcador?: string;
+  probabilidad?: number | null;
+  cuota_ejecutable?: number | null;
+  razon?: string;
+}
+
+export interface StandingMini {
+  rank?: number | null;
+  pts?: number | null;
+}
+
+export interface PerfilPartido {
+  goles_esperados_local?: number;
+  goles_esperados_visitante?: number;
+  goles_esperados_totales?: number;
+  lectura_tactica?: string;
+  ritmo_clasificacion?: string;
+  contexto_fatiga?: string;
+}
+
+export interface AnalisisPrevio {
+  conclusion?: string;
+  claves_partido?: string[];
+  local?: { ultimos_5?: { resultado: string }[] };
+  visitante?: { ultimos_5?: { resultado: string }[] };
+}
+
+export interface H2HMatchRow {
+  fecha?: string;
+  date?: string;
+  partido?: string;
+  local?: string;
+  visitante?: string;
+  marcador?: string;
+  home?: string;
+  away?: string;
+  score?: string;
+  home_score?: number | null;
+  away_score?: number | null;
+}
+
+export interface EnriquecimientoPartido {
+  estadio?: string;
+  h2h?: H2HMatchRow[];
+}
+
+export interface ContextoBzzoiro {
+  round_label?: string;
+  home_coach?: string;
+  away_coach?: string;
+  travel_distance_km?: number | null;
+  weather?: {
+    temperature_c?: number | null;
+    description?: string;
+  } | null;
+  referee?: {
+    nombre?: string;
+    pais?: string;
+    amarillas_pp?: number;
+    rojas_pp?: number;
+  } | null;
+  head_to_head?: {
+    home_wins?: number | null;
+    draws?: number | null;
+    away_wins?: number | null;
+    total_matches?: number | null;
+    recent_matches?: H2HMatchRow[];
+  } | null;
+}
+
+export interface ContextoAmpliado {
+  corners_local?: number;
+  corners_visita?: number;
+  corners_total?: number;
+  p_corners_o85?: number;
+  p_corners_o95?: number;
+  p_corners_o105?: number;
+  tarjetas_local?: number;
+  tarjetas_visita?: number;
+  tarjetas_esperadas?: number;
+  p_tarjetas_o35?: number;
+  p_tarjetas_o45?: number;
+  p_tarjetas_o55?: number;
+  p_roja_si?: number;
+  home_discipline?: { tarjetas_pp?: number | string } | null;
+  away_discipline?: { tarjetas_pp?: number | string } | null;
+  arbitro?: {
+    nombre?: string;
+    pais?: string;
+    amarillas_pp?: number;
+    rojas_pp?: number;
+  } | null;
 }
 
 export interface CentroMatchCard {
@@ -123,10 +228,18 @@ export interface CentroMatchCard {
   marcador_away?: number | string | null;
   home?: TeamInfo;
   away?: TeamInfo;
+  sh?: StandingMini;
+  sa?: StandingMini;
   resumen_tabla?: ResumenTablaPartido;
   mercados?: CentroMercadoItem[];
+  proyecciones_tarjetas?: CentroMercadoItem[];
   pick_duro?: CentroPickDestacado | null;
   pick_liquidado?: CentroPickLiquidado | null;
+  perfil?: PerfilPartido;
+  analisis_previo?: AnalisisPrevio;
+  enriquecimiento?: EnriquecimientoPartido;
+  contexto_bzzoiro?: ContextoBzzoiro;
+  contexto_ampliado?: ContextoAmpliado;
 }
 
 export interface CombinadaLeg {
@@ -144,10 +257,46 @@ export interface CombinadaLeg {
 
 export interface CentroCombinada {
   disponible?: boolean;
+  motivo?: string;
   cuota_total?: number;
   probabilidad_conjunta?: number;
+  stake_sugerido?: number;
   monto_sugerido?: number;
   piernas?: CombinadaLeg[];
+}
+
+export interface AgenteMercadoEval {
+  mercado: string;
+  seleccion: string;
+  veredicto_conjunto?: string;
+  nota_mercado?: string;
+}
+
+export interface AgentePartidoEntry {
+  game_id?: string;
+  partido?: string;
+  liga?: string;
+  evitar?: boolean;
+  motivo_evitar?: string;
+  pick_oficial?: CentroPickDestacado | null;
+  mercados?: AgenteMercadoEval[];
+}
+
+export interface AgenteAlertaTrampa {
+  partido?: string;
+  motivo?: string;
+}
+
+export interface AgenteCachePayload {
+  ok?: boolean;
+  pick_estrella?: CentroPickDestacado | null;
+  combinada_ia?: CentroCombinada | null;
+  combinada_alt_ia?: CentroCombinada | null;
+  picks_oficiales?: CentroPickDestacado[];
+  selecciones?: CentroPickDestacado[];
+  por_mercado?: Record<string, CentroPickDestacado[]>;
+  por_partido?: Record<string, AgentePartidoEntry>;
+  alertas_trampa?: AgenteAlertaTrampa[];
 }
 
 export interface CentroPronosticosResponse {
@@ -156,10 +305,70 @@ export interface CentroPronosticosResponse {
   actualizado?: string;
   partidos_cards?: CentroMatchCard[];
   pick_duro?: CentroPickDestacado | null;
+  pick_duro_jornada?: CentroPickDestacado | null;
   combinada_1?: CentroCombinada | null;
   combinada_2?: CentroCombinada | null;
   mis_tickets_dia?: TicketItem[];
   picks_oficiales?: CentroPickDestacado[];
+  mejores_candidatas?: CentroPickDestacado[];
+  por_mercado?: Record<string, CentroPickDestacado[]>;
+  agente_cache?: AgenteCachePayload | null;
+}
+
+export interface RecentMatchRow {
+  fecha?: string;
+  cond?: string;
+  home_nombre?: string;
+  away_nombre?: string;
+  rival_nombre?: string;
+  rival?: string;
+  marcador?: string;
+  resultado?: string;
+  comp?: string;
+}
+
+export interface RecentResumen {
+  n: number;
+  victorias: number;
+  empates: number;
+  derrotas: number;
+  pct_v: number;
+  pct_e: number;
+  pct_d: number;
+}
+
+export interface TeamRecentHistory {
+  todos?: RecentMatchRow[];
+  en_casa?: RecentMatchRow[];
+  fuera?: RecentMatchRow[];
+  resumen_todos?: RecentResumen;
+  resumen_casa?: RecentResumen;
+  resumen_fuera?: RecentResumen;
+}
+
+export interface LeagueStandingRow {
+  team_id?: string;
+  pos: number;
+  equipo: string;
+  logo?: string;
+  pts: number;
+  pj: number;
+  g: number;
+  e: number;
+  p: number;
+  gf: number;
+  gc: number;
+  dg: number;
+}
+
+export interface PartidoDetalleResponse {
+  partido?: CentroMatchCard;
+  historial_local?: TeamRecentHistory;
+  historial_visitante?: TeamRecentHistory;
+  clasificacion?: {
+    liga_nombre?: string;
+    tabla?: LeagueStandingRow[];
+  };
 }
 
 export interface CalendarDateInfo {

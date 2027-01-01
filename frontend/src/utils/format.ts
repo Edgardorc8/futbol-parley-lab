@@ -72,6 +72,44 @@ export function formatSelectionClean(
   return s;
 }
 
+export function formatPickLabel(
+  mercado: string | null | undefined,
+  seleccion: string | null | undefined,
+): string {
+  const tag = formatMarketTag(mercado);
+  const sel = formatSelectionClean(mercado, seleccion);
+  if (!tag) return sel;
+  if (!sel) return tag;
+  if (tag === "Goles" || tag === "Córners" || tag === "Tarjetas") return sel;
+  if (tag === "1X2") return `Ganador · ${sel}`;
+  return `${tag} · ${sel}`;
+}
+
+const WEATHER_ES: Record<string, string> = {
+  clear: "Despejado",
+  "mainly clear": "Mayormente despejado",
+  "partly cloudy": "Parcialmente nublado",
+  cloudy: "Nublado",
+  overcast: "Nublado",
+  fog: "Niebla",
+  mist: "Neblina",
+  drizzle: "Llovizna",
+  "light drizzle": "Llovizna ligera",
+  rain: "Lluvia",
+  "light rain": "Lluvia ligera",
+  "moderate rain": "Lluvia moderada",
+  "heavy rain": "Lluvia fuerte",
+  "rain showers": "Chubascos",
+  snow: "Nieve",
+  "light snow": "Nieve ligera",
+  thunderstorm: "Tormenta eléctrica",
+};
+
+export function formatWeather(desc: string | null | undefined): string {
+  const key = String(desc || "").trim().toLowerCase();
+  return WEATHER_ES[key] || desc || "";
+}
+
 export function todayIsoDate(): string {
   const now = new Date();
   const y = now.getFullYear();

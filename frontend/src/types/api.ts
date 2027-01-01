@@ -84,6 +84,8 @@ export interface PicksPage {
 
 export interface TicketLeg {
   partido: string;
+  home_nombre?: string;
+  away_nombre?: string;
   mercado: string;
   seleccion: string;
   cuota: number;
@@ -91,6 +93,8 @@ export interface TicketLeg {
   game_id?: string;
   prob_real?: number | null;
   estado?: string;
+  estado_liquidacion?: string;
+  marcador?: string;
 }
 
 export interface TicketItem {

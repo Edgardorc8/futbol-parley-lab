@@ -111,6 +111,7 @@ export function PredictionsPage() {
           centro={centro}
           cards={filteredCards}
           selectedDate={selectedDate}
+          selectedLeague={selectedLeague}
           onLoadCombinada={replaceLegs}
         />
       </aside>
