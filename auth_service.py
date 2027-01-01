@@ -19,6 +19,11 @@ from pathlib import Path
 import catalogo_ligas as CL
 import historial as H
 import referral_service as REF
+from app.repositories.columns import (
+    SUBSCRIPTIONS_S_COLS,
+    USER_RISK_CONFIG_COLS,
+    USERS_COLS,
+)
 
 _RE_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _ACCESS_TTL_SEG = 3600 * 12  # 12 horas
@@ -224,14 +229,17 @@ def revocar_todas_sesiones_usuario(user_id: int) -> None:
 def _construir_resumen_usuario(c: sqlite3.Connection, row_u: sqlite3.Row) -> dict:
     uid = int(row_u["id"])
     sub = c.execute(
-        """SELECT s.*, p.nombre AS plan_nombre, p.precio_mensual_usd, p.ai_monthly_limit,
+        f"""SELECT {SUBSCRIPTIONS_S_COLS}, p.nombre AS plan_nombre, p.precio_mensual_usd, p.ai_monthly_limit,
                   p.max_tickets_diarios, p.features_json
            FROM subscriptions s
            LEFT JOIN plans p ON p.code = s.plan_code
            WHERE s.user_id=?""",
         (uid,),
     ).fetchone()
-    risk = c.execute("SELECT * FROM user_risk_config WHERE user_id=?", (uid,)).fetchone()
+    risk = c.execute(
+        f"SELECT {USER_RISK_CONFIG_COLS} FROM user_risk_config WHERE user_id=?",
+        (uid,),
+    ).fetchone()
     addons = []
     features = {}
     if sub:
@@ -298,7 +306,7 @@ def _construir_resumen_usuario(c: sqlite3.Connection, row_u: sqlite3.Row) -> dic
 
 def obtener_usuario_completo(user_id: int) -> dict | None:
     with H._conn() as c:
-        row = c.execute("SELECT * FROM users WHERE id=?", (int(user_id),)).fetchone()
+        row = c.execute(f"SELECT {USERS_COLS} FROM users WHERE id=?", (int(user_id),)).fetchone()
         if not row:
             return None
         return _construir_resumen_usuario(c, row)
@@ -365,7 +373,7 @@ def registrar_usuario(
         REF.asegurar_codigo_referido_en_conn(c, uid, nom)
         if referral_code:
             REF.vincular_referido_en_conn(c, uid, referral_code)
-        row = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        row = c.execute(f"SELECT {USERS_COLS} FROM users WHERE id=?", (uid,)).fetchone()
         return _construir_resumen_usuario(c, row)
 
 
@@ -401,7 +409,7 @@ def asegurar_admin_env() -> dict | None:
                        ON CONFLICT(user_id) DO UPDATE SET plan_code='vip', status='ACTIVE', expires_at=excluded.expires_at, updated_at=excluded.updated_at""",
                     (uid, ahora, exp, ahora),
                 )
-            row_full = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            row_full = c.execute(f"SELECT {USERS_COLS} FROM users WHERE id=?", (uid,)).fetchone()
             return _construir_resumen_usuario(c, row_full)
     return registrar_usuario(
         email=em,
@@ -416,14 +424,14 @@ def asegurar_admin_env() -> dict | None:
 def autenticar_usuario(email: str, password: str) -> dict:
     em = normalizar_email(email)
     with H._conn() as c:
-        row = c.execute("SELECT * FROM users WHERE email=?", (em,)).fetchone()
+        row = c.execute(f"SELECT {USERS_COLS} FROM users WHERE email=?", (em,)).fetchone()
         if not row or not verify_password(password, row["password_hash"]):
             raise ValueError("CREDENCIALES_INVALIDAS")
         if row["status"] == "SUSPENDED":
             raise PermissionError("CUENTA_SUSPENDIDA")
         ahora = _ahora_iso()
         c.execute("UPDATE users SET last_login_at=?, updated_at=? WHERE id=?", (ahora, ahora, int(row["id"])))
-        row2 = c.execute("SELECT * FROM users WHERE id=?", (int(row["id"]),)).fetchone()
+        row2 = c.execute(f"SELECT {USERS_COLS} FROM users WHERE id=?", (int(row["id"]),)).fetchone()
         usr = _construir_resumen_usuario(c, row2)
     access = crear_access_token(usr)
     refresh = crear_refresh_token(usr["id"])

@@ -14,6 +14,11 @@ import auditoria_predictiva as AP
 import gestion_riesgo as GR
 import db_adapter as DBA
 import historial as H
+from app.repositories.columns import (
+    PICKS_ALL_COLS,
+    PREDICCIONES_CAPTURAS_COLS,
+    resolve_existing_columns,
+)
 
 VERSION_INFORME_OBSERVACION = "b6.2_v1"
 MERCADOS_CON_LIQUIDACION = frozenset({
@@ -44,11 +49,13 @@ def _cargar_tablas_ro(db_path: Path | str | None = None) -> tuple[list[dict], li
         c = _conn_ro(p)
     try:
         try:
-            picks = [dict(r) for r in c.execute("SELECT * FROM picks ORDER BY fecha ASC, id ASC").fetchall()]
+            picks_cols = resolve_existing_columns(c, "picks", PICKS_ALL_COLS)
+            picks = [dict(r) for r in c.execute(f"SELECT {picks_cols} FROM picks ORDER BY fecha ASC, id ASC").fetchall()]
         except DBA.DBOperationalError:
             picks = []
         try:
-            caps = [dict(r) for r in c.execute("SELECT * FROM predicciones_capturas ORDER BY id ASC").fetchall()]
+            caps_cols = resolve_existing_columns(c, "predicciones_capturas", PREDICCIONES_CAPTURAS_COLS)
+            caps = [dict(r) for r in c.execute(f"SELECT {caps_cols} FROM predicciones_capturas ORDER BY id ASC").fetchall()]
         except DBA.DBOperationalError:
             caps = []
         return picks, caps

@@ -10,6 +10,13 @@ import catalogo_ligas as CL
 import db_adapter as DBA
 import historial as H
 import referral_service as REF
+from app.repositories.columns import (
+    AUDIT_ADMIN_LOGS_A_COLS,
+    PAYMENT_RECORDS_COLS,
+    PAYMENT_RECORDS_PR_COLS,
+    PLANS_COLS,
+    SUBSCRIPTIONS_COLS,
+)
 
 ADDONS_DISPONIBLES = (
     {"code": "addon_chatbot_ia", "nombre": "Chatbot IA Conversacional", "descripcion": "Consultas interactivas sobre el motor real"},
@@ -38,7 +45,7 @@ def _registrar_auditoria(c: sqlite3.Connection, admin_id: int, target_uid: int |
 
 def listar_planes() -> dict:
     with H._conn() as c:
-        rows = [dict(r) for r in c.execute("SELECT * FROM plans WHERE activo=1 ORDER BY precio_mensual_usd ASC").fetchall()]
+        rows = [dict(r) for r in c.execute(f"SELECT {PLANS_COLS} FROM plans WHERE activo=1 ORDER BY precio_mensual_usd ASC").fetchall()]
         cfg_ref = REF.obtener_config_referidos(c)
     activas_map = {x["slug"]: x["nombre"] for x in CL.ligas_activas()}
     for r in rows:
@@ -81,7 +88,7 @@ def actualizar_plan_admin(
     pcode = str(plan_code or "").strip().lower()
     with H._conn() as c:
         c.execute("BEGIN IMMEDIATE")
-        row = c.execute("SELECT * FROM plans WHERE code=?", (pcode,)).fetchone()
+        row = c.execute(f"SELECT {PLANS_COLS} FROM plans WHERE code=?", (pcode,)).fetchone()
         if not row:
             raise ValueError(f"Plan no encontrado: {pcode}")
         try:
@@ -169,7 +176,7 @@ def reportar_pago_usuario(
         pid = int(cur.lastrowid)
         if reward_ids:
             REF.reservar_recompensas_en_pago_en_conn(c, reward_ids, pid)
-        row = dict(c.execute("SELECT * FROM payment_records WHERE id=?", (pid,)).fetchone())
+        row = dict(c.execute(f"SELECT {PAYMENT_RECORDS_COLS} FROM payment_records WHERE id=?", (pid,)).fetchone())
     row["addons_solicitados"] = json.loads(row.pop("addons_solicitados_json", "[]"))
     row["reward_ids"] = json.loads(row.pop("reward_ids_json", "[]") or "[]")
     return row
@@ -180,7 +187,7 @@ def listar_pagos_usuario(user_id: int) -> list[dict]:
         rows = [
             dict(r)
             for r in c.execute(
-                "SELECT * FROM payment_records WHERE user_id=? ORDER BY id DESC LIMIT 50",
+                f"SELECT {PAYMENT_RECORDS_COLS} FROM payment_records WHERE user_id=? ORDER BY id DESC LIMIT 50",
                 (int(user_id),),
             ).fetchall()
         ]
@@ -208,7 +215,7 @@ def _aplicar_activacion_en_conn(
     if not u_row:
         raise ValueError("Usuario objetivo no encontrado.")
 
-    sub = c.execute("SELECT * FROM subscriptions WHERE user_id=?", (uid,)).fetchone()
+    sub = c.execute(f"SELECT {SUBSCRIPTIONS_COLS} FROM subscriptions WHERE user_id=?", (uid,)).fetchone()
     ahora_dt = _ahora_utc()
     ahora_iso = ahora_dt.isoformat(timespec="seconds")
 
@@ -391,8 +398,8 @@ def listar_usuarios_admin(*, status: str | None = None, q: str | None = None) ->
 
 def listar_pagos_admin(*, status: str | None = None) -> list[dict]:
     with H._conn() as c:
-        sql = """
-            SELECT pr.*, u.email AS user_email, u.nombre AS user_nombre, u.telefono AS user_telefono, u.status AS user_status
+        sql = f"""
+            SELECT {PAYMENT_RECORDS_PR_COLS}, u.email AS user_email, u.nombre AS user_nombre, u.telefono AS user_telefono, u.status AS user_status
             FROM payment_records pr
             JOIN users u ON u.id = pr.user_id
             WHERE 1=1
@@ -425,7 +432,7 @@ def revisar_pago_admin(
     ahora = _ahora_iso()
     with H._conn() as c:
         c.execute("BEGIN IMMEDIATE")
-        pr = c.execute("SELECT * FROM payment_records WHERE id=?", (int(payment_id),)).fetchone()
+        pr = c.execute(f"SELECT {PAYMENT_RECORDS_COLS} FROM payment_records WHERE id=?", (int(payment_id),)).fetchone()
         if not pr:
             raise ValueError("Registro de pago no encontrado.")
         if pr["status"] != "PENDING":
@@ -479,7 +486,7 @@ def revisar_pago_admin(
                 c, admin_id, uid, "REJECT_PAYMENT",
                 {"payment_id": int(payment_id), "motivo": motivo},
             )
-        row_out = dict(c.execute("SELECT * FROM payment_records WHERE id=?", (int(payment_id),)).fetchone())
+        row_out = dict(c.execute(f"SELECT {PAYMENT_RECORDS_COLS} FROM payment_records WHERE id=?", (int(payment_id),)).fetchone())
     row_out["addons_solicitados"] = json.loads(row_out.pop("addons_solicitados_json", "[]") or "[]")
     return {"ok": True, "payment": row_out, "user": AUTH.obtener_usuario_completo(uid)}
 
@@ -560,7 +567,7 @@ def listar_auditoria_admin(limit: int = 100) -> list[dict]:
         rows = [
             dict(r)
             for r in c.execute(
-                """SELECT a.*, adm.email AS admin_email, tgt.email AS target_email
+                f"""SELECT {AUDIT_ADMIN_LOGS_A_COLS}, adm.email AS admin_email, tgt.email AS target_email
                    FROM audit_admin_logs a
                    LEFT JOIN users adm ON adm.id = a.admin_user_id
                    LEFT JOIN users tgt ON tgt.id = a.target_user_id

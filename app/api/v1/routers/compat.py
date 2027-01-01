@@ -216,32 +216,6 @@ def post_chat_validar_boleta_v1(
     return legacy_server.api_chat_validar_boleta(payload=payload, user=user)
 
 
-@router.get("/billing/plans")
-def get_billing_plans_v1() -> Any:
-    import server as legacy_server
-
-    return legacy_server.api_billing_plans()
-
-
-@router.post("/billing/report_payment")
-def post_billing_report_payment_v1(
-    payload: dict[str, Any] = Body(...),
-    user: dict[str, Any] = Depends(get_current_user_v1),
-) -> Any:
-    import server as legacy_server
-
-    return legacy_server.api_billing_report_payment(payload=payload, user=user)
-
-
-@router.get("/billing/my_payments")
-def get_billing_my_payments_v1(
-    user: dict[str, Any] = Depends(get_current_user_v1),
-) -> Any:
-    import server as legacy_server
-
-    return legacy_server.api_billing_my_payments(user=user)
-
-
 @router.get("/referrals/me")
 def get_referrals_me_v1(
     user: dict[str, Any] = Depends(get_current_user_v1),

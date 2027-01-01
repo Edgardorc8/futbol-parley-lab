@@ -14,6 +14,13 @@ if _ROOT_STR not in sys.path:
     sys.path.insert(0, _ROOT_STR)
 
 import db_adapter as DBA
+from app.repositories.columns import (
+    AGENTE_PICKS_COLS,
+    AUDITORIA_ACTIVACION_COLS,
+    PICKS_ALL_COLS,
+    PREDICCIONES_CAPTURAS_COLS,
+    TICKETS_COLS,
+)
 import fuentes as F
 import gestion_riesgo as GR
 import motor as M
@@ -1314,12 +1321,12 @@ def guardar_ticket(data: dict, user_id: int | None = None) -> int:
 def listar_tickets(user_id: int | None = 1) -> dict:
     with _conn() as c:
         if user_id is None:
-            rows = [dict(r) for r in c.execute("SELECT * FROM tickets ORDER BY fecha DESC, id DESC").fetchall()]
+            rows = [dict(r) for r in c.execute(f"SELECT {TICKETS_COLS} FROM tickets ORDER BY fecha DESC, id DESC").fetchall()]
         else:
             rows = [
                 dict(r)
                 for r in c.execute(
-                    "SELECT * FROM tickets WHERE COALESCE(user_id, 1)=? ORDER BY fecha DESC, id DESC",
+                    f"SELECT {TICKETS_COLS} FROM tickets WHERE COALESCE(user_id, 1)=? ORDER BY fecha DESC, id DESC",
                     (int(user_id),),
                 ).fetchall()
             ]
@@ -1547,7 +1554,7 @@ def obtener_estado_activacion() -> dict:
                 "SELECT clave, valor FROM config_operativa WHERE clave IN ('activacion_capturas_at','activacion_code_version','activacion_config_version')"
             ).fetchall()
         }
-        evts = [dict(r) for r in c.execute("SELECT * FROM auditoria_activacion ORDER BY id DESC LIMIT 20").fetchall()]
+        evts = [dict(r) for r in c.execute(f"SELECT {AUDITORIA_ACTIVACION_COLS} FROM auditoria_activacion ORDER BY id DESC LIMIT 20").fetchall()]
     return {
         "activa": bool(cfg.get("activacion_capturas_at")),
         "activacion_capturas_at": cfg.get("activacion_capturas_at"),
@@ -1571,7 +1578,7 @@ def registrar_error_integracion(etapa: str, mensaje: object, fecha: str | None =
 
 def listar_capturas_prediccion(*, game_id: str | None = None, fecha: str | None = None) -> list[dict]:
     """Consulta capturas inmutables ordenadas cronológicamente por versión."""
-    sql = "SELECT * FROM predicciones_capturas WHERE 1=1"
+    sql = f"SELECT {PREDICCIONES_CAPTURAS_COLS} FROM predicciones_capturas WHERE 1=1"
     args = []
     if game_id is not None:
         sql += " AND game_id=?"
@@ -2833,7 +2840,7 @@ def liquidar_tickets_pendientes(eventos_por_juego: dict[str, dict] | None = None
         tickets_pend = [
             dict(r)
             for r in c.execute(
-                "SELECT * FROM tickets WHERE resultado='PENDIENTE' AND COALESCE(es_activo, 1)=1"
+                f"SELECT {TICKETS_COLS} FROM tickets WHERE resultado='PENDIENTE' AND COALESCE(es_activo, 1)=1"
             ).fetchall()
         ]
     if not tickets_pend:
@@ -3242,7 +3249,7 @@ def resumen(
     with _conn() as c:
         all_rows = [
             dict(r)
-            for r in c.execute("SELECT * FROM picks ORDER BY fecha DESC, hora ASC, prob_real DESC").fetchall()
+            for r in c.execute(f"SELECT {PICKS_ALL_COLS} FROM picks ORDER BY fecha DESC, hora ASC, prob_real DESC").fetchall()
         ]
         muestra_limpia = c.execute(
             "SELECT COUNT(*) FROM picks WHERE COALESCE(is_legacy,0)=0 AND resultado IN ('GANADA','PERDIDA')"
@@ -3472,7 +3479,7 @@ def liquidar_agente_picks_pendientes(eventos_por_juego: dict[str, dict] | None =
         pend = [
             dict(r)
             for r in c.execute(
-                """SELECT * FROM agente_picks
+                f"""SELECT {AGENTE_PICKS_COLS} FROM agente_picks
                    WHERE resultado='PENDIENTE'
                       OR (resultado='REVISION_MANUAL' AND COALESCE(marcador, '') = '')"""
             ).fetchall()
@@ -3584,7 +3591,7 @@ def listar_picks_agente_por_fecha(
         rows = [
             dict(r)
             for r in c.execute(
-                """SELECT * FROM agente_picks
+                f"""SELECT {AGENTE_PICKS_COLS} FROM agente_picks
                    WHERE fecha = ?
                    ORDER BY CASE WHEN UPPER(COALESCE(rol,''))='PICK_ESTRELLA' THEN 0 ELSE 1 END, id DESC""",
                 (f_norm,),
@@ -3611,7 +3618,7 @@ def resumen_agente_ia(fecha_antes_de: str | None = None, fecha_referencia: str |
             rows = [
                 dict(r)
                 for r in c.execute(
-                    "SELECT * FROM agente_picks WHERE fecha < ? ORDER BY fecha DESC, id DESC LIMIT 500",
+                    f"SELECT {AGENTE_PICKS_COLS} FROM agente_picks WHERE fecha < ? ORDER BY fecha DESC, id DESC LIMIT 500",
                     (str(fecha_antes_de),),
                 ).fetchall()
             ]
@@ -3629,7 +3636,7 @@ def resumen_agente_ia(fecha_antes_de: str | None = None, fecha_referencia: str |
         else:
             rows = [
                 dict(r)
-                for r in c.execute("SELECT * FROM agente_picks ORDER BY fecha DESC, id DESC LIMIT 500").fetchall()
+                for r in c.execute(f"SELECT {AGENTE_PICKS_COLS} FROM agente_picks ORDER BY fecha DESC, id DESC LIMIT 500").fetchall()
             ]
             fechas_rows = c.execute(
                 """SELECT fecha,

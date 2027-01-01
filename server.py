@@ -1237,14 +1237,9 @@ def api_historial(
     res = H.resumen(solo_limpios=solo_limpios, solo_recomendados=solo_recomendados, incluir_bloqueados=incluir_bloqueados)
     uid = int(user["id"])
     tks = H.listar_tickets(user_id=uid)
-    with H._conn() as c:
-        reservas = [
-            dict(r)
-            for r in c.execute(
-                "SELECT * FROM reservas_exposicion WHERE COALESCE(user_id, 1)=? ORDER BY fecha DESC, id DESC LIMIT 200",
-                (uid,),
-            ).fetchall()
-        ]
+    from app.repositories.ticket_repository import TicketRepository
+
+    reservas = TicketRepository().list_exposures_by_user(uid, limit=200)
     res["clv_resumen"] = _construir_clv_resumen(res.get("picks") or [])
     res["tickets_resumen"] = tks
     res["reservas"] = reservas

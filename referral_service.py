@@ -171,8 +171,10 @@ def vincular_referido_en_conn(c: sqlite3.Connection, new_user_id: int, referral_
 
 def acreditar_referido_al_aprobar_pago_en_conn(c: sqlite3.Connection, paid_user_id: int) -> dict | None:
     """Cuando el Admin aprueba el primer pago de un invitado, acredita la rebaja al invitador de forma atómica."""
+    from app.repositories.columns import REFERRALS_COLS
+
     row = c.execute(
-        "SELECT * FROM referrals WHERE referred_user_id=? AND status='PENDING_PAYMENT'",
+        f"SELECT {REFERRALS_COLS} FROM referrals WHERE referred_user_id=? AND status='PENDING_PAYMENT'",
         (int(paid_user_id),),
     ).fetchone()
     if not row:

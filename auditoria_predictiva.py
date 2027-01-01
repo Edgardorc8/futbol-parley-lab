@@ -108,8 +108,11 @@ def construir_dataset_evaluable(db_path: Path | str | None, *, snapshots_inicio:
         p = Path(db_path)
         c = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
         c.row_factory = sqlite3.Row
+    from app.repositories.columns import PICKS_ALL_COLS, resolve_existing_columns
+
     try:
-        rows = [dict(r) for r in c.execute("SELECT * FROM picks ORDER BY fecha ASC, id ASC").fetchall()]
+        picks_cols = resolve_existing_columns(c, "picks", PICKS_ALL_COLS)
+        rows = [dict(r) for r in c.execute(f"SELECT {picks_cols} FROM picks ORDER BY fecha ASC, id ASC").fetchall()]
         snap_ini_map = dict(snapshots_inicio or {})
         try:
             for sr in c.execute("SELECT game_id, inicio_iso FROM odds_snapshots WHERE inicio_iso IS NOT NULL").fetchall():
