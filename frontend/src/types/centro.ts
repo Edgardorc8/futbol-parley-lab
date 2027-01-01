@@ -289,9 +289,13 @@ export interface AgenteAlertaTrampa {
 
 export interface AgenteCachePayload {
   ok?: boolean;
+  motivo?: string;
+  resumen_jornada?: string;
+  duracion_seg?: number;
+  from_cache?: boolean;
   pick_estrella?: CentroPickDestacado | null;
-  combinada_ia?: CentroCombinada | null;
-  combinada_alt_ia?: CentroCombinada | null;
+  combinada_ia?: (CentroCombinada & { titulo?: string; razon?: string }) | null;
+  combinada_alt_ia?: (CentroCombinada & { titulo?: string; razon?: string }) | null;
   picks_oficiales?: CentroPickDestacado[];
   selecciones?: CentroPickDestacado[];
   por_mercado?: Record<string, CentroPickDestacado[]>;
@@ -527,4 +531,98 @@ export interface HistorialAgenteFechaResponse {
   fecha: string;
   resumen?: AgenteStatsBlock;
   picks?: AgentePickRow[];
+}
+
+export interface AgenteProgresoResponse {
+  activo?: boolean;
+  paso?: number;
+  total_pasos?: number;
+  etapa?: string;
+  detalle?: string;
+  pct?: number;
+  transcurrido_seg?: number;
+  eta_total_seg?: number;
+}
+
+export interface AgenteJobResponse {
+  ok?: boolean;
+  job_id?: string;
+  status?: "RUNNING" | "DONE" | "ERROR" | string;
+  result?: AgenteCachePayload | null;
+  error?: string | null;
+}
+
+export interface AgentePicksStartResponse extends AgenteCachePayload {
+  en_progreso?: boolean;
+  job_id?: string;
+}
+
+export interface ChatQuotaInfo {
+  ilimitado?: boolean;
+  limite_plan?: number;
+  extra_creditos?: number;
+  usado_mes?: number;
+  restantes?: number;
+}
+
+export interface ChatValidationLeg {
+  partido: string;
+  mercado: string;
+  seleccion: string;
+  veredicto?: string;
+  motivo?: string;
+  reemplazo?: CentroPickDestacado | null;
+}
+
+export interface ChatValidationSummary {
+  veredicto?: string;
+  patas?: ChatValidationLeg[];
+}
+
+export interface RichChatMessage {
+  id: number;
+  role: "user" | "assistant";
+  contenido: string;
+  picks?: CentroPickDestacado[];
+  combinada?: (CentroCombinada & {
+    titulo?: string;
+    validacion_boleta?: ChatValidationSummary;
+  }) | null;
+  validacion_boleta?: ChatValidationSummary | null;
+  auditoria_doble_ia?: { activo?: boolean } | null;
+  modelo_usado?: string;
+  created_at?: string;
+}
+
+export interface ChatSessionInfo {
+  id: number;
+  titulo: string;
+  fecha_jornada?: string | null;
+  updated_at?: string;
+}
+
+export interface ChatSessionsApiResponse {
+  ok?: boolean;
+  sessions?: ChatSessionInfo[];
+  quota?: ChatQuotaInfo;
+}
+
+export interface ChatMessagesApiResponse {
+  ok?: boolean;
+  messages?: RichChatMessage[];
+}
+
+export interface ChatAskApiResponse {
+  ok?: boolean;
+  session_id?: number;
+  quota?: ChatQuotaInfo;
+  respuesta?: string;
+  picks?: CentroPickDestacado[];
+  combinada?: (CentroCombinada & {
+    titulo?: string;
+    validacion_boleta?: ChatValidationSummary;
+  }) | null;
+  validacion_boleta?: ChatValidationSummary | null;
+  auditoria_doble_ia?: { activo?: boolean } | null;
+  modelo_ia?: string;
 }

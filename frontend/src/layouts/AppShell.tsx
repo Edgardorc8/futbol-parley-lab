@@ -4,11 +4,13 @@ import {
   IconFlag,
   IconHistory,
   IconMessageCircle,
+  IconRobot,
   IconShield,
   IconTarget,
 } from "@tabler/icons-react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
+import { FloatingChatLauncher } from "../features/analyst/FloatingChatLauncher";
 import { CountryLeaguesSidebar } from "../features/navigation/CountryLeaguesSidebar";
 import { TopBar } from "../features/navigation/TopBar";
 import { useWorkspace } from "../features/navigation/WorkspaceContext";
@@ -100,6 +102,17 @@ export function AppShell() {
               </NavLink>
 
               <NavLink
+                to="/analista"
+                className={({ isActive }) => `nav-link ${isActive ? "is-active" : ""}`}
+                title="Analista de Jornada"
+              >
+                <span className="nav-link-icon">
+                  <IconRobot size={20} stroke={1.5} aria-hidden="true" />
+                </span>
+                <span className="nav-link-text">Analista de Jornada</span>
+              </NavLink>
+
+              <NavLink
                 to="/chat-analista"
                 className={({ isActive }) => `nav-link ${isActive ? "is-active" : ""}`}
                 title="Chat Analista"
@@ -130,6 +143,8 @@ export function AppShell() {
           <Outlet />
         </main>
       </div>
+
+      {user?.acceso_activo !== false ? <FloatingChatLauncher /> : null}
     </div>
   );
 }

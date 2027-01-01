@@ -19,6 +19,7 @@ const BestPicksPage = lazy(() => import("./features/best-picks/BestPicksPage"));
 const HistoryPage = lazy(() => import("./features/tickets/HistoryPage"));
 const StandingsPage = lazy(() => import("./features/standings/StandingsPage"));
 const ResultsPage = lazy(() => import("./features/results/ResultsPage"));
+const AnalystJornadaPage = lazy(() => import("./features/analyst/AnalystJornadaPage"));
 const ChatAnalyst = lazy(() => import("./features/analyst/ChatAnalyst"));
 const AdminPage = lazy(() => import("./features/admin/AdminPage"));
 
@@ -90,6 +91,14 @@ export function App() {
                   element={
                     <Suspense fallback={<RouteFallback />}>
                       <ResultsPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/analista"
+                  element={
+                    <Suspense fallback={<RouteFallback />}>
+                      <AnalystJornadaPage />
                     </Suspense>
                   }
                 />
