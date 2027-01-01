@@ -46,7 +46,7 @@ export function BestPicksPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Mejores Picks</h1>
-          <p className="page-subtitle">Selecciones recomendadas con valor esperado positivo y seguimiento CLV</p>
+          <p className="page-subtitle">Selecciones destacadas de la jornada</p>
         </div>
         <Input
           id="best-picks-fecha"

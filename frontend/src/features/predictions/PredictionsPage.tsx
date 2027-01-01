@@ -1,165 +1,119 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { toApiClientError } from "../../api/errors";
-import { apiRequest } from "../../api/httpClient";
-import { Button } from "../../components/ui/Button";
-import { Input } from "../../components/ui/Input";
-import type { PickItem, PicksPage } from "../../types/api";
-import { buildLegKey, useBetSlip } from "../tickets/BetSlipContext";
+import type { MarketTabId } from "../../types/centro";
+import { CalendarCard } from "../navigation/CalendarCard";
+import { useWorkspace } from "../navigation/WorkspaceContext";
+import { useBetSlip } from "../tickets/BetSlipContext";
 import { TicketForm } from "../tickets/TicketForm";
-import { PickTable } from "./PickTable";
+import { FeaturedCard } from "./FeaturedCard";
+import { MatchesTable } from "./MatchesTable";
 
 export function PredictionsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { legs, combinedOdds, combinedProb, addLeg, removeLeg, clearLegs, hasLeg } = useBetSlip();
+  const {
+    selectedDate,
+    setSelectedDate,
+    selectedLeague,
+    searchText,
+    getLeagueMeta,
+    centro,
+    cards,
+    calendarDays,
+    isLoadingCentro,
+    centroError,
+    refetchCentro,
+  } = useWorkspace();
 
-  const [fecha, setFecha] = useState("");
-  const [liga, setLiga] = useState("");
-  const [soloRecomendados, setSoloRecomendados] = useState(false);
-  const [cursor, setCursor] = useState<string | null>(null);
+  const {
+    legs,
+    combinedOdds,
+    combinedProb,
+    addLeg,
+    replaceLegs,
+    removeLeg,
+    clearLegs,
+    hasLeg,
+  } = useBetSlip();
 
-  const queryParams = useMemo(() => {
-    const sp = new URLSearchParams();
-    sp.set("limit", "50");
-    if (fecha) {
-      sp.set("fecha_desde", fecha);
-      sp.set("fecha_hasta", fecha);
-    }
-    if (liga) sp.set("liga", liga);
-    if (soloRecomendados) sp.set("solo_recomendados", "true");
-    if (cursor) sp.set("cursor", cursor);
-    return sp.toString();
-  }, [fecha, liga, soloRecomendados, cursor]);
+  const [marketTab, setMarketTab] = useState<MarketTabId>("1x2");
 
-  const picksQuery = useQuery<PicksPage>({
-    queryKey: ["picks", queryParams],
-    queryFn: ({ signal }) => apiRequest<PicksPage>(`/api/v1/picks?${queryParams}`, { signal }),
-    staleTime: 60_000,
-  });
-
-  const handleTogglePick = (pick: PickItem) => {
-    const cuota = pick.cuota_ejecutable ?? pick.cuota ?? 1.0;
-    addLeg({
-      partido: pick.partido || pick.game_id,
-      mercado: pick.mercado_canonico || pick.mercado,
-      seleccion: pick.seleccion,
-      cuota,
-      fecha: pick.fecha,
-      game_id: pick.game_id,
-      prob_real: pick.prob_real,
+  const filteredCards = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return cards.filter((c) => {
+      if (selectedLeague !== "TODAS" && c.liga !== selectedLeague) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = `${c.partido} ${c.home?.nombre || ""} ${c.away?.nombre || ""} ${c.liga_nombre || ""}`.toLowerCase();
+      return haystack.includes(q);
     });
-  };
+  }, [cards, selectedLeague, searchText]);
 
-  const isSelected = (pick: PickItem) =>
-    hasLeg({
-      partido: pick.partido || pick.game_id,
-      mercado: pick.mercado_canonico || pick.mercado,
-      seleccion: pick.seleccion,
-    });
-
-  const picks = picksQuery.data?.items ?? [];
+  const title =
+    selectedLeague === "TODAS"
+      ? "Todas las Competiciones"
+      : getLeagueMeta(selectedLeague).nombre;
 
   return (
     <div className="dashboard-grid">
       <div className="dashboard-primary">
         <div className="page-header">
           <div>
-            <h1 className="page-title">Predicciones de la jornada</h1>
-            <p className="page-subtitle">Cuotas ejecutables, probabilidad del modelo y EV</p>
-          </div>
-          <div className="filter-bar">
-            <Input
-              id="pred-fecha"
-              label="Fecha"
-              type="date"
-              value={fecha}
-              onChange={(e) => {
-                setFecha(e.target.value);
-                setCursor(null);
-              }}
-            />
-            <Input
-              id="pred-liga"
-              label="Liga"
-              type="text"
-              placeholder="Ej. eng.1"
-              value={liga}
-              onChange={(e) => {
-                setLiga(e.target.value);
-                setCursor(null);
-              }}
-            />
+            <h1 className="page-title">{title}</h1>
+            <p className="page-subtitle mono">{selectedDate}</p>
           </div>
         </div>
 
-        <div className="filter-bar">
-          <button
-            type="button"
-            className={`pill-filter ${!soloRecomendados ? "is-active" : ""}`}
-            onClick={() => {
-              setSoloRecomendados(false);
-              setCursor(null);
-            }}
-          >
-            Todos
-          </button>
-          <button
-            type="button"
-            className={`pill-filter ${soloRecomendados ? "is-active" : ""}`}
-            onClick={() => {
-              setSoloRecomendados(true);
-              setCursor(null);
-            }}
-          >
-            Solo recomendados
-          </button>
-        </div>
-
-        <PickTable
-          picks={picks}
-          isLoading={picksQuery.isLoading}
-          error={picksQuery.error ? toApiClientError(picksQuery.error) : null}
-          onRetry={() => void picksQuery.refetch()}
-          onOpenMatch={(gid) => navigate(`/partido/${encodeURIComponent(gid)}`)}
-          onTogglePick={handleTogglePick}
-          isPickSelected={isSelected}
-          onEmptyAction={() => {
-            setFecha("");
-            setLiga("");
-            setSoloRecomendados(false);
-            setCursor(null);
-          }}
-          emptyActionLabel="Ver últimas jornadas"
+        <MatchesTable
+          cards={filteredCards}
+          marketTab={marketTab}
+          onChangeMarketTab={setMarketTab}
+          getLeagueMeta={getLeagueMeta}
+          isLoading={isLoadingCentro}
+          error={centroError}
+          onRetry={refetchCentro}
+          onOpenMatch={(gid) =>
+            navigate(`/partido/${encodeURIComponent(gid)}?fecha=${encodeURIComponent(selectedDate)}`)
+          }
+          onToggleLeg={addLeg}
+          hasLeg={hasLeg}
+          selectedDate={selectedDate}
+          emptyMessage={
+            searchText.trim()
+              ? "No se encontraron partidos que coincidan con tu búsqueda."
+              : "No hay partidos programados para esta fecha. Cambia de día en el calendario."
+          }
         />
-
-        {picksQuery.data?.has_more && picksQuery.data.next_cursor ? (
-          <div className="filter-bar">
-            <Button
-              variant="secondary"
-              onClick={() => setCursor(picksQuery.data?.next_cursor ?? null)}
-            >
-              Cargar siguiente página
-            </Button>
-          </div>
-        ) : null}
       </div>
 
-      <aside className="dashboard-aside" aria-label="Boleta activa">
+      <aside className="dashboard-aside" aria-label="Boleta, calendario y destacado">
         <TicketForm
           legs={legs}
           combinedOdds={combinedOdds}
           combinedProb={combinedProb}
-          onRemoveLeg={(k) => removeLeg(k)}
+          onRemoveLeg={removeLeg}
           onClearLegs={clearLegs}
           onSaved={() => {
             void queryClient.invalidateQueries({ queryKey: ["tickets"] });
+            void queryClient.invalidateQueries({ queryKey: ["centro-pronosticos", selectedDate] });
           }}
+        />
+
+        <CalendarCard
+          selectedDate={selectedDate}
+          calendarDays={calendarDays}
+          onSelectDate={setSelectedDate}
+        />
+
+        <FeaturedCard
+          centro={centro}
+          cards={filteredCards}
+          selectedDate={selectedDate}
+          onLoadCombinada={replaceLegs}
         />
       </aside>
     </div>
   );
 }
-
-export { buildLegKey };

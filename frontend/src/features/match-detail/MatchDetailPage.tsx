@@ -1,6 +1,6 @@
 import { IconActivity, IconArrowLeft, IconPlus } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toApiClientError } from "../../api/errors";
 import { apiRequest } from "../../api/httpClient";
 import { useOddsStream } from "../../api/useOddsStream";
@@ -20,13 +20,19 @@ interface MatchDetailApi {
 
 export function MatchDetailPage() {
   const { gameId = "" } = useParams();
+  const [searchParams] = useSearchParams();
+  const fechaParam = searchParams.get("fecha") || "";
   const navigate = useNavigate();
   const { addLeg } = useBetSlip();
 
   const detailQuery = useQuery<MatchDetailApi>({
-    queryKey: ["match-detail", gameId],
-    queryFn: ({ signal }) =>
-      apiRequest<MatchDetailApi>(`/api/v1/partido/${encodeURIComponent(gameId)}`, { signal }),
+    queryKey: ["match-detail", gameId, fechaParam],
+    queryFn: ({ signal }) => {
+      const qs = fechaParam ? `?fecha=${encodeURIComponent(fechaParam)}` : "";
+      return apiRequest<MatchDetailApi>(`/api/v1/partido/${encodeURIComponent(gameId)}${qs}`, {
+        signal,
+      });
+    },
     enabled: Boolean(gameId),
     staleTime: 30_000,
   });

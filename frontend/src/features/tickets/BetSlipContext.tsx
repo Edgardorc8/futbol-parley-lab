@@ -6,6 +6,7 @@ interface BetSlipContextValue {
   combinedOdds: number;
   combinedProb: number;
   addLeg: (leg: TicketLeg) => void;
+  replaceLegs: (newLegs: TicketLeg[]) => void;
   removeLeg: (key: string) => void;
   clearLegs: () => void;
   hasLeg: (leg: Pick<TicketLeg, "partido" | "mercado" | "seleccion">) => boolean;
@@ -29,6 +30,10 @@ export function BetSlipProvider({ children }: { children: ReactNode }) {
       }
       return [...prev, leg];
     });
+  }, []);
+
+  const replaceLegs = useCallback((newLegs: TicketLeg[]) => {
+    setLegs(newLegs);
   }, []);
 
   const removeLeg = useCallback((key: string) => {
@@ -67,11 +72,12 @@ export function BetSlipProvider({ children }: { children: ReactNode }) {
       combinedOdds,
       combinedProb,
       addLeg,
+      replaceLegs,
       removeLeg,
       clearLegs,
       hasLeg,
     }),
-    [legs, combinedOdds, combinedProb, addLeg, removeLeg, clearLegs, hasLeg],
+    [legs, combinedOdds, combinedProb, addLeg, replaceLegs, removeLeg, clearLegs, hasLeg],
   );
 
   return <BetSlipContext.Provider value={value}>{children}</BetSlipContext.Provider>;

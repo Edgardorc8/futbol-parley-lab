@@ -43,6 +43,8 @@ describe("<PickTable>", () => {
     expect(screen.getByText("62.4%")).toBeInTheDocument();
     expect(screen.getByText("2.15")).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: "Cuota" })).toHaveAttribute("scope", "col");
+    expect(screen.queryByRole("columnheader", { name: "EV" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "CLV" })).not.toBeInTheDocument();
   });
 
   it("muestra estado vacío y ejecuta la acción de recarga", async () => {

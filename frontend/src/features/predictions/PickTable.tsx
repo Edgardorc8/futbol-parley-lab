@@ -6,7 +6,7 @@ import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Skeleton, useMinimumSkeleton } from "../../components/ui/Skeleton";
 import type { PickItem } from "../../types/api";
-import { formatOdds, formatPct, formatSignedPct } from "../../utils/format";
+import { formatOdds, formatPct } from "../../utils/format";
 
 export interface PickTableProps {
   picks: PickItem[];
@@ -91,12 +91,6 @@ export function PickTable({
               <th scope="col" className="col-num">
                 Cuota
               </th>
-              <th scope="col" className="col-num">
-                EV
-              </th>
-              <th scope="col" className="col-num">
-                CLV
-              </th>
               <th scope="col">Estado</th>
               {onTogglePick ? <th scope="col">Boleta</th> : null}
             </tr>
@@ -137,20 +131,6 @@ export function PickTable({
                   <td className="col-num">
                     <span className="odds-chip">{formatOdds(odds)}</span>
                   </td>
-                  <td className="col-num">
-                    <span
-                      className={
-                        (pick.ev_real ?? 0) > 0
-                          ? "text-positive"
-                          : (pick.ev_real ?? 0) < 0
-                            ? "text-negative"
-                            : "text-muted"
-                      }
-                    >
-                      {formatSignedPct(pick.ev_real)}
-                    </span>
-                  </td>
-                  <td className="col-num">{formatSignedPct(pick.clv_cuota_pct)}</td>
                   <td>
                     <Badge variant={resultBadgeVariant(pick.resultado)}>
                       {pick.resultado}

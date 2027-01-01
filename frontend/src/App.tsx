@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AdminGuard, AuthProvider, RouteGuard } from "./auth/AuthContext";
 import { Skeleton } from "./components/ui/Skeleton";
 import { LoginPage } from "./features/auth/LoginPage";
+import { WorkspaceProvider } from "./features/navigation/WorkspaceContext";
 import { PredictionsPage } from "./features/predictions/PredictionsPage";
 import { BetSlipProvider } from "./features/tickets/BetSlipContext";
 import { AppShell } from "./layouts/AppShell";
@@ -40,8 +41,9 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <AuthProvider>
-          <BetSlipProvider>
-            <Routes>
+          <WorkspaceProvider>
+            <BetSlipProvider>
+              <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route
                 element={
@@ -112,7 +114,8 @@ export function App() {
               </Route>
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
             </Routes>
-          </BetSlipProvider>
+            </BetSlipProvider>
+          </WorkspaceProvider>
         </AuthProvider>
       </BrowserRouter>
     </QueryClientProvider>

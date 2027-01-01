@@ -3,50 +3,46 @@ import {
   IconChartLine,
   IconFlag,
   IconHistory,
-  IconLogout,
   IconMessageCircle,
   IconShield,
   IconTarget,
 } from "@tabler/icons-react";
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
-import { Badge } from "../components/ui/Badge";
-import { Button } from "../components/ui/Button";
+import { CountryLeaguesSidebar } from "../features/navigation/CountryLeaguesSidebar";
+import { TopBar } from "../features/navigation/TopBar";
+import { useWorkspace } from "../features/navigation/WorkspaceContext";
 
 export function AppShell() {
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
+  const { leagues, cards, selectedLeague, setSelectedLeague, centro } = useWorkspace();
+  const navigate = useNavigate();
+  const location = useLocation();
   const isAdmin = user?.role === "admin";
+  const mejoresCount = centro?.picks_oficiales?.length ?? cards.length;
+
+  const handleSelectLeague = (slug: string) => {
+    setSelectedLeague(slug);
+    if (location.pathname !== "/dashboard") {
+      navigate("/dashboard");
+    }
+  };
 
   return (
     <div>
-      <header className="app-topbar">
-        <NavLink to="/dashboard" className="app-brand">
-          <span className="app-brand-mark" aria-hidden="true">
-            <IconBallFootball size={20} stroke={1.5} aria-hidden="true" />
-          </span>
-          <span>Fútbol Parley Lab</span>
-        </NavLink>
-
-        <div className="app-topbar-actions">
-          {user ? (
-            <>
-              <Badge variant={isAdmin ? "accent" : "neutral"}>
-                {isAdmin ? "Admin" : user.subscription.plan_nombre}
-              </Badge>
-              <span className="text-muted">{user.nombre}</span>
-              <Button variant="ghost" size="sm" onClick={() => void logout()}>
-                <IconLogout size={16} stroke={2} aria-hidden="true" />
-                <span>Salir</span>
-              </Button>
-            </>
-          ) : null}
-        </div>
-      </header>
+      <TopBar />
 
       <div className="app-shell">
-        <aside className="app-sidebar" aria-label="Navegación principal">
-          <div>
-            <div className="nav-group-label">Operación</div>
+        <aside className="app-sidebar" aria-label="Ligas y navegación">
+          <CountryLeaguesSidebar
+            leagues={leagues}
+            cards={cards}
+            selectedLeague={selectedLeague}
+            onSelectLeague={handleSelectLeague}
+          />
+
+          <div className="card">
+            <div className="nav-group-label">Navegación</div>
             <nav className="nav-list">
               <NavLink
                 to="/dashboard"
@@ -67,18 +63,7 @@ export function AppShell() {
                 <span className="nav-link-icon">
                   <IconTarget size={20} stroke={1.5} aria-hidden="true" />
                 </span>
-                <span className="nav-link-text">Mejores Picks</span>
-              </NavLink>
-
-              <NavLink
-                to="/historial"
-                className={({ isActive }) => `nav-link ${isActive ? "is-active" : ""}`}
-                title="Historial y Tickets"
-              >
-                <span className="nav-link-icon">
-                  <IconHistory size={20} stroke={1.5} aria-hidden="true" />
-                </span>
-                <span className="nav-link-text">Historial</span>
+                <span className="nav-link-text">Mejores Picks ({mejoresCount})</span>
               </NavLink>
 
               <NavLink
@@ -101,6 +86,17 @@ export function AppShell() {
                   <IconFlag size={20} stroke={1.5} aria-hidden="true" />
                 </span>
                 <span className="nav-link-text">Resultados</span>
+              </NavLink>
+
+              <NavLink
+                to="/historial"
+                className={({ isActive }) => `nav-link ${isActive ? "is-active" : ""}`}
+                title="Historial y Mis Picks"
+              >
+                <span className="nav-link-icon">
+                  <IconHistory size={20} stroke={1.5} aria-hidden="true" />
+                </span>
+                <span className="nav-link-text">Historial y Mis Picks</span>
               </NavLink>
 
               <NavLink
