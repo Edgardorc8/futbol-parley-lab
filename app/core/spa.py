@@ -19,6 +19,7 @@ _SPA_CLIENT_ROUTES = (
     "/historial",
     "/clasificacion",
     "/resultados",
+    "/analista",
     "/chat-analista",
     "/admin",
 )

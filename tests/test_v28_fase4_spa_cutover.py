@@ -26,6 +26,7 @@ def test_01_spa_cutover_y_fallback_rutas_cliente() -> None:
                 "/historial",
                 "/clasificacion",
                 "/resultados",
+                "/analista",
                 "/chat-analista",
                 "/partido/eng1_123",
                 "/admin",
