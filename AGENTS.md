@@ -24,27 +24,35 @@
 - **Motor local:** `sqlite3` directo (`historial.db`), DDL en `historial.py`.
 
 ### Base de datos (producción, PostgreSQL 16.15)
-- **28 tablas** = 25 base + 3 normalizadas Fase 3 (`eventos_partidos`, `ticket_legs`, `payment_reward_redemptions`).
+- **29 tablas** = 25 base + 3 normalizadas Fase 3 (`eventos_partidos`, `ticket_legs`, `payment_reward_redemptions`) + 1 analítica real post-partido (`evento_estadisticas_reales`).
 - **1 vista materializada:** `mv_rendimiento_liga_mercado` (72 combinaciones `liga × mercado`, `REFRESH ... CONCURRENTLY`).
 - **6 particiones** en `odds_snapshots` (`2026_11` … `2027_03` + `default`).
-- **30 FKs** (`BIGINT` unificado), **20 CHECKs**, **107 índices**, **2 triggers de inmutabilidad** en `predicciones_capturas`.
+- **31 FKs** (`BIGINT` unificado), **40 CHECKs**, **112 índices**, **2 triggers de inmutabilidad** en `predicciones_capturas`.
 - **Backup:** cron diario `03:15 UTC` → `pg_dump | gzip -9`, retención 14 días.
 - **Rollback de emergencia (<60s):** quitar `DATABASE_URL` del `.env` del VPS y reiniciar → vuelve a SQLite con `backups/pre_cutover_final.db`.
 
 ### Migraciones versionadas
 - `migrations/001_schema_postgres_v2.sql` — DDL base V2.
 - `migrations/002_fase3_normalizacion_3fn.sql` — Fase 3 + backfills.
+- `migrations/003_stats_reales_y_telemetria.sql` — tabla `evento_estadisticas_reales` (stats reales post-partido).
 - `scripts/migrar_sqlite_a_postgres.py` — ETL idempotente.
+- `scripts/backtest_modelo.py` — CLI de backtesting read-only (Brier, Log-Loss, Flat 1u, Kelly 0.25x).
 - **Regla:** ningún cambio de esquema se aplica sin script SQL reproducible en `migrations/` y su prueba en `tests/`.
+
+### Frontend (Arquitectura V4 aprobada)
+- **Legacy en transición:** `static/index.html` (se mantiene operativo hasta el cutover de Fase 4).
+- **Destino modular (`frontend/`):** React 19 + TypeScript estricto + Vite + CSS Tokens puro (`tokens.css`) + TanStack Query + `@tabler/icons-react` + Vitest + Testing Library.
+- **Calidad y gobernanza:** `pyproject.toml` (`ruff`, `black`, `pytest`, `mypy` estricto en `app.*`), `requirements-dev.txt`, `.cursorrules`.
 
 ### Tests
 - `tests/test_v18_db_adapter_postgres.py`
 - `tests/test_v19_fase3_normalizacion.py`
+- `tests/test_v20_calibracion_corners_coherencia.py` … `tests/test_v24_sprint4a_design_tokens_a11y.py`
 - **Regla:** todo cambio en `db_adapter.py`, migraciones o modelos DEBE añadir/actualizar test que corra en **ambos motores** (SQLite y PostgreSQL 16 en vivo).
 
 ### Exports locales de referencia (no versionados)
 - `db_schema_export/`: SQLite, PostgreSQL V2, MySQL 8, Prisma, SQLAlchemy 2.0, EF Core.
-- **Regla:** los exports ORM son referencia, no fuente de verdad. La verdad es `migrations/001_*.sql` + `002_*.sql`.
+- **Regla:** los exports ORM son referencia, no fuente de verdad. La verdad es `migrations/001_*.sql` + `002_*.sql` + `003_*.sql`.
 
 ---
 
@@ -110,9 +118,9 @@
 
 ### 3.2 Tipografía
 
-- **Display / titulares:** `General Sans` o `Satoshi` o `Instrument Serif` (elegir **una** y fijarla en `tokens.css`).
-- **Cuerpo / UI:** `Manrope` o `IBM Plex Sans`.
-- **Números / cuotas / stakes / % / CLV:** `JetBrains Mono` o `IBM Plex Mono` con `font-variant-numeric: tabular-nums`.
+- **Display / titulares:** `General Sans` (fijada en `tokens.css` para Arquitectura V4).
+- **Cuerpo / UI:** `Manrope` (fijada en `tokens.css`).
+- **Números / cuotas / stakes / % / CLV:** `JetBrains Mono` con `font-variant-numeric: tabular-nums`.
 - **Prohibido** usar `Inter`, `Roboto`, `Arial`, `Helvetica` como fuente principal.
 - `font-display: swap` obligatorio en todas las `@font-face`.
 - `preload` solo de la fuente de cuerpo + la mono. Nada más.
@@ -336,7 +344,7 @@ Antes de generar código, UI, SQL o plan, el agente DEBE:
 
 ## 13. Contacto y fuente de verdad
 
-- **Fuente de verdad del esquema:** `migrations/001_schema_postgres_v2.sql` + `migrations/002_fase3_normalizacion_3fn.sql`.
+- **Fuente de verdad del esquema:** `migrations/001_schema_postgres_v2.sql` + `migrations/002_fase3_normalizacion_3fn.sql` + `migrations/003_stats_reales_y_telemetria.sql`.
 - **Fuente de verdad del adaptador:** `db_adapter.py`.
 - **Fuente de verdad del diseño:** este archivo, secciones 3–7.
 - **Cualquier divergencia** entre código y este archivo se reporta como bug y se corrige antes de añadir features.

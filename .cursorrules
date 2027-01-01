@@ -1,0 +1,16 @@
+# Reglas obligatorias del repositorio — Fútbol Parley Lab
+# Fuente única de verdad: lee AGENTS.md completo antes de proponer o aplicar cualquier cambio.
+
+1. Lee `AGENTS.md` (secciones §0 a §22) antes de escribir código, SQL, UI o prompts. Si una solicitud contradice `AGENTS.md`, señala el conflicto explícitamente antes de continuar.
+2. Compatibilidad dual obligatoria: todo acceso a BD debe funcionar en SQLite (local) y PostgreSQL 16 (producción) mediante `db_adapter.py` / `app/core/database.py` y tener prueba en ambos motores.
+3. Esquema: la única verdad son los scripts versionados en `migrations/001_*.sql`, `002_*.sql`, `003_*.sql` y sucesivos. Nunca introducir `SELECT *`, `f-string` con input en SQL ni `DEFAULT 1` en `user_id`.
+4. Arquitectura V4:
+   - Backend en capas bajo `app/` (`core`, `domain`, `repositories`, `providers`, `services`, `api/v1`) con OOP, Pydantic v2 y `APIRouter`.
+   - API canónica bajo `/api/v1/` con envelope estándar de errores (`ERR_*` + `request_id`), cookie `httpOnly` para refresh token y cursor pagination (`limit <= 200`).
+   - Frontend modular bajo `frontend/` con React 19 + TypeScript estricto + Vite + CSS Tokens puro (`tokens.css`) + TanStack Query + `@tabler/icons-react` + Vitest.
+5. Diseño UI (dark-only, minimalista):
+   - Tokens obligatorios de `AGENTS.md` §3 (`#0A0E17`, `#111827`, `#1A2332`, `#0D131F`, acento único `#F5A623`, radio `8px`).
+   - Tipografía fija: `General Sans` (display) + `Manrope` (UI) + `JetBrains Mono` (`tabular-nums`).
+   - Cero AI slop (§4): sin gradientes decorativos, sin `backdrop-filter`, sin emojis en UI, sin `Lucide`, sin `alert()`, sin `setInterval` manual, sin `localStorage` para tokens.
+6. Idioma: código técnico en inglés o nombres de dominio del glosario (§12); UI y mensajes de error siempre en español directo.
+7. Estilo y verificación: `ruff` + `black` (line length 100), Conventional Commits y verificación de la suite antes de cerrar cambios.

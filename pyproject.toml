@@ -1,0 +1,80 @@
+[project]
+name = "futbol-parley-lab"
+version = "4.0.0-dev"
+description = "Plataforma cuantitativa de analítica de fútbol — Fútbol Parley Lab"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+exclude = [
+    ".git",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".venv",
+    "__pycache__",
+    "backups",
+    "cache",
+    "db_schema_export",
+    "entrada",
+    "frontend",
+    "reportes",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = [
+    "E501",  # line-length controlado por formatter; legado en transición hasta Fase 2
+]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.params.Depends",
+    "fastapi.Query",
+    "fastapi.Body",
+    "fastapi.Header",
+    "fastapi.Cookie",
+    "fastapi.Path",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Shims legacy en transición (se eliminan en Fase 2)
+"domain/*.py" = ["F401", "F403"]
+"infrastructure/*.py" = ["F401", "F403"]
+"audit/*.py" = ["F401", "F403"]
+"tests/*.py" = ["E402", "F401", "B011"]
+
+[tool.black]
+line-length = 100
+target-version = ["py312"]
+exclude = '''
+/(
+    \.git
+  | \.venv
+  | backups
+  | cache
+  | db_schema_export
+  | entrada
+  | frontend
+  | reportes
+)/
+'''
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-q"
+
+[tool.mypy]
+python_version = "3.12"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["app.*"]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true

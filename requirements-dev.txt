@@ -1,0 +1,5 @@
+# Dependencias de desarrollo, linting y testing (no se instalan en imagen de producción)
+pytest>=8.3.0
+ruff>=0.8.0
+black>=24.10.0
+mypy>=1.13.0
