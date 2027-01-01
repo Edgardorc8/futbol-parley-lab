@@ -515,6 +515,41 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
             c.execute("DROP TABLE picks")
             c.execute("ALTER TABLE picks_b52_new RENAME TO picks")
 
+        c.execute("""CREATE TABLE IF NOT EXISTS evento_estadisticas_reales (
+            game_id TEXT PRIMARY KEY,
+            fecha TEXT NOT NULL,
+            liga TEXT NOT NULL,
+            home_nombre TEXT,
+            away_nombre TEXT,
+            goles_home INTEGER,
+            goles_away INTEGER,
+            corners_home INTEGER,
+            corners_away INTEGER,
+            amarillas_home INTEGER,
+            amarillas_away INTEGER,
+            rojas_home INTEGER,
+            rojas_away INTEGER,
+            faltas_home INTEGER,
+            faltas_away INTEGER,
+            remates_home INTEGER,
+            remates_away INTEGER,
+            remates_puerta_home INTEGER,
+            remates_puerta_away INTEGER,
+            grandes_ocasiones_home INTEGER,
+            grandes_ocasiones_away INTEGER,
+            posesion_home REAL,
+            posesion_away REAL,
+            xg_home REAL,
+            xg_away REAL,
+            arbitro_nombre TEXT,
+            fuente TEXT NOT NULL DEFAULT 'bzzoiro',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_ev_stats_fecha_liga ON evento_estadisticas_reales(fecha, liga)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_ev_stats_home ON evento_estadisticas_reales(home_nombre, fecha)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_ev_stats_away ON evento_estadisticas_reales(away_nombre, fecha)")
+
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_fecha ON picks(fecha)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_cat ON picks(categoria, es_recomendado)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_mkt_canon ON picks(mercado_canonico)")
@@ -1408,8 +1443,14 @@ def _insertar_captura_inmutable_en_conn(c, cap: dict) -> dict:
            ORDER BY version_captura DESC LIMIT 1""",
         (str(cap["game_id"]), str(cap["fecha_partido"]), str(cap["mercado_canonico"]), str(cap["seleccion"]), ln_clave),
     ).fetchone()
-    if prev is not None and prev["payload_reproducible_json"] == payload_str:
-        return {"id": int(prev["id"]), "capture_uid": prev["capture_uid"], "version_captura": int(prev["version_captura"])}
+    if prev is not None:
+        prev_raw = prev["payload_reproducible_json"]
+        try:
+            prev_canon = json.dumps(json.loads(prev_raw) if isinstance(prev_raw, str) else prev_raw, sort_keys=True, ensure_ascii=False)
+        except Exception:
+            prev_canon = str(prev_raw or "")
+        if prev_canon == payload_str:
+            return {"id": int(prev["id"]), "capture_uid": prev["capture_uid"], "version_captura": int(prev["version_captura"])}
 
     ver = (int(prev["version_captura"]) + 1) if prev is not None else 1
     pred_at = _normalizar_utc_iso(cap.get("prediccion_at")) or dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -1656,6 +1697,10 @@ def registrar_jornada(fecha, partidos) -> dict:
             tp_temp_cuota = s.get("temporalidad_cuota") or cot_s.get("temporalidad_cuota") or (
                 "CUOTA_PREPARTIDO_CAPTURADA" if ep["cap_c"] else "CUOTA_TEMPORALIDAD_DESCONOCIDA"
             )
+            # Sprint 2: Si _clasificar_temporalidad_captura verificó estrictamente cuota_captured_at < inicio_iso
+            # (PREPARTIDO_VERIFICADO), promocionar temporalidad desconocida heredada de feeds sin inicio_iso previo.
+            if est_temp_cap == "PREPARTIDO_VERIFICADO" and tp_temp_cuota == "CUOTA_TEMPORALIDAD_DESCONOCIDA":
+                tp_temp_cuota = "CUOTA_PREPARTIDO_CAPTURADA"
             elegible_captura = (
                 est_temp_cap == "PREPARTIDO_VERIFICADO"
                 and ep["es_dir_i"] == 1
@@ -1664,6 +1709,7 @@ def registrar_jornada(fecha, partidos) -> dict:
                 and tp_temp_cuota not in ("CUOTA_CIERRE", "CUOTA_POSTPARTIDO", "CUOTA_TEMPORALIDAD_DESCONOCIDA")
                 and 0.0 < float(s["prob"]) < 1.0
             )
+            ctx_amp_cap = a.get("contexto_ampliado") if isinstance(a.get("contexto_ampliado"), dict) else None
             cap_dict = {
                 "game_id": str(g["id"]),
                 "fecha_partido": f_str,
@@ -1692,6 +1738,8 @@ def registrar_jornada(fecha, partidos) -> dict:
                     "cuota_ejecutable": ep["cuota_ejecutable"],
                     "estado_temporal": est_temp_cap,
                     "proy": a.get("proy"),
+                    "corners_total_proy": ctx_amp_cap.get("corners_total") if ctx_amp_cap else None,
+                    "tarjetas_esp_proy": ctx_amp_cap.get("tarjetas_esperadas") if ctx_amp_cap else None,
                     "model_version": MODEL_VERSION,
                     "config_version": CONFIG_VERSION,
                 },
@@ -2253,7 +2301,7 @@ def _mercado_requiere_stats_bzzoiro(mercado: str) -> bool:
 
 
 def _extraer_stats_bzzoiro(raw: dict | None) -> dict | None:
-    """Normaliza /api/v2/events/{id}/stats/ a {corners_home, corners_away, red_home, red_away, yellow_home, yellow_away}."""
+    """Normaliza /api/v2/events/{id}/stats/ a métricas completas (córners, tarjetas, faltas, remates, posesión, xG)."""
     if not isinstance(raw, dict):
         return None
     st = raw.get("stats") if isinstance(raw.get("stats"), dict) else raw
@@ -2267,7 +2315,22 @@ def _extraer_stats_bzzoiro(raw: dict | None) -> dict | None:
             v = d.get(k)
             if v is not None:
                 try:
-                    return int(float(v))
+                    return max(0, int(float(v)))
+                except (TypeError, ValueError):
+                    pass
+        return None
+
+    def _float_or_none(d: dict, *keys: str, max_v: float | None = None):
+        for k in keys:
+            v = d.get(k)
+            if v is not None:
+                try:
+                    fv = float(str(v).replace("%", "").strip())
+                    if fv < 0:
+                        continue
+                    if max_v is not None and fv > max_v:
+                        continue
+                    return round(fv, 3)
                 except (TypeError, ValueError):
                     pass
         return None
@@ -2279,10 +2342,208 @@ def _extraer_stats_bzzoiro(raw: dict | None) -> dict | None:
         "red_away": _int_or_none(sa, "red_cards", "red_card"),
         "yellow_home": _int_or_none(sh, "yellow_cards", "yellow_card"),
         "yellow_away": _int_or_none(sa, "yellow_cards", "yellow_card"),
+        "fouls_home": _int_or_none(sh, "fouls"),
+        "fouls_away": _int_or_none(sa, "fouls"),
+        "shots_home": _int_or_none(sh, "total_shots", "shots"),
+        "shots_away": _int_or_none(sa, "total_shots", "shots"),
+        "sot_home": _int_or_none(sh, "shots_on_target"),
+        "sot_away": _int_or_none(sa, "shots_on_target"),
+        "big_chances_home": _int_or_none(sh, "big_chances"),
+        "big_chances_away": _int_or_none(sa, "big_chances"),
+        "possession_home": _float_or_none(sh, "ball_possession", "possession", max_v=100.0),
+        "possession_away": _float_or_none(sa, "ball_possession", "possession", max_v=100.0),
+        "xg_home": _float_or_none(sh, "expected_goals", "xg", max_v=15.0),
+        "xg_away": _float_or_none(sa, "expected_goals", "xg", max_v=15.0),
     }
     if all(v is None for v in out.values()):
         return None
     return out
+
+
+def _upsert_estadisticas_reales_en_conn(
+    c,
+    *,
+    game_id: str,
+    fecha: str,
+    liga: str,
+    partido: str = "",
+    home_nombre: str | None = None,
+    away_nombre: str | None = None,
+    marcador: tuple[int, int] | list[int] | None = None,
+    stats: dict | None = None,
+    arbitro_nombre: str | None = None,
+    fuente: str = "bzzoiro",
+    odds_event_id: str | None = None,
+) -> bool:
+    """Persiste de forma idempotente y dual (SQLite/PostgreSQL) las estadísticas reales post-partido."""
+    gid = str(game_id or "").strip()
+    f_str = str(fecha or "").strip()[:10]
+    lg = str(liga or "desconocida").strip()
+    if not gid or not f_str:
+        return False
+    gh = int(marcador[0]) if (isinstance(marcador, (tuple, list)) and len(marcador) >= 2 and marcador[0] is not None) else None
+    ga = int(marcador[1]) if (isinstance(marcador, (tuple, list)) and len(marcador) >= 2 and marcador[1] is not None) else None
+    st = stats if isinstance(stats, dict) else {}
+    if gh is None and ga is None and not any(v is not None for v in st.values()):
+        return False
+    ahora_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    marc_txt = f"{gh}-{ga}" if (gh is not None and ga is not None) else None
+    part_txt = str(partido or (f"{home_nombre} vs {away_nombre}" if home_nombre and away_nombre else gid))
+
+    if getattr(c, "is_postgres", False):
+        c.execute(
+            """INSERT INTO eventos_partidos
+               (game_id, fecha, liga, partido, home_nombre, away_nombre, odds_event_id, estado, marcador_final)
+               VALUES (?,?,?,?,?,?,?,?,?)
+               ON CONFLICT (game_id) DO UPDATE SET
+                 home_nombre = COALESCE(eventos_partidos.home_nombre, EXCLUDED.home_nombre),
+                 away_nombre = COALESCE(eventos_partidos.away_nombre, EXCLUDED.away_nombre),
+                 odds_event_id = COALESCE(eventos_partidos.odds_event_id, EXCLUDED.odds_event_id),
+                 marcador_final = COALESCE(EXCLUDED.marcador_final, eventos_partidos.marcador_final),
+                 estado = 'FINALIZADO',
+                 updated_at = NOW()""",
+            (gid, f_str, lg, part_txt, home_nombre, away_nombre, odds_event_id, "FINALIZADO", marc_txt),
+        )
+
+    c.execute(
+        """INSERT INTO evento_estadisticas_reales (
+               game_id, fecha, liga, home_nombre, away_nombre,
+               goles_home, goles_away, corners_home, corners_away,
+               amarillas_home, amarillas_away, rojas_home, rojas_away,
+               faltas_home, faltas_away, remates_home, remates_away,
+               remates_puerta_home, remates_puerta_away,
+               grandes_ocasiones_home, grandes_ocasiones_away,
+               posesion_home, posesion_away, xg_home, xg_away,
+               arbitro_nombre, fuente, created_at, updated_at
+           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT (game_id) DO UPDATE SET
+             home_nombre = COALESCE(EXCLUDED.home_nombre, evento_estadisticas_reales.home_nombre),
+             away_nombre = COALESCE(EXCLUDED.away_nombre, evento_estadisticas_reales.away_nombre),
+             goles_home = COALESCE(EXCLUDED.goles_home, evento_estadisticas_reales.goles_home),
+             goles_away = COALESCE(EXCLUDED.goles_away, evento_estadisticas_reales.goles_away),
+             corners_home = COALESCE(EXCLUDED.corners_home, evento_estadisticas_reales.corners_home),
+             corners_away = COALESCE(EXCLUDED.corners_away, evento_estadisticas_reales.corners_away),
+             amarillas_home = COALESCE(EXCLUDED.amarillas_home, evento_estadisticas_reales.amarillas_home),
+             amarillas_away = COALESCE(EXCLUDED.amarillas_away, evento_estadisticas_reales.amarillas_away),
+             rojas_home = COALESCE(EXCLUDED.rojas_home, evento_estadisticas_reales.rojas_home),
+             rojas_away = COALESCE(EXCLUDED.rojas_away, evento_estadisticas_reales.rojas_away),
+             faltas_home = COALESCE(EXCLUDED.faltas_home, evento_estadisticas_reales.faltas_home),
+             faltas_away = COALESCE(EXCLUDED.faltas_away, evento_estadisticas_reales.faltas_away),
+             remates_home = COALESCE(EXCLUDED.remates_home, evento_estadisticas_reales.remates_home),
+             remates_away = COALESCE(EXCLUDED.remates_away, evento_estadisticas_reales.remates_away),
+             remates_puerta_home = COALESCE(EXCLUDED.remates_puerta_home, evento_estadisticas_reales.remates_puerta_home),
+             remates_puerta_away = COALESCE(EXCLUDED.remates_puerta_away, evento_estadisticas_reales.remates_puerta_away),
+             grandes_ocasiones_home = COALESCE(EXCLUDED.grandes_ocasiones_home, evento_estadisticas_reales.grandes_ocasiones_home),
+             grandes_ocasiones_away = COALESCE(EXCLUDED.grandes_ocasiones_away, evento_estadisticas_reales.grandes_ocasiones_away),
+             posesion_home = COALESCE(EXCLUDED.posesion_home, evento_estadisticas_reales.posesion_home),
+             posesion_away = COALESCE(EXCLUDED.posesion_away, evento_estadisticas_reales.posesion_away),
+             xg_home = COALESCE(EXCLUDED.xg_home, evento_estadisticas_reales.xg_home),
+             xg_away = COALESCE(EXCLUDED.xg_away, evento_estadisticas_reales.xg_away),
+             arbitro_nombre = COALESCE(EXCLUDED.arbitro_nombre, evento_estadisticas_reales.arbitro_nombre),
+             updated_at = EXCLUDED.updated_at""",
+        (
+            gid, f_str, lg, home_nombre, away_nombre,
+            gh, ga, st.get("corners_home"), st.get("corners_away"),
+            st.get("yellow_home"), st.get("yellow_away"), st.get("red_home"), st.get("red_away"),
+            st.get("fouls_home"), st.get("fouls_away"), st.get("shots_home"), st.get("shots_away"),
+            st.get("sot_home"), st.get("sot_away"),
+            st.get("big_chances_home"), st.get("big_chances_away"),
+            st.get("possession_home"), st.get("possession_away"), st.get("xg_home"), st.get("xg_away"),
+            arbitro_nombre, str(fuente or "bzzoiro")[:40], ahora_utc, ahora_utc,
+        ),
+    )
+    return True
+
+
+def registrar_estadisticas_reales_partido(
+    *,
+    game_id: str,
+    fecha: str,
+    liga: str,
+    partido: str = "",
+    home_nombre: str | None = None,
+    away_nombre: str | None = None,
+    marcador: tuple[int, int] | list[int] | None = None,
+    stats: dict | None = None,
+    arbitro_nombre: str | None = None,
+    fuente: str = "bzzoiro",
+    odds_event_id: str | None = None,
+) -> bool:
+    """Wrapper transaccional para persistir estadísticas reales post-partido."""
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        return _upsert_estadisticas_reales_en_conn(
+            c,
+            game_id=game_id, fecha=fecha, liga=liga, partido=partido,
+            home_nombre=home_nombre, away_nombre=away_nombre, marcador=marcador,
+            stats=stats, arbitro_nombre=arbitro_nombre, fuente=fuente,
+            odds_event_id=odds_event_id,
+        )
+
+
+def backfill_estadisticas_reales_desde_cache(cache_dir: Path | str | None = None) -> int:
+    """Puebla `evento_estadisticas_reales` de forma idempotente desde archivos `bzzoiro_stats_*.json` ya en caché."""
+    cdir = Path(cache_dir) if cache_dir else (Path(__file__).resolve().parent / "cache")
+    if not cdir.exists():
+        return 0
+    mapa_meta: dict[str, dict] = {}
+    with _conn() as c:
+        rows_pk = c.execute(
+            """SELECT game_id, odds_event_id, fecha, liga, partido, home_nombre, away_nombre, marcador
+               FROM picks
+               WHERE game_id IS NOT NULL AND game_id != ''
+               ORDER BY fecha DESC, id DESC"""
+        ).fetchall()
+        for r in rows_pk:
+            meta = {
+                "game_id": str(r["game_id"]),
+                "odds_event_id": str(r["odds_event_id"] or ""),
+                "fecha": str(r["fecha"] or "")[:10],
+                "liga": str(r["liga"] or "desconocida"),
+                "partido": str(r["partido"] or ""),
+                "home_nombre": r["home_nombre"],
+                "away_nombre": r["away_nombre"],
+                "marcador_raw": str(r["marcador"] or ""),
+            }
+            if meta["odds_event_id"] and meta["odds_event_id"] not in mapa_meta:
+                mapa_meta[meta["odds_event_id"]] = meta
+            if meta["game_id"] not in mapa_meta:
+                mapa_meta[meta["game_id"]] = meta
+
+    guardados = 0
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        for fp in sorted(cdir.glob("bzzoiro_stats_*.json")):
+            eid = fp.stem.replace("bzzoiro_stats_", "").strip()
+            meta = mapa_meta.get(eid)
+            if not meta or not meta.get("fecha"):
+                continue
+            try:
+                raw = json.loads(fp.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            st = _extraer_stats_bzzoiro(raw)
+            if not st:
+                continue
+            marc_t = None
+            m_re = re.match(r"^(\d+)\s*-\s*(\d+)", meta.get("marcador_raw") or "")
+            if m_re:
+                marc_t = (int(m_re.group(1)), int(m_re.group(2)))
+            if _upsert_estadisticas_reales_en_conn(
+                c,
+                game_id=meta["game_id"],
+                fecha=meta["fecha"],
+                liga=meta["liga"],
+                partido=meta["partido"],
+                home_nombre=meta["home_nombre"],
+                away_nombre=meta["away_nombre"],
+                marcador=marc_t,
+                stats=st,
+                fuente="bzzoiro_cache_backfill",
+                odds_event_id=eid,
+            ):
+                guardados += 1
+    return guardados
 
 
 def _fmt_marcador_leg(m) -> str:
@@ -2613,6 +2874,7 @@ def verificar_resultados() -> int:
     limite_rev_manual = (GR.fecha_operativa_hoy() - dt.timedelta(days=2)).isoformat()
     actualizaciones = []
     stats_bzz_cache: dict[str, dict | None] = {}
+    stats_reales_lote: dict[str, dict] = {}
 
     for r in pendientes:
         ev_map = eventos_por_liga.get((r["fecha"], r["liga"]))
@@ -2637,18 +2899,30 @@ def verificar_resultados() -> int:
         cuo_eval = cuo if tiene_cuota_real else 1.0001
 
         stats_ev = ev_info.get("stats_final")
-        if stats_ev is None and ev_info["completed"] and _mercado_requiere_stats_bzzoiro(mkt):
-            eid_bzz = r.get("odds_event_id")
-            if eid_bzz:
-                k_eid = str(eid_bzz)
-                if k_eid not in stats_bzz_cache:
-                    try:
-                        stats_bzz_cache[k_eid] = _extraer_stats_bzzoiro(F.obtener_estadisticas_evento_bzzoiro(k_eid))
-                    except Exception:
-                        stats_bzz_cache[k_eid] = None
-                stats_ev = stats_bzz_cache[k_eid]
-                if stats_ev is not None:
-                    ev_info["stats_final"] = stats_ev
+        eid_bzz = r.get("odds_event_id")
+        if stats_ev is None and ev_info["completed"] and eid_bzz:
+            k_eid = str(eid_bzz)
+            if k_eid not in stats_bzz_cache:
+                try:
+                    stats_bzz_cache[k_eid] = _extraer_stats_bzzoiro(F.obtener_estadisticas_evento_bzzoiro(k_eid))
+                except Exception:
+                    stats_bzz_cache[k_eid] = None
+            stats_ev = stats_bzz_cache[k_eid]
+            if stats_ev is not None:
+                ev_info["stats_final"] = stats_ev
+
+        if ev_info["completed"] and (ev_info.get("marcador") or stats_ev) and gid not in stats_reales_lote:
+            stats_reales_lote[gid] = {
+                "game_id": gid,
+                "fecha": str(r.get("fecha") or "")[:10],
+                "liga": str(r.get("liga") or "desconocida"),
+                "partido": f"{r.get('home_nombre') or ''} vs {r.get('away_nombre') or ''}".strip(" vs"),
+                "home_nombre": r.get("home_nombre"),
+                "away_nombre": r.get("away_nombre"),
+                "marcador": ev_info.get("marcador"),
+                "stats": stats_ev,
+                "odds_event_id": str(eid_bzz) if eid_bzz else None,
+            }
 
         liq = GR.liquidar_mercado_asiatico(
             mercado=mkt,
@@ -2699,6 +2973,14 @@ def verificar_resultados() -> int:
 
     liquidados += liquidar_tickets_pendientes(eventos_global)
     liquidados += liquidar_agente_picks_pendientes(eventos_global)
+    if stats_reales_lote:
+        try:
+            with _conn() as c:
+                c.execute("BEGIN IMMEDIATE")
+                for item_st in stats_reales_lote.values():
+                    _upsert_estadisticas_reales_en_conn(c, **item_st)
+        except Exception:
+            pass
     if DBA.es_postgres() and eventos_global:
         try:
             with _conn() as c:

@@ -42,6 +42,7 @@ except Exception:  # pragma: no cover - entorno sin psycopg instalado
 ROOT = Path(__file__).resolve().parent
 MIGRATION_V2_SQL = ROOT / "migrations" / "001_schema_postgres_v2.sql"
 MIGRATION_FASE3_SQL = ROOT / "migrations" / "002_fase3_normalizacion_3fn.sql"
+MIGRATION_SPRINT2_SQL = ROOT / "migrations" / "003_stats_reales_y_telemetria.sql"
 
 if _HAS_PSYCOPG:
     DBError: tuple[type[BaseException], ...] = (sqlite3.Error, psycopg.Error)
@@ -618,6 +619,11 @@ def asegurar_esquema_postgres(dsn: str | None = None) -> None:
                 sql_f3 = MIGRATION_FASE3_SQL.read_text(encoding="utf-8")
                 with conn.cursor() as cur:
                     cur.execute(sql_f3)
+                conn.commit()
+            if MIGRATION_SPRINT2_SQL.exists():
+                sql_s2 = MIGRATION_SPRINT2_SQL.read_text(encoding="utf-8")
+                with conn.cursor() as cur:
+                    cur.execute(sql_s2)
                 conn.commit()
             _SCHEMA_INIT_DONE.add(url)
         except Exception:

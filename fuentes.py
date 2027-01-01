@@ -3211,6 +3211,10 @@ def obtener_cuotas_bzzoiro_detalladas(
         odds_meta = cuotas_por_ev.get(ev_id) or {}
         odds_src = odds_meta.get("odds") if odds_meta.get("odds") else ev
         cap_ev = odds_meta.get("captured_at") or cap_at
+        ini_g = g.get("inicio_iso")
+        cap_ev_dt = _parse_iso_utc(cap_ev)
+        ini_g_dt = _parse_iso_utc(ini_g)
+        ini_pre = ini_g if (cap_ev_dt is not None and ini_g_dt is not None and cap_ev_dt < ini_g_dt) else None
         cat: dict[str, dict] = {}
 
         # 1. 1X2 (requiere los 3 lados válidos del proveedor Bzzoiro para mercado completo)
@@ -3229,6 +3233,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                     captured_at=cap_ev, es_directa=True, es_sintetica=False,
                     max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                     event_id=ev_id, mercado_completo=True, lados_operador=lados_1x2,
+                    inicio_iso=ini_pre,
                 )
                 if cot:
                     cat[k_dest] = cot
@@ -3248,7 +3253,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                     captured_at=cap_ev, es_directa=True, es_sintetica=False,
                     max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                     event_id=ev_id, mercado_completo=h2h_completo,
-                    lados_operador=lados_dc,
+                    lados_operador=lados_dc, inicio_iso=ini_pre,
                 )
                 if cot_dc:
                     cat[k_dc] = cot_dc
@@ -3281,6 +3286,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                         captured_at=cap_ev, es_directa=True, es_sintetica=False,
                         max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                         event_id=ev_id, mercado_completo=True, lados_operador=lados_ou,
+                        inicio_iso=ini_pre,
                     )
                     if cot_ou:
                         cat[k_dest] = cot_ou
@@ -3299,6 +3305,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                     captured_at=cap_ev, es_directa=True, es_sintetica=False,
                     max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                     event_id=ev_id, mercado_completo=True, lados_operador=lados_bt,
+                    inicio_iso=ini_pre,
                 )
                 if cot_bt:
                     cat[k_dest] = cot_bt
@@ -3335,7 +3342,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                         captured_at=cap_ev, es_directa=True, es_sintetica=False,
                         max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                         event_id=ev_id, mercado_completo=True,
-                        lados_operador={side_ah: vah, opp_ah: vopp},
+                        lados_operador={side_ah: vah, opp_ah: vopp}, inicio_iso=ini_pre,
                     )
                     if cot_ah:
                         cat[k_ah] = cot_ah
@@ -3354,6 +3361,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                     captured_at=cap_ev, es_directa=True, es_sintetica=False,
                     max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                     event_id=ev_id, mercado_completo=True, lados_operador=lados_dnb,
+                    inicio_iso=ini_pre,
                 )
                 if cot_dnb:
                     cat[k_dest] = cot_dnb
@@ -3374,6 +3382,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                         captured_at=cap_ev, es_directa=True, es_sintetica=False,
                         max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                         event_id=ev_id, mercado_completo=True, lados_operador=lados_c,
+                        inicio_iso=ini_pre,
                     )
                     if cot_c:
                         cat[k_dest] = cot_c
@@ -3392,6 +3401,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                     captured_at=cap_ev, es_directa=True, es_sintetica=False,
                     max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                     event_id=ev_id, mercado_completo=True, lados_operador=lados_c1x2,
+                    inicio_iso=ini_pre,
                 )
                 if cot_c1:
                     cat[k_dest] = cot_c1
@@ -3412,6 +3422,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                         captured_at=cap_ev, es_directa=True, es_sintetica=False,
                         max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                         event_id=ev_id, mercado_completo=True, lados_operador=lados_t,
+                        inicio_iso=ini_pre,
                     )
                     if cot_t:
                         cat[k_dest] = cot_t
@@ -3430,6 +3441,7 @@ def obtener_cuotas_bzzoiro_detalladas(
                     captured_at=cap_ev, es_directa=True, es_sintetica=False,
                     max_edad_seg=MAX_EDAD_FRESCURA["bzzoiro"], ahora_utc=now,
                     event_id=ev_id, mercado_completo=True, lados_operador=lados_r,
+                    inicio_iso=ini_pre,
                 )
                 if cot_r:
                     cat[k_dest] = cot_r
