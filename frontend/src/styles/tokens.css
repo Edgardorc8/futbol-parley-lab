@@ -1,0 +1,69 @@
+/* Tokens normativos de diseño — AGENTS.md §3 y §21 (Dark-only) */
+:root {
+  /* Colores base */
+  --bg-base: #0A0E17;
+  --bg-surface: #111827;
+  --bg-elevated: #1A2332;
+  --bg-inset: #0D131F;
+
+  /* Bordes */
+  --border-subtle: #1F2A3C;
+  --border-strong: #2B3A54;
+
+  /* Texto */
+  --text-primary: #E6EDF7;
+  --text-secondary: #8B98AE;
+  --text-muted: #5A6678;
+
+  /* Acento único y semántica */
+  --accent: #F5A623;
+  --accent-hover: #FFB93D;
+  --accent-tint: rgba(245, 166, 35, 0.14);
+  --accent-border: rgba(245, 166, 35, 0.42);
+
+  --success: #10B981;
+  --success-tint: rgba(16, 185, 129, 0.14);
+  --success-border: rgba(16, 185, 129, 0.42);
+
+  --danger: #EF4444;
+  --danger-tint: rgba(239, 68, 68, 0.14);
+  --danger-border: rgba(239, 68, 68, 0.42);
+
+  --warning: #F59E0B;
+  --warning-tint: rgba(245, 158, 11, 0.14);
+  --warning-border: rgba(245, 158, 11, 0.42);
+
+  --info: #38BDF8;
+  --info-tint: rgba(56, 189, 248, 0.14);
+  --info-border: rgba(56, 189, 248, 0.42);
+
+  --focus-ring: 0 0 0 2px rgba(245, 166, 35, 0.45);
+
+  /* Tipografía (§3.2) */
+  --font-display: 'General Sans', 'Manrope', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Manrope', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Escala estricta de espaciado (§3.3) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  /* Radios (§3.3) */
+  --radius: 8px;
+  --radius-input: 6px;
+  --radius-pill: 9999px;
+
+  /* Sombras opcionales sutiles (§3.3) */
+  --shadow-subtle: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 2px 8px rgba(0, 0, 0, 0.25);
+
+  /* Layout (§3.4) */
+  --sidebar-width: 240px;
+  --sidebar-collapsed: 64px;
+  --topbar-height: 56px;
+}
