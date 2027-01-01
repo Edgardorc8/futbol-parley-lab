@@ -480,6 +480,111 @@ def evaluar_coherencia_mercado(a: dict, s: dict) -> dict:
     p2 = s.get("prob_modelo_esc2")
     div_esc = abs(float(p1) - float(p2)) if (p1 is not None and p2 is not None) else 0.0
 
+    # V20: Evaluar Córners y Tarjetas contra sus propias proyecciones (NUNCA contra goles esperados)
+    if "CÓRNERS" in mkt or "CORNERS" in mkt:
+        g_ref = a.get("g") or {}
+        ctx_amp = a.get("contexto_ampliado") or M.proyectar_contexto_ampliado(
+            proy, a.get("contexto_bzzoiro"), liga=g_ref.get("liga")
+        )
+        c_tot = float(ctx_amp.get("corners_total") or 9.8)
+        if "UNDER" in mkt:
+            linea_c = float(s.get("linea_alt") or 9.5)
+            if c_tot >= linea_c + 0.85:
+                return {
+                    "estado": "CONTRADICCIÓN QUE REQUIERE REVISIÓN",
+                    "explicacion": (
+                        f"El modelo proyecta {c_tot:.1f} córners esperados, por encima de la línea {linea_c:g}; "
+                        f"{s.get('tipo')} contradice el volumen esperado."
+                    ),
+                }
+            if c_tot >= linea_c - 0.35:
+                return {
+                    "estado": "COHERENCIA PARCIAL",
+                    "explicacion": (
+                        f"Proyección de córners ({c_tot:.1f}) cercana al umbral {linea_c:g}; "
+                        "margen ajustado."
+                    ),
+                }
+            return {
+                "estado": "COHERENTE",
+                "explicacion": f"Proyección contenida de córners ({c_tot:.1f}) respalda {s.get('tipo')}.",
+            }
+        if "OVER" in mkt:
+            linea_c = float(s.get("linea_alt") or 9.5)
+            if c_tot <= linea_c - 0.85:
+                return {
+                    "estado": "CONTRADICCIÓN QUE REQUIERE REVISIÓN",
+                    "explicacion": (
+                        f"El modelo proyecta {c_tot:.1f} córners esperados, por debajo de la línea {linea_c:g}; "
+                        f"{s.get('tipo')} contradice el volumen esperado."
+                    ),
+                }
+            if c_tot <= linea_c + 0.35:
+                return {
+                    "estado": "COHERENCIA PARCIAL",
+                    "explicacion": (
+                        f"Proyección de córners ({c_tot:.1f}) cercana al umbral {linea_c:g}; "
+                        "margen ajustado."
+                    ),
+                }
+            return {
+                "estado": "COHERENTE",
+                "explicacion": f"Volumen proyectado de córners ({c_tot:.1f}) alineado con {s.get('tipo')}.",
+            }
+        return {
+            "estado": "COHERENTE",
+            "explicacion": f"Proyección de córners ({c_tot:.1f}) consistente con {s.get('tipo')}.",
+        }
+
+    if "TARJETA" in mkt or "ROJA" in mkt:
+        g_ref = a.get("g") or {}
+        ctx_amp = a.get("contexto_ampliado") or M.proyectar_contexto_ampliado(
+            proy, a.get("contexto_bzzoiro"), liga=g_ref.get("liga")
+        )
+        t_tot = float(ctx_amp.get("tarjetas_esperadas") or 4.2)
+        if "UNDER" in mkt:
+            linea_t = float(s.get("linea_alt") or 4.5)
+            if t_tot >= linea_t + 0.55:
+                return {
+                    "estado": "CONTRADICCIÓN QUE REQUIERE REVISIÓN",
+                    "explicacion": (
+                        f"El modelo proyecta {t_tot:.1f} tarjetas esperadas, por encima de la línea {linea_t:g}; "
+                        f"{s.get('tipo')} contradice el perfil disciplinario."
+                    ),
+                }
+            if t_tot >= linea_t - 0.25:
+                return {
+                    "estado": "COHERENCIA PARCIAL",
+                    "explicacion": f"Proyección disciplinaria ({t_tot:.1f} tarj.) cercana al umbral {linea_t:g}.",
+                }
+            return {
+                "estado": "COHERENTE",
+                "explicacion": f"Perfil disciplinario moderado ({t_tot:.1f} tarj.) respalda {s.get('tipo')}.",
+            }
+        if "OVER" in mkt:
+            linea_t = float(s.get("linea_alt") or 4.5)
+            if t_tot <= linea_t - 0.55:
+                return {
+                    "estado": "CONTRADICCIÓN QUE REQUIERE REVISIÓN",
+                    "explicacion": (
+                        f"El modelo proyecta {t_tot:.1f} tarjetas esperadas, por debajo de la línea {linea_t:g}; "
+                        f"{s.get('tipo')} contradice el perfil disciplinario."
+                    ),
+                }
+            if t_tot <= linea_t + 0.25:
+                return {
+                    "estado": "COHERENCIA PARCIAL",
+                    "explicacion": f"Proyección disciplinaria ({t_tot:.1f} tarj.) cercana al umbral {linea_t:g}.",
+                }
+            return {
+                "estado": "COHERENTE",
+                "explicacion": f"Perfil disciplinario intenso ({t_tot:.1f} tarj.) alineado con {s.get('tipo')}.",
+            }
+        return {
+            "estado": "COHERENTE",
+            "explicacion": f"Perfil disciplinario ({t_tot:.1f} tarj.) consistente con {s.get('tipo')}.",
+        }
+
     if "UNDER" in mkt:
         linea = float(s.get("linea_alt") or 2.5)
         if tot_f >= linea + 0.25:
@@ -664,6 +769,8 @@ def _umbral_prob_mercado(mercado: str, ev_real: float | None = None) -> float:
     """Umbral realista por mercado sin alterar el cálculo matemático de probabilidad ni EV."""
     mkt = str(mercado or "").upper()
     has_ev = ev_real is not None and float(ev_real) > 0.0
+    if "CÓRNERS" in mkt or "CORNERS" in mkt or "TARJETA" in mkt or "ROJA" in mkt:
+        return 0.62
     if mkt == "1X2":
         return 0.48 if has_ev else 0.52
     if "OVER 2.5" in mkt or "UNDER 2.5" in mkt or "AMBOS MARCAN" in mkt:
@@ -708,10 +815,12 @@ def _score_pick_duro(m: dict, analisis_previo: dict, memoria: dict | None = None
     alin = _alineacion_previa(m, analisis_previo)
 
     # Señal 2: Estabilidad Esc1 (temporada) vs Esc2 (últimos 5 partidos)
+    # No otorgar bono artificial de estabilidad a mercados sin escenario L5 independiente (Córners/Tarjetas)
     estab_bonus = 0.0
+    bkt_m = tipo_apuesta_bucket(m.get("mercado"))
     p1_v = m.get("p1")
     p2_v = m.get("p2")
-    if p1_v is not None and p2_v is not None:
+    if bkt_m not in ("CORNERS", "TARJETAS") and p1_v is not None and p2_v is not None:
         dif = abs(float(p1_v) - float(p2_v))
         if dif <= 0.05:
             estab_bonus = 0.04
@@ -901,9 +1010,9 @@ def seleccionar_pick_duro_partido(
         candidatos,
         key=lambda m: (
             0 if _estado_acierto_mercado(m.get("mercado"), mem_eff) != "CUARENTENA" else 1,
-            0 if _es_seleccion_valida_apuesta(m) else 1,
             -_score_pick_duro(m, analisis_previo, mem_eff),
             -(float(m.get("probabilidad") or 0.0)),
+            0 if _es_seleccion_valida_apuesta(m) else 1,
             -(float(m.get("ev_real") or -9.0)),
         ),
     )
@@ -917,9 +1026,9 @@ def seleccionar_pick_duro_partido(
         base,
         key=lambda m: (
             0 if _estado_acierto_mercado(m.get("mercado"), mem_eff) != "CUARENTENA" else 1,
-            0 if _es_seleccion_valida_apuesta(m) else 1,
             -_score_pick_duro(m, analisis_previo, mem_eff),
             -(float(m.get("probabilidad") or 0.0)),
+            0 if _es_seleccion_valida_apuesta(m) else 1,
         ),
     )
     for c_alt in pool_alts:
@@ -1017,6 +1126,33 @@ def _prioridad_mercado_partido(s_view: dict) -> tuple:
         -(float(s_view["ev_real"]) if s_view.get("ev_real") is not None else -99.0),
         -(float(s_view["probabilidad"]) if s_view.get("probabilidad") is not None else 0.0),
     )
+
+
+def _seleccionar_mejor_mercado(
+    mercados_eval: list[dict],
+    pick_duro: dict | None,
+    memoria_sistema: dict | None = None,
+) -> dict | None:
+    """Selecciona el mejor mercado respetando cuarentena V11 y piso de probabilidad >= 50%."""
+    if not mercados_eval:
+        return None
+    sanos = [
+        m for m in mercados_eval
+        if _es_candidata_pronostico(m)
+        and (m.get("coherencia") or {}).get("estado") != "CONTRADICCIÓN QUE REQUIERE REVISIÓN"
+        and _estado_acierto_mercado(m.get("mercado"), memoria_sistema) != "CUARENTENA"
+        and float(m.get("probabilidad") or 0.0) >= 0.50
+    ]
+    if sanos:
+        sanos_aut = [m for m in sanos if m.get("autorizado_operativamente")]
+        if sanos_aut:
+            return sanos_aut[0]
+        if isinstance(pick_duro, dict) and pick_duro.get("disponible"):
+            return pick_duro
+        return sanos[0]
+    if isinstance(pick_duro, dict) and pick_duro.get("disponible"):
+        return pick_duro
+    return mercados_eval[0]
 
 
 def _construir_combinada(
@@ -1867,7 +2003,7 @@ def construir_centro_pronosticos(
             },
         }
 
-        mejor = mercados_eval[0] if mercados_eval else None
+        mejor = _seleccionar_mejor_mercado(mercados_eval, pick_duro, mem_v9)
         estado_tarjeta = determinar_estado_tarjeta(mercados_eval, pick_duro)
         analisis_modal = _construir_analisis_modal(a, perfil, analisis_previo, mercados_eval, pick_duro, enriq)
         tarjetas_partidos.append({

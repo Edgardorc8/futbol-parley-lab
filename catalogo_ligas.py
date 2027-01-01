@@ -29,6 +29,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.60,
         "lg_away": 1.30,
         "avg_cards_liga": 3.85,
+        "avg_corners_liga": 10.40,
         "tier_minimo": "basico",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/23.png",
         "orden": 10,
@@ -49,6 +50,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.45,
         "lg_away": 1.12,
         "avg_cards_liga": 4.95,
+        "avg_corners_liga": 9.40,
         "tier_minimo": "basico",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/15.png",
         "orden": 20,
@@ -69,6 +71,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.46,
         "lg_away": 1.16,
         "avg_cards_liga": 4.45,
+        "avg_corners_liga": 9.50,
         "tier_minimo": "basico",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/12.png",
         "orden": 30,
@@ -90,6 +93,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.72,
         "lg_away": 1.36,
         "avg_cards_liga": 3.95,
+        "avg_corners_liga": 10.00,
         "tier_minimo": "pro",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/10.png",
         "orden": 40,
@@ -110,6 +114,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.50,
         "lg_away": 1.18,
         "avg_cards_liga": 4.05,
+        "avg_corners_liga": 9.50,
         "tier_minimo": "pro",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/9.png",
         "orden": 50,
@@ -130,6 +135,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.65,
         "lg_away": 1.25,
         "avg_cards_liga": 4.25,
+        "avg_corners_liga": 9.90,
         "tier_minimo": "pro",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/2.png",
         "orden": 1,
@@ -150,6 +156,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.58,
         "lg_away": 1.22,
         "avg_cards_liga": 4.45,
+        "avg_corners_liga": 9.80,
         "tier_minimo": "pro",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/2310.png",
         "orden": 2,
@@ -170,6 +177,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.52,
         "lg_away": 1.15,
         "avg_cards_liga": 5.15,
+        "avg_corners_liga": 9.80,
         "tier_minimo": "pro",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/14.png",
         "orden": 60,
@@ -190,6 +198,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.78,
         "lg_away": 1.38,
         "avg_cards_liga": 3.45,
+        "avg_corners_liga": 10.10,
         "tier_minimo": "pro",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/11.png",
         "orden": 70,
@@ -211,6 +220,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.48,
         "lg_away": 1.16,
         "avg_cards_liga": 4.15,
+        "avg_corners_liga": 10.70,
         "tier_minimo": "vip",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/24.png",
         "orden": 15,
@@ -231,6 +241,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.48,
         "lg_away": 1.05,
         "avg_cards_liga": 5.25,
+        "avg_corners_liga": 10.20,
         "tier_minimo": "vip",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/85.png",
         "orden": 90,
@@ -251,6 +262,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.56,
         "lg_away": 1.18,
         "avg_cards_liga": 4.70,
+        "avg_corners_liga": 9.80,
         "tier_minimo": "vip",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/22.png",
         "orden": 100,
@@ -271,6 +283,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.68,
         "lg_away": 1.24,
         "avg_cards_liga": 4.10,
+        "avg_corners_liga": 10.00,
         "tier_minimo": "vip",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/19.png",
         "orden": 110,
@@ -291,6 +304,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.55,
         "lg_away": 1.02,
         "avg_cards_liga": 5.65,
+        "avg_corners_liga": 9.90,
         "tier_minimo": "vip",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/13.png",
         "orden": 120,
@@ -311,6 +325,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.62,
         "lg_away": 1.26,
         "avg_cards_liga": 3.90,
+        "avg_corners_liga": 10.30,
         "tier_minimo": "vip",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/40.png",
         "orden": 18,
@@ -331,6 +346,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.55,
         "lg_away": 1.20,
         "avg_cards_liga": 4.85,
+        "avg_corners_liga": 9.50,
         "tier_minimo": "vip",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/80.png",
         "orden": 25,
@@ -351,6 +367,7 @@ CATALOGO_LIGAS: tuple[dict, ...] = (
         "lg_home": 1.55,
         "lg_away": 1.20,
         "avg_cards_liga": 4.00,
+        "avg_corners_liga": 9.60,
         "tier_minimo": "vip",
         "logo": "https://a.espncdn.com/i/leaguelogos/soccer/500/182.png",
         "orden": 55,
@@ -367,6 +384,14 @@ def media_tarjetas_liga(slug: str | None) -> float:
     if info and info.get("avg_cards_liga"):
         return float(info["avg_cards_liga"])
     return 4.20
+
+
+def media_corners_liga(slug: str | None) -> float:
+    """Devuelve la media histórica de córners totales por partido para una liga/copa."""
+    info = CATALOGO_POR_SLUG.get(str(slug or "").strip())
+    if info and info.get("avg_corners_liga"):
+        return float(info["avg_corners_liga"])
+    return 9.80
 
 
 def es_copa_eliminatoria(slug: str | None) -> bool:

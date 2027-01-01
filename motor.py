@@ -254,13 +254,16 @@ def proyectar_contexto_ampliado(proy: dict, ctx_bzz: dict | None = None, *, liga
     cal_a = float(proy.get("cal_a") or 1.15)
     liga_eff = str(liga or ctx.get("liga") or "").strip()
 
-    # 1. Córners esperados (NB2, r=6.5) anclados al volumen ofensivo proyectado y localía europea
-    c_h = max(2.6, min(8.2, 5.15 * (0.65 + 0.35 * (cal_h / 1.45))))
-    c_a = max(2.2, min(7.5, 4.45 * (0.65 + 0.35 * (cal_a / 1.18))))
+    # 1. Córners esperados (NB2 calibrado por media de liga, r=10.0) anclados al volumen ofensivo proyectado
+    media_c_lg = CL.media_corners_liga(liga_eff)
+    c_base_h = media_c_lg * 0.535
+    c_base_a = media_c_lg * 0.465
+    c_h = max(2.8, min(8.5, c_base_h * (0.72 + 0.28 * (cal_h / 1.45))))
+    c_a = max(2.4, min(7.8, c_base_a * (0.72 + 0.28 * (cal_a / 1.18))))
     c_tot = round(c_h + c_a, 2)
-    p_c_o85 = round(nb2_over(9, c_tot, r=6.5), 4)
-    p_c_o95 = round(nb2_over(10, c_tot, r=6.5), 4)
-    p_c_o105 = round(nb2_over(11, c_tot, r=6.5), 4)
+    p_c_o85 = round(nb2_over(9, c_tot, r=10.0), 4)
+    p_c_o95 = round(nb2_over(10, c_tot, r=10.0), 4)
+    p_c_o105 = round(nb2_over(11, c_tot, r=10.0), 4)
     m_c = matriz_dixon_coles(c_h, c_a, rho=0.0, max_g=16)
     pc_h = sum(m_c[i][j] for i in range(len(m_c)) for j in range(len(m_c)) if i > j)
     pc_d = sum(m_c[i][i] for i in range(len(m_c)))
@@ -1292,7 +1295,7 @@ def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None, 
                         p_esc1=pc_m,
                         p_esc2=pc_m,
                         prob_novig=pnv_c,
-                        w_mod=round(w_mod * 0.75, 4),
+                        w_mod=round(min(0.22, w_mod * 0.25), 4),
                         cot=cat.get(kc_s),
                         cot_obs=obs_map.get(kc_s),
                         bookmaker_ref=par_c.get("bookmaker_ref"),
@@ -1322,7 +1325,7 @@ def evaluar_partido(g, proy, catalogo_o_plano, n_muestra=10, *, obsoletas=None, 
                         p_esc1=pm_c1,
                         p_esc2=pm_c1,
                         prob_novig=nv_c1,
-                        w_mod=round(w_mod * 0.75, 4),
+                        w_mod=round(min(0.22, w_mod * 0.25), 4),
                         cot=cat.get(kc1),
                         cot_obs=obs_map.get(kc1),
                         bookmaker_ref=c_loc.get("bookmaker"),
