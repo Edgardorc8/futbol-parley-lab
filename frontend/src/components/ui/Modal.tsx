@@ -5,12 +5,13 @@ import { Button } from "./Button";
 export interface ModalProps {
   open: boolean;
   title: string;
+  wide?: boolean;
   onClose: () => void;
   footer?: ReactNode;
   children: ReactNode;
 }
 
-export function Modal({ open, title, onClose, footer, children }: ModalProps) {
+export function Modal({ open, title, wide = false, onClose, footer, children }: ModalProps) {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -27,7 +28,7 @@ export function Modal({ open, title, onClose, footer, children }: ModalProps) {
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
-        className="modal-panel"
+        className={`modal-panel ${wide ? "modal-panel-wide" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}

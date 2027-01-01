@@ -626,3 +626,128 @@ export interface ChatAskApiResponse {
   auditoria_doble_ia?: { activo?: boolean } | null;
   modelo_ia?: string;
 }
+
+export interface ReferralConfig {
+  reward_pct: number;
+  welcome_pct: number;
+  max_discount_pct: number;
+}
+
+export interface ReferralsMeResponse {
+  ok?: boolean;
+  referral_code?: string;
+  descuento_disponible_pct?: number;
+  aprobados?: number;
+  pendientes?: number;
+  config?: ReferralConfig;
+}
+
+export interface BillingPlanDetail {
+  code: string;
+  nombre: string;
+  precio_mensual_usd: number;
+  ai_monthly_limit: number;
+  max_tickets_diarios?: number;
+  features?: {
+    ligas_permitidas?: string[];
+  };
+  ligas_permitidas?: string[];
+  todas_las_ligas?: boolean;
+  activo?: boolean;
+}
+
+export interface BillingPlansApiResponse {
+  plans?: BillingPlanDetail[];
+  planes?: BillingPlanDetail[];
+  metodos_pago?: string[];
+}
+
+export interface UserPaymentRecord {
+  id: number;
+  plan_code: string;
+  monto_usd: number;
+  precio_base_usd?: number | null;
+  descuento_referidos_usd?: number;
+  metodo: string;
+  referencia: string;
+  comprobante_nota?: string;
+  dias_solicitados: number;
+  status: string;
+  rejection_reason?: string;
+  created_at?: string;
+}
+
+export interface AdminMetricsFull {
+  ok?: boolean;
+  usuarios?: {
+    activos?: number;
+    por_vencer_3d?: number;
+    pendientes?: number;
+    vencidos?: number;
+    suspendidos?: number;
+  };
+  pagos_pendientes?: number;
+  ingresos_usd_mes?: number;
+  ingresos_usd_total?: number;
+  consultas_ia_mes?: number;
+}
+
+export interface AdminPaymentRecord extends UserPaymentRecord {
+  user_id?: number;
+  user_email: string;
+  user_nombre: string;
+}
+
+export interface AdminUserRow {
+  id: number;
+  email: string;
+  nombre: string;
+  role: string;
+  status: string;
+  plan_code?: string;
+  expires_at?: string | null;
+  bankroll?: number;
+  ai_usado_mes?: number;
+  ai_monthly_limit?: number;
+  extra_ai_credits?: number;
+  total_tickets?: number;
+}
+
+export interface AdminReferralsResponse {
+  ok?: boolean;
+  config?: ReferralConfig;
+  total_aprobados?: number;
+  total_pendientes?: number;
+  descuentos_otorgados_usd?: number;
+}
+
+export interface AdminAuditLogRow {
+  id?: number;
+  accion: string;
+  admin_email?: string;
+  admin_user_id?: number;
+  target_email?: string;
+  target_user_id?: number | null;
+  created_at?: string;
+}
+
+export interface SystemErrorRow {
+  id: number;
+  fecha?: string;
+  origen: string;
+  severidad?: string;
+  codigo: string;
+  endpoint_o_vista?: string;
+  mensaje_tecnico: string;
+  ocurrencias: number;
+  ultima_vez_at?: string;
+  estado: string;
+  nota_resolucion?: string | null;
+}
+
+export interface AdminErrorsResponse {
+  ok?: boolean;
+  total?: number;
+  abiertos?: number;
+  errores?: SystemErrorRow[];
+}
