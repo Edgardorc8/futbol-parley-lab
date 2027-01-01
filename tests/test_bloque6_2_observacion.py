@@ -246,7 +246,7 @@ def test_19_20_22_23_migracion_persistencia_madurez_y_endpoints():
                 assert r.status_code == 200, f"{ep} falló: {r.status_code}"
             res_obs_api = client.get("/api/observacion/resumen").json()
             assert "SIN MUESTRA EVALUABLE — NO ES POSIBLE MEDIR LA CALIDAD PREDICTIVA" in str(res_obs_api.get("mensaje_estado") or "")
-            html = client.get("/").text
+            html = client.get("/legacy").text
             assert "Observación Operativa" in html
         finally:
             H.DB, H.BACKUPS = orig_db, orig_bkp

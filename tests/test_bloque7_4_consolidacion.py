@@ -79,7 +79,7 @@ def test_02_estados_tarjeta_coherentes_y_pick_duro_riesgo():
 def test_03_ui_consolida_modulos_sin_contradicciones():
     """Verifica UI limpia: secciones canónicas, Mejores Picks con 3 propuestas, sin 'Mejor señal' contradictoria."""
     client = TestClient(S.app)
-    html = client.get("/").text
+    html = client.get("/legacy").text
     for texto in (
         "Centro de Pronósticos",
         "Mejores Picks",

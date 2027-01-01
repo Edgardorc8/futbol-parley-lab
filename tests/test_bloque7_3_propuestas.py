@@ -234,7 +234,7 @@ def test_04_estadisticas_independientes_e_integracion_constructor():
             S._correr = lambda f, bankroll=None: S.CACHE["2026-11-24"]
             client = _auth_client()
 
-            html = client.get("/").text
+            html = client.get("/legacy").text
             for sec in ("Universo Analítico", "Liquidados", "Módulo CLV", "Observación Operativa", "COMBINADA 1", "COMBINADA 2", "PICK DURO"):
                 assert sec in html
 

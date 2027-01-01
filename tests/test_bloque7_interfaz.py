@@ -92,7 +92,7 @@ def _analisis_b7(con_autorizados: bool = True) -> dict:
 def test_01_pantalla_principal_navegacion_y_reglas_ui():
     """1, 17, 19, 20, 21 y 22. Valida la nueva UI, las 11 secciones, ausencia de cálculos financieros en JS y responsive."""
     client = TestClient(S.app)
-    r = client.get("/")
+    r = client.get("/legacy")
     assert r.status_code == 200
     html = r.text
     for seccion in (

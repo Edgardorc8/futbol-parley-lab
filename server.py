@@ -44,11 +44,13 @@ import referral_service as REF
 from app.api.v1.router import api_v1_router
 from app.core.errors import register_exception_handlers
 from app.core.middleware import RequestContextMiddleware
+from app.core.spa import register_spa_routes
 
-app = FastAPI(title="Fútbol Parley Lab V3")
+app = FastAPI(title="Fútbol Parley Lab V4")
 app.add_middleware(RequestContextMiddleware)
 register_exception_handlers(app)
 app.include_router(api_v1_router)
+register_spa_routes(app)
 
 
 def _uid_opcional_request(request: Request) -> int | None:
@@ -445,11 +447,6 @@ def refrescar_ciclo_multidia(
         resultados["verificacion_error"] = F._sanitizar_texto(e)
 
     return {"fechas": [str(f) for f in fechas], "resultados": resultados, "liquidados": liq}
-
-
-@app.get("/", response_class=HTMLResponse)
-def index():
-    return (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
 
 
 _CACHE_TTL_SEG = 360.0

@@ -5,14 +5,13 @@ import { toApiClientError } from "../../api/errors";
 import { apiRequest } from "../../api/httpClient";
 import { Input } from "../../components/ui/Input";
 import type { PickItem, PicksPage } from "../../types/api";
-import { todayIsoDate } from "../../utils/format";
 import { PickTable } from "../predictions/PickTable";
 import { useBetSlip } from "../tickets/BetSlipContext";
 
 export function BestPicksPage() {
   const navigate = useNavigate();
   const { addLeg, hasLeg } = useBetSlip();
-  const [fecha, setFecha] = useState(todayIsoDate());
+  const [fecha, setFecha] = useState("");
 
   const sp = new URLSearchParams({ limit: "50", solo_recomendados: "true" });
   if (fecha) {

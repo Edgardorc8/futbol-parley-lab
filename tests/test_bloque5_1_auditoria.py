@@ -316,7 +316,7 @@ def test_04_distincion_exposicion_proyectada_y_reservada_y_layout_css():
             assert p0["exposicion_proyectada"] == 2.80
             assert p0["cap_diario_restante"] == 5.0
 
-            html = client.get("/").text
+            html = client.get("/legacy").text
             assert "overflow-x:clip" in html
             assert "minmax(0, 1fr)" in html
             assert "Mi Boleta" in html

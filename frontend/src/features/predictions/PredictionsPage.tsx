@@ -6,7 +6,6 @@ import { apiRequest } from "../../api/httpClient";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import type { PickItem, PicksPage } from "../../types/api";
-import { todayIsoDate } from "../../utils/format";
 import { buildLegKey, useBetSlip } from "../tickets/BetSlipContext";
 import { TicketForm } from "../tickets/TicketForm";
 import { PickTable } from "./PickTable";
@@ -16,7 +15,7 @@ export function PredictionsPage() {
   const queryClient = useQueryClient();
   const { legs, combinedOdds, combinedProb, addLeg, removeLeg, clearLegs, hasLeg } = useBetSlip();
 
-  const [fecha, setFecha] = useState(todayIsoDate());
+  const [fecha, setFecha] = useState("");
   const [liga, setLiga] = useState("");
   const [soloRecomendados, setSoloRecomendados] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
