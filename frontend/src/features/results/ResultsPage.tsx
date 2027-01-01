@@ -1,109 +1,251 @@
-import { IconFlag } from "@tabler/icons-react";
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { IconBallFootball, IconCalendar, IconFlag } from "@tabler/icons-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useNavigate } from "react-router-dom";
 import { toApiClientError } from "../../api/errors";
 import { apiRequest } from "../../api/httpClient";
+import { Badge } from "../../components/ui/Badge";
 import { Banner } from "../../components/ui/Banner";
 import { Card } from "../../components/ui/Card";
-import { Input } from "../../components/ui/Input";
-import { Skeleton } from "../../components/ui/Skeleton";
-import { todayIsoDate } from "../../utils/format";
-
-interface ResultRow {
-  game_id?: string;
-  fecha?: string;
-  liga?: string;
-  partido?: string;
-  home?: string;
-  away?: string;
-  marcador?: string;
-  estado?: string;
-}
-
-interface ResultsResponse {
-  partidos?: ResultRow[];
-  resultados?: ResultRow[];
-}
+import { Skeleton, useMinimumSkeleton } from "../../components/ui/Skeleton";
+import type { RecentResultItem, ResultadosApiResponse } from "../../types/centro";
+import { CalendarCard } from "../navigation/CalendarCard";
+import { useWorkspace } from "../navigation/WorkspaceContext";
+import { FeaturedCard } from "../predictions/FeaturedCard";
+import { useBetSlip } from "../tickets/BetSlipContext";
+import { TicketForm } from "../tickets/TicketForm";
 
 export function ResultsPage() {
-  const [fecha, setFecha] = useState(todayIsoDate());
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const {
+    selectedDate,
+    setSelectedDate,
+    selectedLeague,
+    searchText,
+    getLeagueMeta,
+    centro,
+    cards,
+    calendarDays,
+  } = useWorkspace();
 
-  const query = useQuery<ResultsResponse>({
-    queryKey: ["results", fecha],
-    queryFn: ({ signal }) =>
-      apiRequest<ResultsResponse>(`/api/v1/resultados?fecha=${encodeURIComponent(fecha)}`, {
+  const {
+    legs,
+    combinedOdds,
+    combinedProb,
+    replaceLegs,
+    removeLeg,
+    clearLegs,
+  } = useBetSlip();
+
+  const query = useQuery<ResultadosApiResponse>({
+    queryKey: ["results", selectedDate, selectedLeague],
+    queryFn: ({ signal }) => {
+      const sp = new URLSearchParams({ fecha: selectedDate, dias: "5" });
+      if (selectedLeague !== "TODAS") {
+        sp.set("liga", selectedLeague);
+      }
+      return apiRequest<ResultadosApiResponse>(`/api/v1/resultados?${sp.toString()}`, {
         signal,
-      }),
+      });
+    },
     staleTime: 60_000,
   });
 
-  const rows = query.data?.partidos ?? query.data?.resultados ?? [];
+  const filteredResults = useMemo(() => {
+    const raw = query.data?.resultados ?? [];
+    const q = searchText.trim().toLowerCase();
+    if (!q) return raw;
+    return raw.filter((item) => {
+      const hay = `${item.home} ${item.away} ${item.liga_nombre || ""} ${item.fecha}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [query.data, searchText]);
+
+  const groupedByDate = useMemo(() => {
+    const map = new Map<string, RecentResultItem[]>();
+    for (const item of filteredResults) {
+      const key = item.fecha || selectedDate;
+      const list = map.get(key) ?? [];
+      list.push(item);
+      map.set(key, list);
+    }
+    return [...map.entries()];
+  }, [filteredResults, selectedDate]);
+
+  const showSkeleton = useMinimumSkeleton(query.isLoading);
+  const title =
+    selectedLeague === "TODAS"
+      ? "Resultados Recientes"
+      : `Resultados · ${getLeagueMeta(selectedLeague).nombre}`;
 
   return (
-    <div className="dashboard-primary">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Resultados</h1>
-          <p className="page-subtitle">Marcadores oficiales liquidados por jornada</p>
+    <div className="dashboard-grid">
+      <div className="dashboard-primary">
+        <div className="page-header">
+          <div>
+            <h1 className="page-title">{title}</h1>
+            <p className="page-subtitle mono">Hasta {selectedDate} (últimos 5 días)</p>
+          </div>
         </div>
-        <Input
-          id="results-fecha"
-          label="Fecha"
-          type="date"
-          value={fecha}
-          onChange={(e) => setFecha(e.target.value)}
-        />
+
+        {showSkeleton ? (
+          <Card padding="none">
+            <Skeleton rows={7} label="Cargando resultados recientes..." />
+          </Card>
+        ) : query.error ? (
+          <Banner
+            variant="danger"
+            codigo={toApiClientError(query.error).codigo}
+            mensaje={toApiClientError(query.error).mensaje}
+            accion={toApiClientError(query.error).accion}
+            onRetry={() => void query.refetch()}
+          />
+        ) : (
+          <Card padding="none">
+            <div className="card-header">
+              <h2 className="card-title">
+                <IconFlag size={16} stroke={2} aria-hidden="true" />
+                <span>Resultados Recientes ({filteredResults.length})</span>
+              </h2>
+              <Badge variant="success">Sincronizado</Badge>
+            </div>
+
+            {groupedByDate.length === 0 ? (
+              <div className="empty-state">
+                <IconFlag size={24} stroke={1.5} aria-hidden="true" />
+                <p>No hay partidos finalizados en los últimos días para esta selección.</p>
+              </div>
+            ) : (
+              <div>
+                {groupedByDate.map(([fecha, list]) => (
+                  <div key={fecha}>
+                    <div className="res-date-hdr">
+                      <IconCalendar size={16} stroke={1.5} aria-hidden="true" />
+                      <span>{fecha}</span>
+                    </div>
+                    {list.map((ev) => {
+                      const lgMeta = getLeagueMeta(ev.liga);
+                      const hasModel = Boolean(ev.picks_modelo && ev.picks_modelo.total > 0);
+                      return (
+                        <button
+                          key={`${ev.game_id}-${ev.fecha}`}
+                          type="button"
+                          className="res-row-btn"
+                          onClick={() =>
+                            navigate(
+                              `/partido/${encodeURIComponent(ev.game_id)}?fecha=${encodeURIComponent(ev.fecha)}`,
+                            )
+                          }
+                        >
+                          <span className="team-meta mono">{ev.hora || "FIN"}</span>
+
+                          <span
+                            className={`res-home ${ev.ganador === "home" ? "res-winner" : ""}`}
+                          >
+                            <span className="res-team-label">{ev.home}</span>
+                            {ev.home_logo ? (
+                              <img
+                                src={ev.home_logo}
+                                alt=""
+                                width={16}
+                                height={16}
+                                className="team-crest"
+                                loading="lazy"
+                                decoding="async"
+                              />
+                            ) : null}
+                          </span>
+
+                          <span className="res-score-col">
+                            <span className="ft-score-box">{ev.marcador}</span>
+                          </span>
+
+                          <span
+                            className={`res-away ${ev.ganador === "away" ? "res-winner" : ""}`}
+                          >
+                            {ev.away_logo ? (
+                              <img
+                                src={ev.away_logo}
+                                alt=""
+                                width={16}
+                                height={16}
+                                className="team-crest"
+                                loading="lazy"
+                                decoding="async"
+                              />
+                            ) : null}
+                            <span className="res-team-label">{ev.away}</span>
+                          </span>
+
+                          <span className="res-meta-col">
+                            {hasModel ? (
+                              <>
+                                <Badge variant="success">
+                                  {ev.picks_modelo?.ganadas ?? 0}G
+                                </Badge>
+                                <Badge variant="danger">
+                                  {ev.picks_modelo?.perdidas ?? 0}P
+                                </Badge>
+                              </>
+                            ) : (
+                              <span className="meta-inline team-meta mono">
+                                {lgMeta.logo ? (
+                                  <span className="lg-badge">
+                                    <img
+                                      src={lgMeta.logo}
+                                      alt={lgMeta.code}
+                                      width={16}
+                                      height={16}
+                                      loading="lazy"
+                                      decoding="async"
+                                    />
+                                  </span>
+                                ) : (
+                                  <IconBallFootball size={16} stroke={1.5} aria-hidden="true" />
+                                )}
+                                <span>{lgMeta.code}</span>
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        )}
       </div>
 
-      {query.isLoading ? (
-        <Card padding="none">
-          <Skeleton rows={6} label="Cargando resultados..." />
-        </Card>
-      ) : query.error ? (
-        <Banner
-          variant="danger"
-          codigo={toApiClientError(query.error).codigo}
-          mensaje={toApiClientError(query.error).mensaje}
-          accion={toApiClientError(query.error).accion}
-          onRetry={() => void query.refetch()}
+      <aside className="dashboard-aside" aria-label="Boleta, calendario y destacado">
+        <TicketForm
+          legs={legs}
+          combinedOdds={combinedOdds}
+          combinedProb={combinedProb}
+          onRemoveLeg={removeLeg}
+          onClearLegs={clearLegs}
+          onSaved={() => {
+            void queryClient.invalidateQueries({ queryKey: ["tickets"] });
+            void queryClient.invalidateQueries({ queryKey: ["centro-pronosticos", selectedDate] });
+          }}
         />
-      ) : rows.length === 0 ? (
-        <Card padding="none">
-          <div className="empty-state">
-            <IconFlag size={24} stroke={1.5} aria-hidden="true" />
-            <p>Sin partidos finalizados para esta fecha.</p>
-          </div>
-        </Card>
-      ) : (
-        <Card padding="none">
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Fecha</th>
-                  <th scope="col">Liga</th>
-                  <th scope="col">Partido</th>
-                  <th scope="col" className="col-num">
-                    Marcador
-                  </th>
-                  <th scope="col">Estado</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, idx) => (
-                  <tr key={r.game_id ?? idx}>
-                    <td className="mono">{r.fecha || fecha}</td>
-                    <td>{r.liga || "—"}</td>
-                    <td>{r.partido || `${r.home ?? ""} vs ${r.away ?? ""}`}</td>
-                    <td className="col-num">{r.marcador || "—"}</td>
-                    <td>{r.estado || "FINAL"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
+
+        <CalendarCard
+          selectedDate={selectedDate}
+          calendarDays={calendarDays}
+          onSelectDate={setSelectedDate}
+        />
+
+        <FeaturedCard
+          centro={centro}
+          cards={cards}
+          selectedDate={selectedDate}
+          selectedLeague={selectedLeague}
+          onLoadCombinada={replaceLegs}
+        />
+      </aside>
     </div>
   );
 }

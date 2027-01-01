@@ -1,163 +1,266 @@
-import { IconChartLine } from "@tabler/icons-react";
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { IconBallFootball, IconTrophy } from "@tabler/icons-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { toApiClientError } from "../../api/errors";
 import { apiRequest } from "../../api/httpClient";
 import { Banner } from "../../components/ui/Banner";
 import { Card } from "../../components/ui/Card";
-import { Skeleton } from "../../components/ui/Skeleton";
-
-interface StandingRow {
-  posicion?: number;
-  equipo: string;
-  logo?: string;
-  pj?: number;
-  g?: number;
-  e?: number;
-  p?: number;
-  gf?: number;
-  gc?: number;
-  dg?: number;
-  pts?: number;
-}
-
-interface StandingsResponse {
-  tabla?: StandingRow[];
-  clasificacion?: StandingRow[];
-}
-
-const LEAGUES = [
-  { slug: "eng.1", nombre: "Premier League" },
-  { slug: "esp.1", nombre: "LaLiga" },
-  { slug: "ita.1", nombre: "Serie A" },
-  { slug: "ger.1", nombre: "Bundesliga" },
-  { slug: "fra.1", nombre: "Ligue 1" },
-  { slug: "por.1", nombre: "Liga Portugal" },
-  { slug: "eng.2", nombre: "Championship" },
-];
+import { Skeleton, useMinimumSkeleton } from "../../components/ui/Skeleton";
+import type { StandingsApiResponse } from "../../types/centro";
+import { CalendarCard } from "../navigation/CalendarCard";
+import { useWorkspace } from "../navigation/WorkspaceContext";
+import { FeaturedCard } from "../predictions/FeaturedCard";
+import { useBetSlip } from "../tickets/BetSlipContext";
+import { TicketForm } from "../tickets/TicketForm";
 
 export function StandingsPage() {
-  const [slug, setSlug] = useState("eng.1");
+  const queryClient = useQueryClient();
+  const {
+    selectedDate,
+    setSelectedDate,
+    selectedLeague,
+    setSelectedLeague,
+    leagues,
+    getLeagueMeta,
+    centro,
+    cards,
+    calendarDays,
+  } = useWorkspace();
 
-  const query = useQuery<StandingsResponse>({
-    queryKey: ["standings", slug],
+  const {
+    legs,
+    combinedOdds,
+    combinedProb,
+    replaceLegs,
+    removeLeg,
+    clearLegs,
+  } = useBetSlip();
+
+  const activeSlug = useMemo(() => {
+    if (selectedLeague !== "TODAS") return selectedLeague;
+    if (cards[0]?.liga) return cards[0].liga;
+    if (leagues[0]?.slug) return leagues[0].slug;
+    return "eng.1";
+  }, [selectedLeague, cards, leagues]);
+
+  const activeMeta = getLeagueMeta(activeSlug);
+
+  const query = useQuery<StandingsApiResponse>({
+    queryKey: ["standings", activeSlug],
     queryFn: ({ signal }) =>
-      apiRequest<StandingsResponse>(`/api/v1/liga/${encodeURIComponent(slug)}/clasificacion`, {
-        signal,
-      }),
+      apiRequest<StandingsApiResponse>(
+        `/api/v1/liga/${encodeURIComponent(activeSlug)}/clasificacion`,
+        { signal },
+      ),
+    enabled: Boolean(activeSlug),
     staleTime: 60_000,
   });
 
   const rows = query.data?.tabla ?? query.data?.clasificacion ?? [];
+  const showSkeleton = useMinimumSkeleton(query.isLoading);
+  const leagueTitle = query.data?.liga_nombre || activeMeta.nombre;
 
   return (
-    <div className="dashboard-primary">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Clasificación</h1>
-          <p className="page-subtitle">Tabla general actualizada por competición</p>
+    <div className="dashboard-grid">
+      <div className="dashboard-primary">
+        <div className="page-header">
+          <div>
+            <h1 className="page-title">Clasificación</h1>
+            <p className="page-subtitle">Tabla general oficial por competición</p>
+          </div>
         </div>
-        <div className="field">
-          <label className="field-label" htmlFor="standings-league">
-            Competición
-          </label>
-          <select
-            id="standings-league"
-            className="select"
-            value={slug}
-            onChange={(e) => setSlug(e.target.value)}
-          >
-            {LEAGUES.map((lg) => (
-              <option key={lg.slug} value={lg.slug}>
-                {lg.nombre}
-              </option>
+
+        {leagues.length > 0 ? (
+          <div className="mkt-bar" role="tablist" aria-label="Seleccionar competición">
+            {leagues.map((lg) => (
+              <button
+                key={lg.slug}
+                type="button"
+                role="tab"
+                aria-selected={activeSlug === lg.slug}
+                className={`mkt-tab ${activeSlug === lg.slug ? "is-active" : ""}`}
+                onClick={() => setSelectedLeague(lg.slug)}
+              >
+                {lg.logo ? (
+                  <span className="lg-badge">
+                    <img
+                      src={lg.logo}
+                      alt={lg.code}
+                      width={16}
+                      height={16}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </span>
+                ) : (
+                  <IconBallFootball size={16} stroke={1.5} aria-hidden="true" />
+                )}
+                <span>{lg.nombre}</span>
+              </button>
             ))}
-          </select>
-        </div>
+          </div>
+        ) : null}
+
+        {showSkeleton ? (
+          <Card padding="none">
+            <Skeleton rows={8} label="Cargando clasificación..." />
+          </Card>
+        ) : query.error ? (
+          <Banner
+            variant="danger"
+            codigo={toApiClientError(query.error).codigo}
+            mensaje={toApiClientError(query.error).mensaje}
+            accion={toApiClientError(query.error).accion}
+            onRetry={() => void query.refetch()}
+          />
+        ) : (
+          <Card padding="none">
+            <div className="card-header">
+              <h2 className="card-title">
+                {activeMeta.logo ? (
+                  <span className="lg-badge">
+                    <img
+                      src={activeMeta.logo}
+                      alt={activeMeta.code}
+                      width={16}
+                      height={16}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </span>
+                ) : (
+                  <IconTrophy size={16} stroke={2} aria-hidden="true" />
+                )}
+                <span>Tabla General — {leagueTitle}</span>
+              </h2>
+              <span className="team-meta mono">{rows.length} equipos</span>
+            </div>
+
+            {rows.length === 0 ? (
+              <div className="empty-state">
+                <IconTrophy size={24} stroke={1.5} aria-hidden="true" />
+                <p>Clasificación no disponible para esta competición.</p>
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">#</th>
+                      <th scope="col">Equipo</th>
+                      <th scope="col" className="col-num">
+                        PTS
+                      </th>
+                      <th scope="col" className="col-num">
+                        PJ
+                      </th>
+                      <th scope="col" className="col-num">
+                        G
+                      </th>
+                      <th scope="col" className="col-num">
+                        E
+                      </th>
+                      <th scope="col" className="col-num">
+                        P
+                      </th>
+                      <th scope="col" className="col-num">
+                        GF
+                      </th>
+                      <th scope="col" className="col-num">
+                        GC
+                      </th>
+                      <th scope="col" className="col-num">
+                        +/-
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row, idx) => {
+                      const pos = row.pos ?? idx + 1;
+                      const posCls =
+                        pos <= 4
+                          ? "pos-badge pos-badge-top4"
+                          : pos <= 8
+                            ? "pos-badge pos-badge-eur"
+                            : pos >= rows.length - 2 && rows.length >= 16
+                              ? "pos-badge pos-badge-rel"
+                              : "pos-badge";
+                      const dg = row.dg ?? 0;
+                      const dgCls =
+                        dg > 0
+                          ? "col-num mono text-positive"
+                          : dg < 0
+                            ? "col-num mono text-negative"
+                            : "col-num mono team-meta";
+                      return (
+                        <tr key={`${row.team_id ?? row.equipo}-${pos}`}>
+                          <td>
+                            <span className={posCls}>{pos}</span>
+                          </td>
+                          <td>
+                            <span className="standing-team-cell">
+                              {row.logo ? (
+                                <img
+                                  src={row.logo}
+                                  alt=""
+                                  width={16}
+                                  height={16}
+                                  className="team-crest"
+                                  loading="lazy"
+                                  decoding="async"
+                                />
+                              ) : null}
+                              <span>{row.equipo}</span>
+                            </span>
+                          </td>
+                          <td className="col-num mono">
+                            <strong>{row.pts}</strong>
+                          </td>
+                          <td className="col-num mono">{row.pj}</td>
+                          <td className="col-num mono">{row.g}</td>
+                          <td className="col-num mono">{row.e}</td>
+                          <td className="col-num mono">{row.p}</td>
+                          <td className="col-num mono">{row.gf}</td>
+                          <td className="col-num mono">{row.gc}</td>
+                          <td className={dgCls}>{dg > 0 ? `+${dg}` : String(dg)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        )}
       </div>
 
-      {query.isLoading ? (
-        <Card padding="none">
-          <Skeleton rows={8} label="Cargando clasificación..." />
-        </Card>
-      ) : query.error ? (
-        <Banner
-          variant="danger"
-          codigo={toApiClientError(query.error).codigo}
-          mensaje={toApiClientError(query.error).mensaje}
-          accion={toApiClientError(query.error).accion}
-          onRetry={() => void query.refetch()}
+      <aside className="dashboard-aside" aria-label="Boleta, calendario y destacado">
+        <TicketForm
+          legs={legs}
+          combinedOdds={combinedOdds}
+          combinedProb={combinedProb}
+          onRemoveLeg={removeLeg}
+          onClearLegs={clearLegs}
+          onSaved={() => {
+            void queryClient.invalidateQueries({ queryKey: ["tickets"] });
+            void queryClient.invalidateQueries({ queryKey: ["centro-pronosticos", selectedDate] });
+          }}
         />
-      ) : rows.length === 0 ? (
-        <Card padding="none">
-          <div className="empty-state">
-            <IconChartLine size={24} stroke={1.5} aria-hidden="true" />
-            <p>No hay tabla disponible para esta competición.</p>
-          </div>
-        </Card>
-      ) : (
-        <Card padding="none">
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col" className="col-num">
-                    #
-                  </th>
-                  <th scope="col">Equipo</th>
-                  <th scope="col" className="col-num">
-                    PJ
-                  </th>
-                  <th scope="col" className="col-num">
-                    G
-                  </th>
-                  <th scope="col" className="col-num">
-                    E
-                  </th>
-                  <th scope="col" className="col-num">
-                    P
-                  </th>
-                  <th scope="col" className="col-num">
-                    DG
-                  </th>
-                  <th scope="col" className="col-num">
-                    PTS
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row, idx) => (
-                  <tr key={`${row.equipo}-${idx}`}>
-                    <td className="col-num">{row.posicion ?? idx + 1}</td>
-                    <td>
-                      <span className="app-topbar-actions">
-                        {row.logo ? (
-                          <img
-                            src={row.logo}
-                            alt=""
-                            className="logo-img"
-                            loading="lazy"
-                            decoding="async"
-                            width={20}
-                            height={20}
-                          />
-                        ) : null}
-                        <span>{row.equipo}</span>
-                      </span>
-                    </td>
-                    <td className="col-num">{row.pj ?? "—"}</td>
-                    <td className="col-num">{row.g ?? "—"}</td>
-                    <td className="col-num">{row.e ?? "—"}</td>
-                    <td className="col-num">{row.p ?? "—"}</td>
-                    <td className="col-num">{row.dg ?? "—"}</td>
-                    <td className="col-num">{row.pts ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
+
+        <CalendarCard
+          selectedDate={selectedDate}
+          calendarDays={calendarDays}
+          onSelectDate={setSelectedDate}
+        />
+
+        <FeaturedCard
+          centro={centro}
+          cards={cards}
+          selectedDate={selectedDate}
+          selectedLeague={selectedLeague}
+          onLoadCombinada={replaceLegs}
+        />
+      </aside>
     </div>
   );
 }

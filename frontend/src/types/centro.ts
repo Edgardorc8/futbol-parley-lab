@@ -380,3 +380,151 @@ export interface CalendarDateInfo {
 export interface HistorialResumenResponse {
   por_fecha?: Record<string, CalendarDateInfo>;
 }
+
+export interface StandingsApiResponse {
+  liga?: string;
+  liga_nombre?: string;
+  tabla?: LeagueStandingRow[];
+  clasificacion?: LeagueStandingRow[];
+}
+
+export interface RecentResultItem {
+  game_id: string;
+  fecha: string;
+  hora?: string;
+  liga: string;
+  liga_nombre?: string;
+  home: string;
+  home_abbr?: string;
+  home_logo?: string;
+  away: string;
+  away_abbr?: string;
+  away_logo?: string;
+  home_score?: number;
+  away_score?: number;
+  marcador: string;
+  ganador?: "home" | "away" | "draw" | string;
+  picks_modelo?: {
+    total: number;
+    ganadas: number;
+    perdidas: number;
+  };
+}
+
+export interface ResultadosApiResponse {
+  fecha_ref?: string;
+  liga?: string;
+  total?: number;
+  resultados?: RecentResultItem[];
+}
+
+export interface AgentePickRow {
+  id?: number;
+  fecha: string;
+  game_id?: string;
+  liga?: string;
+  partido: string;
+  home_nombre?: string;
+  away_nombre?: string;
+  mercado: string;
+  seleccion: string;
+  cuota?: number | null;
+  probabilidad?: number | null;
+  rol?: string;
+  consenso_estado?: string;
+  marcador?: string;
+  resultado?: string;
+  beneficio_u?: number;
+}
+
+export interface AgenteStatsBlock {
+  total?: number;
+  ganadas?: number;
+  perdidas?: number;
+  pendientes?: number;
+  acierto_pct?: number | null;
+  roi_pct?: number | null;
+  beneficio_u?: number;
+}
+
+export interface AgenteFechaResumen {
+  fecha: string;
+  total: number;
+  ganadas: number;
+  perdidas: number;
+  pendientes: number;
+}
+
+export interface AgenteResumen {
+  fecha_hoy?: string;
+  global?: AgenteStatsBlock;
+  consenso?: AgenteStatsBlock;
+  picks_recientes?: AgentePickRow[];
+  fechas_disponibles?: AgenteFechaResumen[];
+}
+
+export interface HistorialPickRow {
+  id?: number;
+  fecha: string;
+  game_id?: string;
+  liga?: string;
+  partido: string;
+  home_nombre?: string;
+  away_nombre?: string;
+  mercado: string;
+  mercado_canonico?: string;
+  seleccion: string;
+  prob_real?: number | null;
+  prob_modelo?: number | null;
+  prob?: number | null;
+  cuota_tomada?: number | null;
+  cuota?: number | null;
+  marcador?: string;
+  resultado?: string;
+}
+
+export interface HistorialMercadoPerf {
+  mercado: string;
+  ganadas?: number;
+  perdidas?: number;
+  pendientes?: number;
+  acierto?: number | null;
+  roi?: number | null;
+  beneficio_u?: number | null;
+}
+
+export interface TicketsResumen {
+  total?: number;
+  ganadas?: number;
+  perdidas?: number;
+  pendientes?: number;
+  tasa_acierto?: number | null;
+  con_monto?: number;
+  beneficio?: number;
+  tickets?: TicketItem[];
+}
+
+export interface HistorialCompletoResponse {
+  ganadas?: number;
+  perdidas?: number;
+  pendientes?: number;
+  acierto?: number | null;
+  universo_analitico?: {
+    ganadas?: number;
+    perdidas?: number;
+    pendientes?: number;
+    acierto?: number | null;
+  };
+  por_fecha?: Record<string, CalendarDateInfo>;
+  por_mercado?: HistorialMercadoPerf[];
+  picks?: HistorialPickRow[];
+  tickets_resumen?: TicketsResumen;
+  agente_resumen?: AgenteResumen | null;
+}
+
+export interface HistorialAgenteFechaResponse {
+  ok?: boolean;
+  fecha: string;
+  resumen?: AgenteStatsBlock;
+  picks?: AgentePickRow[];
+}

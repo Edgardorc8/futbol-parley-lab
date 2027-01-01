@@ -1447,6 +1447,196 @@
   color: var(--bg-base);
 }
 
+.pos-badge-rel {
+  background: var(--danger);
+  color: #FFFFFF;
+}
+
+/* Parte C — Resultados Recientes y Historial Unificado */
+.res-date-hdr {
+  padding: var(--space-2) var(--space-4);
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 12px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+
+.res-row-btn {
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  padding: var(--space-2) var(--space-4);
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 72px minmax(0, 1fr) 110px;
+  gap: var(--space-2);
+  align-items: center;
+  cursor: pointer;
+  text-align: left;
+  min-height: 44px;
+}
+
+.res-row-btn:hover {
+  background: var(--bg-elevated);
+}
+
+.res-row-btn:last-child {
+  border-bottom: none;
+}
+
+.res-home {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.res-away {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.res-team-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.res-winner {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.res-score-col {
+  display: flex;
+  justify-content: center;
+}
+
+.res-meta-col {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+@media (max-width: 768px) {
+  .res-row-btn {
+    grid-template-columns: 44px minmax(0, 1fr) 58px minmax(0, 1fr);
+  }
+
+  .res-meta-col {
+    display: none;
+  }
+}
+
+.ticket-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.ticket-progress {
+  width: 100%;
+  height: 6px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  appearance: none;
+}
+
+.ticket-progress::-webkit-progress-bar {
+  background: var(--bg-elevated);
+  border-radius: var(--radius-pill);
+}
+
+.ticket-progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+}
+
+.ticket-progress-ok::-webkit-progress-value {
+  background: var(--success);
+}
+
+.ticket-progress-bad::-webkit-progress-value {
+  background: var(--danger);
+}
+
+.ticket-progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+}
+
+.ticket-progress-ok::-moz-progress-bar {
+  background: var(--success);
+}
+
+.ticket-progress-bad::-moz-progress-bar {
+  background: var(--danger);
+}
+
+.hist-details {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  padding: var(--space-3);
+}
+
+.hist-summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  list-style: none;
+}
+
+.hist-summary::-webkit-details-marker {
+  display: none;
+}
+
+.hist-details-body {
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-2);
+}
+
+.ticket-card-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: var(--space-1);
+}
+
+.date-input-compact {
+  width: 146px;
+  height: 32px;
+  padding: 0 var(--space-2);
+  font-size: 12px;
+}
+
+.kpi-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: var(--space-1);
+}
+
 .hl-team {
   background: var(--accent-tint);
 }
