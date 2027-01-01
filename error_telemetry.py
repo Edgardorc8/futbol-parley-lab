@@ -38,6 +38,23 @@ _PATRONES_SECRETOS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\b(sk-or-v1-[A-Za-z0-9_\-]{12,}|sk-[A-Za-z0-9_\-]{16,}|AIza[0-9A-Za-z_\-]{20,}|gsk_[A-Za-z0-9_\-]{16,}|csk-[A-Za-z0-9_\-]{16,})\b"), "[KEY_REDACTED]"),
 ]
 
+_RE_EXTENSION_NAVEGADOR = re.compile(
+    r"(?i)\b(?:chrome|moz|safari|safari-web|edge|ms-browser)-extension://"
+)
+
+
+def es_error_extension_navegador(stack: object = "", contexto: dict | None = None, mensaje: object = "") -> bool:
+    """Detecta ruido inyectado por extensiones de navegador de terceros (ej. chrome-extension://...)."""
+    if _RE_EXTENSION_NAVEGADOR.search(str(stack or "")):
+        return True
+    if _RE_EXTENSION_NAVEGADOR.search(str(mensaje or "")):
+        return True
+    if isinstance(contexto, dict):
+        for k in ("archivo", "source", "filename", "url"):
+            if _RE_EXTENSION_NAVEGADOR.search(str(contexto.get(k) or "")):
+                return True
+    return False
+
 
 def sanitizar_texto(valor: object, max_len: int = 1200) -> str:
     txt = str(valor or "").strip()
@@ -158,6 +175,8 @@ def registrar_error(
         ori = str(origen or "backend").strip().lower()
         if ori not in ("backend", "frontend", "worker"):
             ori = "backend"
+        if ori == "frontend" and es_error_extension_navegador(stack=stack, contexto=contexto, mensaje=mensaje_tecnico):
+            return None
         sev = str(severidad or "ERROR").strip().upper()
         if sev not in ("ERROR", "WARN", "CRITICAL"):
             sev = "ERROR"

@@ -1039,8 +1039,16 @@
       return raw;
     }
 
+    function _esErrorExtensionNavegador(archivo, stack, msg) {
+      const rx = /(?:chrome|moz|safari|safari-web|edge|ms-browser)-extension:\/\//i;
+      return rx.test(String(archivo || "")) || rx.test(String(stack || "")) || rx.test(String(msg || ""));
+    }
+
     window.addEventListener("error", (ev) => {
       if (!ev) return;
+      const stk = String(ev.error?.stack || "");
+      const msg = String(ev.error?.message || ev.message || "");
+      if (_esErrorExtensionNavegador(ev.filename || "", stk, msg)) return;
       reportarErrorInterno("JS_WINDOW_ERROR", ev.error || ev.message || "Error de script", {
         archivo: ev.filename || "",
         linea: ev.lineno || 0,
@@ -1050,6 +1058,9 @@
 
     window.addEventListener("unhandledrejection", (ev) => {
       const rsn = ev?.reason;
+      const stk = String(rsn?.stack || "");
+      const msg = String(rsn?.message || (typeof rsn === "string" ? rsn : "") || "");
+      if (_esErrorExtensionNavegador("", stk, msg)) return;
       reportarErrorInterno("JS_UNHANDLED_REJECTION", rsn || "Promesa rechazada sin manejar", {});
     });
 
@@ -1316,7 +1327,10 @@
           $("srv-estado").textContent = "● RECONECTANDO";
           mostrarBanner("alert-warn", mensajeAmigableError(err, "No pudimos actualizar los datos en este momento. Intenta de nuevo en unos segundos.", "CARGAR_TODO_ERROR"));
         } else {
-          reportarErrorInterno("CARGAR_TODO_BG_ERROR", err, { silencioso: true, severidad: "WARN" });
+          const msgBg = String(err?.message || err || "");
+          if (!/sesi[oó]n expir|iniciar sesi[oó]n|401/i.test(msgBg)) {
+            reportarErrorInterno("CARGAR_TODO_BG_ERROR", err, { silencioso: true, severidad: "WARN" });
+          }
         }
       } finally {
         BUSY = false;

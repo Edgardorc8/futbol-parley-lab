@@ -39,6 +39,26 @@ _RE_AH_LINE = re.compile(r"^H[áa]ndicap\s+([+-]?\d+(?:\.\d+)?)$", re.IGNORECASE
 _MIGRATED_PATHS: set[str] = set()
 _MIGRATION_LOCK = threading.Lock()
 _ACTIVE_CONNECTIONS: int = 0
+_ULTIMO_SNAPSHOT_CLV: dict[tuple[str, str, str, str, float, str], tuple[float, str, str]] = {}
+_ULTIMO_SNAPSHOT_JUEGOS_CARGADOS: set[tuple[str, str]] = set()
+_ULTIMO_SNAPSHOT_LOCK = threading.Lock()
+
+
+def limpiar_cache_snapshots_clv() -> None:
+    """Limpia la caché en memoria de deduplicación de odds_snapshots (útil en tests y tras purgas)."""
+    with _ULTIMO_SNAPSHOT_LOCK:
+        _ULTIMO_SNAPSHOT_CLV.clear()
+        _ULTIMO_SNAPSHOT_JUEGOS_CARGADOS.clear()
+
+
+def _clave_mercado_cuarentena(mercado: str | None) -> str:
+    """Normaliza un nombre de mercado al formato canónico UPPER usado en por_mercado_global."""
+    u = str(mercado or "").strip().upper()
+    u = u.replace("TOTAL MÁS ", "TOTAL OVER ").replace("TOTAL MAS ", "TOTAL OVER ")
+    u = u.replace("TOTAL MENOS ", "TOTAL UNDER ")
+    u = u.replace("CÓRNERS MÁS ", "CÓRNERS OVER ").replace("CORNERS MAS ", "CÓRNERS OVER ")
+    u = u.replace("CÓRNERS MENOS ", "CÓRNERS UNDER ").replace("CORNERS MENOS ", "CÓRNERS UNDER ")
+    return u
 
 
 class _ManagedConnection(sqlite3.Connection):
@@ -147,6 +167,7 @@ def evaluar_elegibilidad_pick(
     cuota_directa: bool | None = None,
     cuota_sintetica: bool | None = None,
     cuota_obsoleta: bool | None = None,
+    mercados_cuarentena: set[str] | frozenset[str] | None = None,
 ) -> dict:
     """Clasifica una selección en OBSERVADO, RECOMENDADO o RECHAZADO sin inventar cuotas ni autorizaciones."""
     est = str(estado or "").strip()
@@ -183,6 +204,11 @@ def evaluar_elegibilidad_pick(
     # Si el motor en bloques futuros entrega decisión explícita, respetarla siempre que haya cuota ejecutable
     if autorizado_motor is not None:
         if autorizado_motor and verificable and not M.bloqueado(est):
+            if mercados_cuarentena and _clave_mercado_cuarentena(mercado_canonico) in mercados_cuarentena:
+                return dict(
+                    is_legacy=0, cuota_es_real=1, cuota_ejecutable=cuota_ejec, ev_real=ev_real,
+                    categoria="RECHAZADO", es_recomendado=0, motivo_rechazo="MERCADO_EN_CUARENTENA",
+                )
             return dict(
                 is_legacy=0, cuota_es_real=1, cuota_ejecutable=cuota_ejec, ev_real=ev_real,
                 categoria="RECOMENDADO", es_recomendado=1, motivo_rechazo=None,
@@ -255,6 +281,12 @@ def evaluar_elegibilidad_pick(
         return dict(
             is_legacy=0, cuota_es_real=1, cuota_ejecutable=cuota_ejec, ev_real=ev_real,
             categoria="RECHAZADO", es_recomendado=0, motivo_rechazo="MERCADO_SOLO_ANALITICO",
+        )
+
+    if mercados_cuarentena and _clave_mercado_cuarentena(mercado_canonico) in mercados_cuarentena:
+        return dict(
+            is_legacy=0, cuota_es_real=1, cuota_ejecutable=cuota_ejec, ev_real=ev_real,
+            categoria="RECHAZADO", es_recomendado=0, motivo_rechazo="MERCADO_EN_CUARENTENA",
         )
 
     return dict(
@@ -1526,6 +1558,16 @@ def registrar_jornada(fecha, partidos) -> dict:
     # Plan V12: respetar partidos ya congelados en predicciones_congeladas (T-30m) para jamás sobreescribir predicciones selladas
     congelados_ids = ids_partidos_congelados(f_str)
 
+    # Plan Sprint 1: blindar es_recomendado contra mercados en CUARENTENA histórica (n >= 25 y acierto < 58%)
+    mercados_cuarentena: set[str] = set()
+    try:
+        mem_c = construir_memoria_sistema(f_str, usar_cache=True)
+        for mk_k, st_m in (mem_c.get("por_mercado_global") or {}).items():
+            if str(st_m.get("estado_acierto") or "") == "CUARENTENA":
+                mercados_cuarentena.add(_clave_mercado_cuarentena(mk_k))
+    except Exception:
+        mercados_cuarentena = set()
+
     for a in partidos:
         g = a["g"]
         gid_s = str(g.get("id") or "")
@@ -1563,6 +1605,7 @@ def registrar_jornada(fecha, partidos) -> dict:
                 cuota_directa=c_dir,
                 cuota_sintetica=c_sint,
                 cuota_obsoleta=c_obs,
+                mercados_cuarentena=mercados_cuarentena,
             )
             tp_fin = tp_c or ("DIRECTA" if ev_info["cuota_ejecutable"] is not None else ("SINTETICA" if c_sint else "ESTIMADA"))
             es_dir_i = 1 if (ev_info["cuota_ejecutable"] is not None) else 0
@@ -1786,8 +1829,111 @@ def registrar_jornada(fecha, partidos) -> dict:
 
 
 
+def _parse_iso_utc_seguro(valor: str | None) -> dt.datetime | None:
+    if not valor:
+        return None
+    try:
+        s = str(valor).strip().replace("Z", "+00:00")
+        d = dt.datetime.fromisoformat(s)
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=dt.timezone.utc)
+        return d.astimezone(dt.timezone.utc)
+    except Exception:
+        return None
+
+
+def _debe_guardar_snapshot_clv(
+    prev: tuple[float, str, str] | None,
+    cuota_nueva: float,
+    est_mkt: str,
+    cap_u: str,
+    ini_utc: str | None,
+) -> bool:
+    """Decide si un snapshot aporta señal real (apertura, cambio >= 0.01, transición de estado, hito 3h o cierre T-35m)."""
+    if prev is None:
+        return True
+    prev_cuota, prev_est, prev_ts = prev
+    if abs(float(cuota_nueva) - float(prev_cuota)) >= 0.01:
+        return True
+    if str(est_mkt) != str(prev_est):
+        return True
+    dt_cap = _parse_iso_utc_seguro(cap_u)
+    dt_prev = _parse_iso_utc_seguro(prev_ts)
+    if dt_cap is None or dt_prev is None:
+        return True
+    delta_seg = (dt_cap - dt_prev).total_seconds()
+    if delta_seg < 0:
+        return True
+    if delta_seg >= 10800.0:  # Hito cada 3 horas
+        return True
+    # Ventana de cierre prepartido (T-35m hasta inicio): permitir refresco cada 10 min para exactitud CLV
+    dt_ini = _parse_iso_utc_seguro(ini_utc)
+    if dt_ini is not None and str(est_mkt) == "PREPARTIDO":
+        seg_al_inicio = (dt_ini - dt_cap).total_seconds()
+        if 0.0 <= seg_al_inicio <= 2100.0 and delta_seg >= 600.0:
+            return True
+    return False
+
+
+def _cargar_ultimos_snapshots_juegos(c, db_scope: str, gids_faltantes: list[str]) -> None:
+    """Carga perezosamente el último snapshot guardado por mercado/selección/bookmaker para deduplicación."""
+    if not gids_faltantes:
+        return
+    ph = ",".join("?" for _ in gids_faltantes)
+    if getattr(c, "is_postgres", False):
+        rows = c.execute(
+            f"""SELECT DISTINCT ON (game_id, mercado, seleccion, COALESCE(linea, -999.0), bookmaker)
+                       game_id, mercado, seleccion, COALESCE(linea, -999.0) AS ln_k,
+                       bookmaker, cuota, estado_mercado, captured_at_utc
+                FROM odds_snapshots
+                WHERE game_id IN ({ph}) AND mercado IS NOT NULL
+                ORDER BY game_id, mercado, seleccion, COALESCE(linea, -999.0), bookmaker, captured_at_utc DESC""",
+            tuple(gids_faltantes),
+        ).fetchall()
+    else:
+        rows = c.execute(
+            f"""SELECT o.game_id, o.mercado, o.seleccion, COALESCE(o.linea, -999.0) AS ln_k,
+                       o.bookmaker, o.cuota, o.estado_mercado, o.captured_at_utc
+                FROM odds_snapshots o
+                INNER JOIN (
+                    SELECT game_id, mercado, seleccion, COALESCE(linea, -999.0) AS ln_k,
+                           bookmaker, MAX(captured_at_utc) AS max_ts
+                    FROM odds_snapshots
+                    WHERE game_id IN ({ph}) AND mercado IS NOT NULL
+                    GROUP BY game_id, mercado, seleccion, COALESCE(linea, -999.0), bookmaker
+                ) m
+                  ON o.game_id = m.game_id
+                 AND o.mercado = m.mercado
+                 AND o.seleccion = m.seleccion
+                 AND COALESCE(o.linea, -999.0) = m.ln_k
+                 AND o.bookmaker = m.bookmaker
+                 AND o.captured_at_utc = m.max_ts""",
+            tuple(gids_faltantes),
+        ).fetchall()
+    with _ULTIMO_SNAPSHOT_LOCK:
+        if len(_ULTIMO_SNAPSHOT_CLV) > 25000:
+            _ULTIMO_SNAPSHOT_CLV.clear()
+            _ULTIMO_SNAPSHOT_JUEGOS_CARGADOS.clear()
+        for r in rows:
+            k_snap = (
+                db_scope,
+                str(r["game_id"] or ""),
+                str(r["mercado"] or ""),
+                str(r["seleccion"] or ""),
+                round(float(r["ln_k"] if r["ln_k"] is not None else -999.0), 4),
+                str(r["bookmaker"] or "desconocido"),
+            )
+            _ULTIMO_SNAPSHOT_CLV[k_snap] = (
+                float(r["cuota"] or 0.0),
+                str(r["estado_mercado"] or "PREPARTIDO"),
+                str(r["captured_at_utc"] or ""),
+            )
+        for gid in gids_faltantes:
+            _ULTIMO_SNAPSHOT_JUEGOS_CARGADOS.add((db_scope, gid))
+
+
 def registrar_snapshots_clv(fecha, partidos, captured_at_utc: str | None = None) -> int:
-    """Guarda snapshots granulares UTC (prepartido vs en directo) para cálculo de CLV real sin duplicados."""
+    """Guarda snapshots granulares UTC deduplicados por cambio real de cuota (apertura, movimientos >= 0.01 y cierre CLV)."""
     f_str = str(dt.date.fromisoformat(str(fecha)) if isinstance(fecha, str) else fecha)
     cap_fallback = _normalizar_utc_iso(captured_at_utc) or dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     lote = []
@@ -1821,10 +1967,31 @@ def registrar_snapshots_clv(fecha, partidos, captured_at_utc: str | None = None)
             ))
     if not lote:
         return 0
+    db_scope = "postgres" if DBA.es_postgres() else str(DB)
+    gids_unicos = sorted({row[1] for row in lote})
+    with _ULTIMO_SNAPSHOT_LOCK:
+        gids_faltantes = [gid for gid in gids_unicos if (db_scope, gid) not in _ULTIMO_SNAPSHOT_JUEGOS_CARGADOS]
+
     insertados = 0
     with _conn() as c:
+        if gids_faltantes:
+            _cargar_ultimos_snapshots_juegos(c, db_scope, gids_faltantes)
+        lote_filtrado = []
+        actualizaciones_cache = []
+        with _ULTIMO_SNAPSHOT_LOCK:
+            for row in lote:
+                ln_norm = round(float(row[7]), 4) if row[7] is not None else -999.0
+                k_snap = (db_scope, row[1], row[5], row[6], ln_norm, row[8])
+                prev = _ULTIMO_SNAPSHOT_CLV.get(k_snap)
+                if _debe_guardar_snapshot_clv(prev, float(row[10]), row[12], row[11], row[16]):
+                    lote_filtrado.append(row)
+                    actualizaciones_cache.append((k_snap, (float(row[10]), row[12], row[11])))
+                    # Actualizar provisionalmente dentro del mismo lote para evitar duplicados intra-lote
+                    _ULTIMO_SNAPSHOT_CLV[k_snap] = (float(row[10]), row[12], row[11])
+        if not lote_filtrado:
+            return 0
         c.execute("BEGIN IMMEDIATE")
-        for row in lote:
+        for row in lote_filtrado:
             cur = c.execute(
                 """INSERT OR IGNORE INTO odds_snapshots
                    (fecha, game_id, liga, partido, captured_at,
@@ -3088,17 +3255,52 @@ def construir_memoria_sistema(
         if (ahora - ts_c) < 300.0:
             return val_c
 
+    fuente_liga_mercado = "picks_directo"
+    mv_rows: list = []
     with _conn() as c:
-        picks_rows = c.execute(
-            """SELECT fecha, liga, partido, home_nombre, away_nombre,
-                      UPPER(COALESCE(NULLIF(mercado_canonico,''), mercado)) AS mkt,
-                      cuota, cuota_ejecutable, cuota_cierre, clv_cuota_pct,
-                      prob_real, resultado, stake_asignado, beneficio_neto
-               FROM picks
-               WHERE fecha < ?
-                 AND resultado IN ('GANADA', 'PERDIDA')""",
-            (f_corte,),
-        ).fetchall()
+        # En PostgreSQL usar `mv_rendimiento_liga_mercado` si es 100% previa a fecha_corte (sin fuga temporal)
+        # y limitar el escaneo detallado de picks a los últimos 120 días vía `idx_picks_fecha`.
+        usar_mv_pg = False
+        f_ventana = ""
+        if getattr(c, "is_postgres", False):
+            try:
+                mv_rows = c.execute(
+                    """SELECT LOWER(liga) AS liga,
+                              UPPER(mercado_clave) AS mkt,
+                              ganadas, perdidas, decididos, clv_prob_prom, ultima_fecha
+                       FROM mv_rendimiento_liga_mercado"""
+                ).fetchall()
+                max_mv_f = max((str(r["ultima_fecha"]) for r in mv_rows if r["ultima_fecha"]), default="")
+                if mv_rows and max_mv_f and max_mv_f < f_corte:
+                    usar_mv_pg = True
+                    fuente_liga_mercado = "mv_postgresql"
+                    f_ventana = str(dt.date.fromisoformat(f_corte) - dt.timedelta(days=120))
+            except Exception:
+                mv_rows = []
+                usar_mv_pg = False
+
+        if usar_mv_pg and f_ventana:
+            picks_rows = c.execute(
+                """SELECT fecha, liga, partido, home_nombre, away_nombre,
+                          UPPER(COALESCE(NULLIF(mercado_canonico,''), mercado)) AS mkt,
+                          cuota, cuota_ejecutable, cuota_cierre, clv_cuota_pct,
+                          prob_real, resultado, stake_asignado, beneficio_neto
+                   FROM picks
+                   WHERE fecha >= ? AND fecha < ?
+                     AND resultado IN ('GANADA', 'PERDIDA')""",
+                (f_ventana, f_corte),
+            ).fetchall()
+        else:
+            picks_rows = c.execute(
+                """SELECT fecha, liga, partido, home_nombre, away_nombre,
+                          UPPER(COALESCE(NULLIF(mercado_canonico,''), mercado)) AS mkt,
+                          cuota, cuota_ejecutable, cuota_cierre, clv_cuota_pct,
+                          prob_real, resultado, stake_asignado, beneficio_neto
+                   FROM picks
+                   WHERE fecha < ?
+                     AND resultado IN ('GANADA', 'PERDIDA')""",
+                (f_corte,),
+            ).fetchall()
 
         try:
             ag_rows = c.execute(
@@ -3225,6 +3427,40 @@ def construir_memoria_sistema(
         gano = 1 if r["resultado"] == "GANADA" else 0
         _add_eq(r["home_nombre"], mkt_u, gano)
         _add_eq(r["away_nombre"], mkt_u, gano)
+
+    # Si usamos mv_rendimiento_liga_mercado en PostgreSQL, fusionar los acumulados históricos completos de la MV
+    # conservando ROI/CLV/sesgo de la ventana reciente (120d) sin escanear toda la tabla picks.
+    if fuente_liga_mercado == "mv_postgresql" and mv_rows:
+        mv_glob: dict[str, list[int]] = {}
+        mv_lm: dict[tuple[str, str], list[int]] = {}
+        for r_mv in mv_rows:
+            lg_mv = str(r_mv["liga"] or "").strip().lower()
+            mk_mv = str(r_mv["mkt"] or "").strip().upper()
+            n_mv = int(r_mv["decididos"] or 0)
+            g_mv = int(r_mv["ganadas"] or 0)
+            if not mk_mv or n_mv <= 0:
+                continue
+            acc_g = mv_glob.setdefault(mk_mv, [0, 0])
+            acc_g[0] += n_mv
+            acc_g[1] += g_mv
+            if lg_mv:
+                acc_lm = mv_lm.setdefault((lg_mv, mk_mv), [0, 0])
+                acc_lm[0] += n_mv
+                acc_lm[1] += g_mv
+        for mk_mv, (n_tot, g_tot) in mv_glob.items():
+            mg = mkt_glob.setdefault(
+                mk_mv,
+                {"n": 0, "g": 0, "clv_sum": 0.0, "clv_n": 0, "ben_sum": 0.0, "ben_n": 0, "prob_sum": 0.0, "prob_n": 0},
+            )
+            mg["n"] = n_tot
+            mg["g"] = g_tot
+        for (lg_mv, mk_mv), (n_tot, g_tot) in mv_lm.items():
+            lm = liga_mkt.setdefault(
+                (lg_mv, mk_mv),
+                {"n": 0, "g": 0, "clv_sum": 0.0, "clv_n": 0, "ben_sum": 0.0, "ben_n": 0},
+            )
+            lm["n"] = n_tot
+            lm["g"] = g_tot
 
     # Formatear mercados globales y Liga x Mercado con estado de acierto V11 (foco: acertar el ticket) + ROI desempate + sesgo empírico
     por_mercado_global: dict[str, dict] = {}
@@ -3384,6 +3620,7 @@ def construir_memoria_sistema(
 
     mem = {
         "fecha_corte": f_corte,
+        "fuente_liga_mercado": fuente_liga_mercado,
         "por_mercado_global": por_mercado_global,
         "por_liga_mercado": por_liga_mercado,
         "calibracion_cuotas": calibracion_cuotas,
