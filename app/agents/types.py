@@ -1,45 +1,59 @@
-"""Tipos estrictos y mapeos de dominio para la arquitectura Multi-Agente."""
+"""Tipos estrictos y mapeos 1:1 por tipo de apuesta para la arquitectura Multi-Agente V4."""
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any, Literal, Protocol, TypedDict
 
-SpecialistDomain = Literal["resultado", "goles", "corners", "tarjetas"]
+SpecialistDomain = Literal[
+    "1x2",
+    "doble_oportunidad",
+    "handicap",
+    "goles_totales",
+    "btts",
+    "corners",
+    "tarjetas",
+]
 
 DOMINIOS_ESPECIALISTAS: tuple[SpecialistDomain, ...] = (
-    "resultado",
-    "goles",
+    "1x2",
+    "doble_oportunidad",
+    "handicap",
+    "goles_totales",
+    "btts",
     "corners",
     "tarjetas",
 )
 
 FAMILY_TO_DOMAIN: dict[str, SpecialistDomain] = {
-    "1X2": "resultado",
-    "DO_SE": "resultado",
-    "HANDICAP": "resultado",
-    "OU25": "goles",
-    "GOLES_OTROS": "goles",
-    "GOLES": "goles",
-    "BTTS": "goles",
+    "1X2": "1x2",
+    "DO_SE": "doble_oportunidad",
+    "HANDICAP": "handicap",
+    "OU25": "goles_totales",
+    "GOLES_OTROS": "goles_totales",
+    "GOLES": "goles_totales",
+    "BTTS": "btts",
     "CORNERS": "corners",
     "TARJETAS": "tarjetas",
 }
 
 DOMAIN_TO_FAMILIES: dict[SpecialistDomain, tuple[str, ...]] = {
-    "resultado": ("1X2", "DO_SE", "HANDICAP"),
-    "goles": ("OU25", "GOLES_OTROS", "GOLES", "BTTS"),
+    "1x2": ("1X2",),
+    "doble_oportunidad": ("DO_SE",),
+    "handicap": ("HANDICAP",),
+    "goles_totales": ("OU25", "GOLES_OTROS", "GOLES"),
+    "btts": ("BTTS",),
     "corners": ("CORNERS",),
     "tarjetas": ("TARJETAS",),
 }
 
 PROFILE_TO_DOMAINS: dict[str, tuple[SpecialistDomain, ...]] = {
-    "1x2": ("resultado",),
-    "goles": ("goles",),
+    "1x2": ("1x2", "doble_oportunidad"),
+    "goles": ("goles_totales", "btts"),
     "corners": ("corners",),
     "tarjetas": ("tarjetas",),
-    "seguro": ("resultado", "goles", "corners", "tarjetas"),
-    "equilibrado": ("resultado", "goles", "corners", "tarjetas"),
-    "valor": ("resultado", "goles", "corners", "tarjetas"),
+    "seguro": DOMINIOS_ESPECIALISTAS,
+    "equilibrado": DOMINIOS_ESPECIALISTAS,
+    "valor": DOMINIOS_ESPECIALISTAS,
 }
 
 

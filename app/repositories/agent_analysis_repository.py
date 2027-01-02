@@ -57,7 +57,7 @@ class AgentAnalysisRepository(BaseRepository):
         modo = str(res_agente.get("modo") or "consenso").strip().lower()
         mdl_an = str(res_agente.get("modelo_ia") or "").strip()[:120]
         mdl_au = str(res_agente.get("modelo_auditor") or "").strip()[:120]
-        p_ver = str(res_agente.get("prompt_version") or "v3.0").strip()[:16]
+        p_ver = str(res_agente.get("prompt_version") or "v4.0").strip()[:16]
         fp_global = str(res_agente.get("fingerprint") or "").strip()[:32]
         fp_map = fingerprints_por_gid or {}
         cong_set = {str(g).strip() for g in (congelados_ids or set()) if str(g).strip()}
@@ -374,7 +374,7 @@ class AgentAnalysisRepository(BaseRepository):
         return {
             "ok": True,
             "version": "v12",
-            "arquitectura_agente": "multi_agente_especialistas_v3",
+            "arquitectura_agente": "multi_agente_especialistas_v4",
             "from_db": True,
             "from_cache": True,
             "fecha": str(fecha)[:10],

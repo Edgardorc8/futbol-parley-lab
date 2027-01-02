@@ -13,17 +13,16 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 import sys
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import db_adapter as DBA
-import historial as H
+import db_adapter as DBA  # noqa: E402
+import historial as H  # noqa: E402
 
 
 def calcular_brier_score(pares: Iterable[tuple[float, int]]) -> float | None:
@@ -326,8 +325,11 @@ def main() -> None:
     parser.add_argument("--hasta", default=None, help="Fecha fin YYYY-MM-DD")
     parser.add_argument("--json", action="store_true", help="Imprimir reporte completo en JSON")
     parser.add_argument("--calibracion", action="store_true", help="Mostrar impacto A/B de calibracion_modelo_mercado")
+    parser.add_argument("--simular-filtro", action="store_true", help="Simular impacto empírico del Filtro Cuantitativo Duro por perfil")
     args = parser.parse_args()
     rep = ejecutar_backtest(fecha_desde=args.desde, fecha_hasta=args.hasta)
+    if args.simular_filtro:
+        rep["simulacion_filtros"] = simular_filtros_perfil(fecha_desde=args.desde, fecha_hasta=args.hasta)
     if args.calibracion:
         from app.repositories.agent_analysis_repository import AgentAnalysisRepository
         from app.services.calibration_service import CalibrationService
@@ -354,6 +356,85 @@ def main() -> None:
                     f"{rk['ganadas']}G/{rk['perdidas']}P ({rk['acierto_pct']}%) | "
                     f"{rk['beneficio_u']:+.2f}u (ROI {rk['roi_pct']:+.2f}%) | DobleIA={rk['doble_ia_pct']}%"
                 )
+        if args.simular_filtro and rep.get("simulacion_filtros"):
+            print("\n--- SIMULACIÓN EMPÍRICA DEL FILTRO CUANTITATIVO DURO POR PERFIL ---")
+            for nom_f, st_f in rep["simulacion_filtros"].items():
+                print(
+                    f"  {nom_f:18s}: n={st_f['n']:4d} | Hit={st_f['hit_pct']:5.1f}% | "
+                    f"Flat={st_f['flat_1u_neto']:+7.2f}u (ROI {st_f['flat_1u_roi_pct']:+6.2f}%, MaxDD {st_f['flat_max_drawdown_u']:.2f}u)"
+                )
+
+
+def simular_filtros_perfil(*, fecha_desde: str | None = None, fecha_hasta: str | None = None) -> dict[str, dict]:
+    """Evalúa empíricamente `evaluar_filtro_perfil` (seguro, equilibrado, valor) sobre picks reales liquidados."""
+    from app.agents.guardrails import evaluar_filtro_perfil
+    from app.services.calibration_service import (
+        CalibrationService,
+        aplicar_calibracion_probabilidad,
+    )
+
+    cal_map = CalibrationService().obtener_mapa_calibracion(ttl_seg=0)
+    where_parts = [
+        "UPPER(resultado) IN ('GANADA', 'PERDIDA')",
+        "cuota_es_real = 1",
+        "COALESCE(cuota_ejecutable, cuota, 0) > 1.0",
+        "prob_real IS NOT NULL",
+    ]
+    params: list = []
+    if fecha_desde:
+        where_parts.append("fecha >= ?")
+        params.append(fecha_desde)
+    if fecha_hasta:
+        where_parts.append("fecha <= ?")
+        params.append(fecha_hasta)
+
+    with H._conn() as c:
+        rows = [
+            dict(r)
+            for r in c.execute(
+                f"""SELECT liga, COALESCE(NULLIF(mercado_canonico,''), mercado) AS mkt,
+                           COALESCE(cuota_ejecutable, cuota) AS cuo, prob_real, prob_mercado_novig, resultado
+                    FROM picks
+                    WHERE {' AND '.join(where_parts)}
+                    ORDER BY fecha ASC, id ASC""",
+                tuple(params),
+            ).fetchall()
+        ]
+
+    base_all: list[dict] = []
+    por_perfil: dict[str, list[dict]] = {"seguro": [], "equilibrado": [], "valor": []}
+    for r in rows:
+        pm = float(r["prob_real"])
+        pk = float(r["prob_mercado_novig"]) if r.get("prob_mercado_novig") is not None else None
+        cuo = float(r["cuo"])
+        mkt = str(r.get("mkt") or "")
+        lg = str(r.get("liga") or "GLOBAL").lower()
+        if pk is not None and 0.0 < pk < 1.0:
+            p_cal, _ = aplicar_calibracion_probabilidad(pm, pk, 1.0, mercado_canonico=mkt, liga=lg, cal_map=cal_map)
+            sobreconf = (pm - pk) * 100.0 > 15.0
+        else:
+            p_cal = pm
+            sobreconf = False
+        ent = cal_map.get((mkt, lg)) or cal_map.get((mkt, "GLOBAL")) or {}
+        ap = {"resultado": r["resultado"], "cuota": cuo, "prob": p_cal}
+        base_all.append(ap)
+        cand = {
+            "probabilidad": p_cal,
+            "cuota_ejecutable": cuo,
+            "ev_real": p_cal * cuo - 1.0,
+            "estado_calibracion": ent.get("estado_calibracion") or "NEUTRO",
+            "alerta_sobreconfianza": sobreconf,
+        }
+        for pf in por_perfil:
+            if evaluar_filtro_perfil(cand, perfil=pf, relajado=False)[0]:
+                por_perfil[pf].append(ap)
+
+    return {
+        "sin_filtro": simular_curva_capital(base_all),
+        "filtro_seguro": simular_curva_capital(por_perfil["seguro"]),
+        "filtro_equilibrado": simular_curva_capital(por_perfil["equilibrado"]),
+        "filtro_valor": simular_curva_capital(por_perfil["valor"]),
+    }
 
 
 if __name__ == "__main__":

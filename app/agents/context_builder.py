@@ -1,8 +1,9 @@
-"""Feature Store y proyector de contexto por especialidad de mercado para los agentes IA."""
+"""Feature Store y proyector de contexto 1:1 por tipo de apuesta para los 7 especialistas IA."""
 from __future__ import annotations
 
 from typing import Any
 
+from app.agents.guardrails import evaluar_filtro_perfil
 from app.agents.types import DOMAIN_TO_FAMILIES, FAMILY_TO_DOMAIN, SpecialistDomain
 
 _CAMPOS_BASE_PARTIDO: tuple[str, ...] = (
@@ -21,7 +22,7 @@ _CAMPOS_BASE_PARTIDO: tuple[str, ...] = (
 )
 
 _CAMPOS_POR_DOMINIO: dict[SpecialistDomain, tuple[str, ...]] = {
-    "resultado": (
+    "1x2": (
         "marcador_pred",
         "goles_esp",
         "es_derbi",
@@ -37,12 +38,53 @@ _CAMPOS_POR_DOMINIO: dict[SpecialistDomain, tuple[str, ...]] = {
         "stats_reales_local",
         "stats_reales_visita",
     ),
-    "goles": (
+    "doble_oportunidad": (
+        "marcador_pred",
+        "goles_esp",
+        "es_derbi",
+        "h2h",
+        "fatiga",
+        "racha_local",
+        "local_en_casa",
+        "racha_visita",
+        "visita_fuera",
+        "hist_local_sistema",
+        "hist_visita_sistema",
+        "stats_reales_local",
+        "stats_reales_visita",
+    ),
+    "handicap": (
+        "marcador_pred",
+        "goles_esp",
+        "es_derbi",
+        "viaje_km",
+        "h2h",
+        "fatiga",
+        "racha_local",
+        "local_en_casa",
+        "racha_visita",
+        "visita_fuera",
+        "stats_reales_local",
+        "stats_reales_visita",
+    ),
+    "goles_totales": (
         "marcador_pred",
         "goles_esp",
         "clima",
         "h2h",
         "fatiga",
+        "racha_local",
+        "local_en_casa",
+        "racha_visita",
+        "visita_fuera",
+        "stats_reales_local",
+        "stats_reales_visita",
+    ),
+    "btts": (
+        "marcador_pred",
+        "goles_esp",
+        "clima",
+        "h2h",
         "racha_local",
         "local_en_casa",
         "racha_visita",
@@ -69,10 +111,20 @@ _CAMPOS_POR_DOMINIO: dict[SpecialistDomain, tuple[str, ...]] = {
     ),
 }
 
+_CAMPOS_STATS_REALES_POR_DOMINIO: dict[SpecialistDomain, tuple[str, ...]] = {
+    "1x2": ("n", "xg_f", "xg_c", "goles_vs_xg", "pos_pct"),
+    "doble_oportunidad": ("n", "xg_f", "xg_c", "goles_vs_xg", "pos_pct"),
+    "handicap": ("n", "xg_f", "xg_c", "goles_vs_xg", "sot_p", "go_p"),
+    "goles_totales": ("n", "xg_f", "xg_c", "goles_vs_xg", "sot_p", "go_p"),
+    "btts": ("n", "xg_f", "xg_c", "goles_vs_xg", "sot_p", "go_p"),
+    "corners": ("n", "cor_f", "cor_c", "rem_p", "pos_pct"),
+    "tarjetas": ("n", "tarj_p", "rojas_p", "faltas_p"),
+}
+
 
 def dominio_de_opcion(opt: dict[str, Any]) -> SpecialistDomain:
-    """Clasifica una opción del dossier en uno de los 4 dominios de especialistas."""
-    tipo = str(opt.get("tipo") or "").strip().upper()
+    """Clasifica una opción del dossier o catálogo en 1 de los 7 dominios 1:1 de especialistas."""
+    tipo = str(opt.get("tipo") or opt.get("tipo_apuesta") or "").strip().upper()
     if tipo in FAMILY_TO_DOMAIN:
         return FAMILY_TO_DOMAIN[tipo]
     mkt = str(opt.get("mercado") or "").upper()
@@ -80,9 +132,15 @@ def dominio_de_opcion(opt: dict[str, Any]) -> SpecialistDomain:
         return "corners"
     if "TARJETA" in mkt or "ROJA" in mkt:
         return "tarjetas"
-    if "TOTAL " in mkt or "AMBOS" in mkt or "GOL" in mkt:
-        return "goles"
-    return "resultado"
+    if "AMBOS MARCAN" in mkt or "BTTS" in mkt:
+        return "btts"
+    if "HÁNDICAP" in mkt or "HANDICAP" in mkt:
+        return "handicap"
+    if "DOBLE OPORTUNIDAD" in mkt or "SIN EMPATE" in mkt:
+        return "doble_oportunidad"
+    if "TOTAL " in mkt or "OVER " in mkt or "UNDER " in mkt:
+        return "goles_totales"
+    return "1x2"
 
 
 def dominios_presentes_en_dossier(
@@ -111,20 +169,21 @@ def _filtrar_memoria_por_dominio(
         if (
             (dominio == "corners" and ("CÓRNER" in mkt or "CORNER" in mkt))
             or (dominio == "tarjetas" and ("TARJETA" in mkt or "ROJA" in mkt))
-            or (dominio == "goles" and ("TOTAL " in mkt or "AMBOS" in mkt or "OVER" in mkt or "UNDER" in mkt) and "CÓRNER" not in mkt and "CORNER" not in mkt and "TARJETA" not in mkt)
-            or (dominio == "resultado" and not any(tok in mkt for tok in ("TOTAL ", "AMBOS", "CÓRNER", "CORNER", "TARJETA", "ROJA")))
+            or (dominio == "btts" and ("AMBOS" in mkt or "BTTS" in mkt))
+            or (
+                dominio == "goles_totales"
+                and ("TOTAL " in mkt or "OVER" in mkt or "UNDER" in mkt)
+                and "CÓRNER" not in mkt
+                and "CORNER" not in mkt
+                and "TARJETA" not in mkt
+            )
+            or (dominio == "handicap" and ("HÁNDICAP" in mkt or "HANDICAP" in mkt))
+            or (dominio == "doble_oportunidad" and ("DOBLE" in mkt or "SIN EMPATE" in mkt))
+            or (dominio == "1x2" and (mkt == "1X2" or mkt.startswith("1X2")))
             or any(f in mkt for f in fams)
         ):
             out.append(row)
     return out or list(filas)[:8]
-
-
-_CAMPOS_STATS_REALES_POR_DOMINIO: dict[SpecialistDomain, tuple[str, ...]] = {
-    "resultado": ("n", "xg_f", "xg_c", "goles_vs_xg", "pos_pct"),
-    "goles": ("n", "xg_f", "xg_c", "goles_vs_xg", "sot_p", "go_p"),
-    "corners": ("n", "cor_f", "cor_c", "rem_p", "pos_pct"),
-    "tarjetas": ("n", "tarj_p", "rojas_p", "faltas_p"),
-}
 
 
 def _proyectar_stats_reales(
@@ -138,19 +197,49 @@ def _proyectar_stats_reales(
     return out if len(out) > 1 else None
 
 
+def _anotar_filtro_en_opcion(
+    opt: dict[str, Any],
+    *,
+    perfil: str,
+    tiene_bajas: bool,
+) -> dict[str, Any]:
+    """Adjunta `elegible_perfil` y `motivo_filtro` antes de enviar la opción al especialista."""
+    out = dict(opt)
+    elegible, motivo = evaluar_filtro_perfil(
+        {
+            "probabilidad": float(opt.get("prob_pct") or 0.0) / 100.0,
+            "cuota_ejecutable": opt.get("cuota"),
+            "ev_pct": opt.get("ev_pct"),
+            "estado_calibracion": opt.get("estado_calibracion"),
+            "alerta_sobreconfianza": opt.get("alerta_sobreconfianza"),
+            "mov_cuota": opt.get("mov_cuota"),
+            "tiene_bajas_relevantes": tiene_bajas,
+        },
+        perfil=perfil,
+        relajado=False,
+    )
+    out["elegible_perfil"] = elegible
+    if not elegible and motivo:
+        out["motivo_filtro"] = motivo
+    return out
+
+
 def filtrar_dossier_por_dominio(
     dossier: dict[str, Any],
     dominio: SpecialistDomain,
+    *,
+    perfil: str = "seguro",
 ) -> dict[str, Any]:
-    """Construye un sub-dossier limpio y enfocado solo en las métricas y mercados del dominio."""
+    """Construye un sub-dossier limpio y enfocado solo en las métricas y opciones de 1 tipo de apuesta."""
     campos_ok = set(_CAMPOS_BASE_PARTIDO) | set(_CAMPOS_POR_DOMINIO[dominio])
     partidos_dom: list[dict[str, Any]] = []
 
     for p in dossier.get("partidos") or []:
         if not isinstance(p, dict):
             continue
+        tiene_bajas = bool((p.get("bajas_local") or []) or (p.get("bajas_visita") or []))
         opts_dom = [
-            opt
+            _anotar_filtro_en_opcion(opt, perfil=perfil, tiene_bajas=tiene_bajas)
             for opt in (p.get("opciones") or [])
             if isinstance(opt, dict) and dominio_de_opcion(opt) == dominio
         ]
@@ -198,8 +287,14 @@ def extraer_alternativas_por_partido(
     dossier: dict[str, Any],
     *,
     max_alternativas: int = 4,
+    ids_prioritarios_por_partido: dict[str, list[str]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Indexa las opciones compactas de cada partido para que el Juez pueda proponer REEMPLAZAR."""
+    """Indexa las opciones compactas de cada partido para que el Juez pueda proponer REEMPLAZAR.
+
+    Cuando `ids_prioritarios_por_partido` incluye propuestas ya aprobadas por otros especialistas,
+    las coloca primero para que el Juez compare lo mejor de cada dominio.
+    """
+    prio_map = ids_prioritarios_por_partido or {}
     por_partido: dict[str, list[dict[str, Any]]] = {}
     for p in dossier.get("partidos") or []:
         if not isinstance(p, dict):
@@ -208,6 +303,10 @@ def extraer_alternativas_por_partido(
         if not clave:
             continue
         opts = [o for o in (p.get("opciones") or []) if isinstance(o, dict)]
+        prio_ids = {str(x).upper() for x in (prio_map.get(clave.upper()) or prio_map.get(clave) or [])}
+        if prio_ids:
+            opts.sort(key=lambda o: 0 if str(o.get("id") or "").upper() in prio_ids else 1)
+
         opts_compact: list[dict[str, Any]] = []
         for o in opts[: max_alternativas + 2]:
             row: dict[str, Any] = {
@@ -218,12 +317,16 @@ def extraer_alternativas_por_partido(
                 "cuota": o.get("cuota"),
                 "ev_pct": o.get("ev_pct"),
             }
+            if str(o.get("id") or "").upper() in prio_ids:
+                row["aprobado_especialista"] = True
             if o.get("prob_mercado_novig_pct") is not None:
                 row["prob_novig_pct"] = o["prob_mercado_novig_pct"]
             if o.get("gap_vs_mercado_pp") is not None:
                 row["gap_vs_mercado_pp"] = o["gap_vs_mercado_pp"]
             if o.get("alerta_sobreconfianza"):
                 row["alerta_sobreconfianza"] = True
+            if o.get("estado_calibracion"):
+                row["estado_calibracion"] = o["estado_calibracion"]
             if o.get("mov_cuota"):
                 row["mov_cuota"] = o["mov_cuota"]
             opts_compact.append(row)

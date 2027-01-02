@@ -5,7 +5,7 @@ from collections.abc import Callable
 from typing import Any
 
 from app.agents.context_builder import dominio_de_opcion, extraer_alternativas_por_partido
-from app.agents.guardrails import es_trampa_jugo_bajo, puntaje_calidad_pick
+from app.agents.guardrails import es_trampa_jugo_bajo, evaluar_filtro_perfil, puntaje_calidad_pick
 from app.agents.prompts.auditor_juez import construir_prompt_juez
 from app.agents.types import JudgeVerdict, LLMRouterCallable
 
@@ -19,6 +19,7 @@ def ejecutar_juez_esceptico(
     prov_analista: str,
     modelo_analista: str,
     llamar_router: LLMRouterCallable,
+    propuestas_por_partido: dict[str, list[str]] | None = None,
     on_progress: Callable[..., Any] | None = None,
 ) -> tuple[dict[str, JudgeVerdict], str, str]:
     """Ejecuta el pase del Juez Escéptico incluyendo alternativas del mismo partido para REEMPLAZAR."""
@@ -48,9 +49,13 @@ def ejecutar_juez_esceptico(
                 k: v for k, v in p_doc.items() if k not in omitir and v is not None
             }
 
-    alternativas_idx = extraer_alternativas_por_partido(dossier, max_alternativas=3)
+    alternativas_idx = extraer_alternativas_por_partido(
+        dossier,
+        max_alternativas=4,
+        ids_prioritarios_por_partido=propuestas_por_partido,
+    )
     alternativas_por_partido = {
-        pk: alternativas_idx[pk][:4]
+        pk: alternativas_idx[pk][:5]
         for pk in partidos_unicos
         if pk in alternativas_idx
     }
@@ -147,8 +152,12 @@ def aplicar_reemplazos_juez(
     obj: dict[str, Any] | None,
     veredictos: dict[str, JudgeVerdict],
     catalogo: dict[str, dict[str, Any]],
+    *,
+    perfil: str = "seguro",
 ) -> dict[str, Any] | None:
-    """Aplica el veredicto del Juez a un pick; si pide REEMPLAZAR con un ID válido del MISMO partido, lo sustituye."""
+    """Aplica el veredicto del Juez a un pick; si pide REEMPLAZAR con un ID válido del MISMO partido
+    que además cumpla el Filtro Cuantitativo Duro del perfil, lo sustituye con seguridad.
+    """
     if not obj:
         return None
     pid = str(obj.get("pick_id") or "").strip().upper()
@@ -166,6 +175,7 @@ def aplicar_reemplazos_juez(
             alt_base
             and str(alt_base.get("game_id") or "") == str(obj.get("game_id") or "")
             and id_alt != pid
+            and evaluar_filtro_perfil(alt_base, perfil=perfil, relajado=True)[0]
         ):
             reemplazo: dict[str, Any] = {
                 **alt_base,
@@ -178,7 +188,7 @@ def aplicar_reemplazos_juez(
                 "pick_reemplazado_id": pid,
             }
             return reemplazo
-        # Si el id_alternativo no pertenece al mismo partido, degradar con seguridad a PRECAUCION
+        # Si el id_alternativo no pertenece al mismo partido o viola el filtro duro, degradar a PRECAUCION
         obj["auditoria_estado"] = "PRECAUCION"
         obj["auditoria_nota"] = nota
         return obj
@@ -230,6 +240,8 @@ def promover_respaldo_tras_veto(
         if cuota < 1.25 or bool(opt.get("alerta_sobreconfianza")):
             continue
         if es_trampa_jugo_bajo(cuota, prob, perfil=perfil):
+            continue
+        if not evaluar_filtro_perfil(opt, perfil=perfil, relajado=True)[0]:
             continue
 
         dom_c = dominio_de_opcion(opt)

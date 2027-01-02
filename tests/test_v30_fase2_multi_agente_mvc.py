@@ -11,6 +11,13 @@ from app.agents.context_builder import extraer_alternativas_por_partido, filtrar
 from app.agents.guardrails import construir_combinada_optima, seleccionar_mejor_pick_estrella
 
 
+@pytest.fixture(autouse=True)
+def _aislar_calibracion_bd(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.calibration_service import CalibrationService
+
+    monkeypatch.setattr(CalibrationService, "obtener_mapa_calibracion", lambda self, **kw: {})
+
+
 def _mk_card_multi_familia(gid: str, liga: str, home: str, away: str) -> dict:
     partido = f"{home[:3].upper()}{gid} vs {away[:3].upper()}{gid}"
     return {
@@ -28,7 +35,7 @@ def _mk_card_multi_familia(gid: str, liga: str, home: str, away: str) -> dict:
                 "seleccion": f"{home} o Empate (1X)",
                 "linea": None,
                 "probabilidad": 0.81,
-                "cuota_ejecutable": 1.24,  # cuota ultra-baja que el Juez debe reemplazar
+                "cuota_ejecutable": 1.29,  # cuota ultra-baja (<1.30) que el Juez debe reemplazar
                 "ev_real": round(0.81 * 1.24 - 1.0, 4),
                 "tipo_cuota": "DIRECTA",
                 "tiene_valor_real": True,
@@ -99,7 +106,7 @@ def test_filtrar_dossier_por_dominio_separa_ruido_y_alternativas() -> None:
     assert "corners_esp" not in p_t
     assert all("TARJETA" in o["mercado"].upper() for o in p_t["opciones"])
 
-    paq_gol = filtrar_dossier_por_dominio(dossier, "goles")
+    paq_gol = filtrar_dossier_por_dominio(dossier, "goles_totales")
     p_g = paq_gol["partidos"][0]
     assert "goles_esp" in p_g and "marcador_pred" in p_g
     assert "tarjetas_modelo" not in p_g
@@ -139,8 +146,8 @@ def test_multi_agente_4_especialistas_en_paralelo_y_juez_con_reemplazo(
             sels = []
             for p in payload["partidos"]:
                 opt = p["opciones"][0]
-                # Resultado propone la cuota @1.24 con ALTA, los demás MEDIA, para probar el REEMPLAZAR del Juez
-                conf = "ALTA" if dom == "resultado" else "MEDIA"
+                # Doble Oportunidad propone la cuota @1.29 con ALTA, los demás MEDIA, para probar el REEMPLAZAR del Juez
+                conf = "ALTA" if dom == "doble_oportunidad" else "MEDIA"
                 sels.append({
                     "id": opt["id"],
                     "accion_ia": "CONFIRMAR",
@@ -187,8 +194,8 @@ def test_multi_agente_4_especialistas_en_paralelo_y_juez_con_reemplazo(
     res = AI.generar_picks_agente(centro, None, liga="TODAS", perfil="seguro", modo="consenso", refrescar=True)
 
     assert res["ok"] is True
-    assert res["arquitectura_agente"] == "multi_agente_especialistas_v3"
-    assert dominios_llamados == {"resultado", "goles", "corners", "tarjetas"}
+    assert res["arquitectura_agente"] == "multi_agente_especialistas_v4"
+    assert dominios_llamados == {"doble_oportunidad", "goles_totales", "corners", "tarjetas"}
     assert juez_recibio_alternativas is True
     assert res["auditoria"]["reemplazados"] >= 1
     # El pick oficial de ambos partidos debe haberse reemplazado a Total OVER 2.5 @1.62
@@ -226,8 +233,8 @@ def test_perfil_especializado_goles_solo_invoca_especialista_goles(
     res = AI.generar_picks_agente(centro, None, liga="TODAS", perfil="goles", modo="auto", refrescar=True)
 
     assert res["ok"] is True
-    assert dominios == ["goles"]
-    assert res["especialistas_activos"] == ["goles"]
+    assert dominios == ["goles_totales"]
+    assert res["especialistas_activos"] == ["goles_totales"]
 
 
 def test_guardrail_confianza_media_no_desplaza_alta_en_estrella_ni_combinada() -> None:
@@ -273,7 +280,7 @@ def test_circuit_breaker_y_dedup_canonico_trampas(
     def _fake_router(prompt: str, *, cadena, rol="analista", temperatura=0.22, gemini_modelos=None, on_progress=None):
         payload = json.loads(prompt.split("DATOS REALES DE LA JORNADA:\n", 1)[1].strip())
         dom = payload.get("especialista_dominio")
-        if dom == "resultado":
+        if dom == "doble_oportunidad":
             p0 = payload["partidos"][0]
             return {
                 "resumen_jornada": "OK",

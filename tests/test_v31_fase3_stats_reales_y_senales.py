@@ -213,7 +213,7 @@ def test_dossier_inyecta_alerta_sobreconfianza_novig_y_stats_reales_por_dominio(
     assert "alerta_sobreconfianza" not in opt_gol
 
     # Verificar que la proyección por dominio envía solo la telemetría relevante a cada especialista
-    paq_gol = filtrar_dossier_por_dominio(dossier, "goles")
+    paq_gol = filtrar_dossier_por_dominio(dossier, "goles_totales")
     sr_g = paq_gol["partidos"][0]["stats_reales_local"]
     assert "xg_f" in sr_g and "sot_p" in sr_g and "go_p" in sr_g
     assert "cor_f" not in sr_g and "faltas_p" not in sr_g

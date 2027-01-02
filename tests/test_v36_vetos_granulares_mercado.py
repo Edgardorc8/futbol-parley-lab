@@ -17,10 +17,19 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 import agente_ia as AI
 import centro_pronosticos as CP
 from app.agents.critic_judge import promover_respaldo_tras_veto
 from app.agents.specialists import ejecutar_especialistas_en_paralelo
+
+
+@pytest.fixture(autouse=True)
+def _aislar_calibracion_bd(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.calibration_service import CalibrationService
+
+    monkeypatch.setattr(CalibrationService, "obtener_mapa_calibracion", lambda self, **kw: {})
 
 
 def _mk_card_rm_getafe() -> dict[str, Any]:
@@ -100,8 +109,8 @@ def test_rechazo_handicap_no_bloquea_goles_ni_corners_en_especialistas() -> None
     def _router(prompt: str, *, cadena, rol="analista", temperatura=0.2, gemini_modelos=None, on_progress=None):
         paq = json.loads(prompt.split("DATOS REALES DE LA JORNADA:\n", 1)[1].strip())
         dom = paq["especialista_dominio"]
-        if dom == "resultado":
-            # Resultado rechaza Hándicap -1.5
+        if dom == "handicap":
+            # Hándicap rechaza Hándicap -1.5
             return {
                 "resumen_jornada": "Hándicap arriesgado.",
                 "selecciones": [],
@@ -198,7 +207,7 @@ def test_generar_picks_agente_rescata_partido_cuando_juez_veta_solo_handicap(mon
         dom = paq.get("especialista_dominio")
         p0 = paq["partidos"][0]
         opt0 = p0["opciones"][0]
-        if dom == "resultado":
+        if dom == "handicap":
             return {
                 "resumen_jornada": "OK",
                 "selecciones": [{"id": opt0["id"], "accion_ia": "CONFIRMAR", "confianza": "ALTA", "razon": "Favorito claro.", "riesgo": "Derbi."}],
@@ -207,7 +216,7 @@ def test_generar_picks_agente_rescata_partido_cuando_juez_veta_solo_handicap(mon
             }, "gemini:flash-lite", "gemini"
         return {
             "resumen_jornada": "OK",
-            "selecciones": [{"id": opt0["id"], "accion_ia": "AJUSTAR", "confianza": "ALTA", "razon": "Buen mercado alternativo.", "riesgo": "Bajo."}],
+            "selecciones": [],
             "por_mercado_ia": [{"id": opt0["id"], "veredicto": "APROBADO", "nota": "Respaldado por xG."}],
             "alertas_trampa": [],
         }, "gemini:flash-lite", "gemini"
@@ -289,7 +298,7 @@ def test_vps_caso_soc_osa_por_mercado_aprobado_jamas_termina_en_evitar(monkeypat
         paq = json.loads(prompt.split("DATOS REALES DE LA JORNADA:\n", 1)[1].strip())
         dom = paq.get("especialista_dominio")
         p0 = paq["partidos"][0]
-        if dom == "goles":
+        if dom == "goles_totales":
             # Pone Total OVER 2.5 solo en por_mercado_ia = APROBADO (sin incluirlo en selecciones)
             opt_o25 = p0["opciones"][0]
             return {
@@ -373,7 +382,7 @@ def test_vps_caso_sun_hul_rechazo_goles_no_contamina_handicap_ni_doble_oportunid
     def _fake_router(prompt: str, *, cadena, rol="analista", temperatura=0.22, gemini_modelos=None, on_progress=None):
         paq = json.loads(prompt.split("DATOS REALES DE LA JORNADA:\n", 1)[1].strip())
         dom = paq.get("especialista_dominio")
-        if dom == "goles":
+        if dom == "goles_totales":
             return {
                 "resumen_jornada": "Goles inciertos.",
                 "selecciones": [],

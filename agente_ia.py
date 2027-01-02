@@ -627,6 +627,12 @@ def _construir_dossier_jornada(
     bajas_map = bajas_por_partido or {}
     mem_v9 = memoria_sistema if isinstance(memoria_sistema, dict) else {}
     por_eq_mem = mem_v9.get("por_equipo") or {}
+    try:
+        from app.services.calibration_service import CalibrationService
+
+        cal_map_bd = CalibrationService().obtener_mapa_calibracion()
+    except Exception:
+        cal_map_bd = {}
     pend_hoy_map: dict[str, list[str]] = {}
     for ph in ((mem_v9.get("apuestas_aceptadas") or {}).get("apuestas_pendientes_hoy") or []):
         pk_ph = str(ph.get("partido") or "").strip().upper()
@@ -686,7 +692,7 @@ def _construir_dossier_jornada(
                     vistos_m.add(kf)
                     mkts_ord.append(best_f)
         for m in sorted(mkts_usar, key=_rank_opt):
-            if len(mkts_ord) >= 8:
+            if len(mkts_ord) >= 10:
                 break
             km = (str(m.get("mercado")), str(m.get("seleccion")))
             if km not in vistos_m:
@@ -727,6 +733,23 @@ def _construir_dossier_jornada(
                 else None
             )
             alerta_sobreconf = bool(gap_mkt_pp is not None and gap_mkt_pp > 15.0)
+            mkt_str_c = str(m.get("mercado_canonico") or m.get("mercado") or "").strip()
+            lg_str_c = str(c.get("liga") or "GLOBAL").strip().lower()
+            cal_ent = cal_map_bd.get((mkt_str_c, lg_str_c)) or cal_map_bd.get((mkt_str_c, "GLOBAL")) or {}
+            estado_cal_m = str(
+                m.get("estado_calibracion")
+                or m.get("estado_acierto_mercado")
+                or cal_ent.get("estado_calibracion")
+                or "NEUTRO"
+            ).strip().upper()
+            st_mv = m.get("steam_move")
+            mov_cuota_txt = ""
+            if isinstance(st_mv, dict) and st_mv.get("estado_steam") in ("STEAM_A_FAVOR", "CONTRA_STEAM"):
+                etq_st = "SHARP" if st_mv["estado_steam"] == "STEAM_A_FAVOR" else "CONTRA"
+                mov_cuota_txt = (
+                    f"@{float(st_mv['cuota_apertura']):.2f}->@{float(st_mv['cuota_actual']):.2f} "
+                    f"({float(st_mv['delta_prob_pp']):+.1f}pp {etq_st})"
+                )
             catalogo[mid] = {
                 "pick_id": mid,
                 "game_id": c.get("game_id"),
@@ -746,6 +769,8 @@ def _construir_dossier_jornada(
                 "prob_mercado_novig": prob_nv_f,
                 "gap_vs_mercado_pp": gap_mkt_pp,
                 "alerta_sobreconfianza": alerta_sobreconf,
+                "estado_calibracion": estado_cal_m,
+                "mov_cuota": mov_cuota_txt,
                 "cuota_ejecutable": cuo_ej_f,
                 "ev_real": round(float(m.get("ev_real") or 0.0), 4),
                 "score_pick_duro": round(float(pd_c.get("score_pick_duro") or 0.0), 4) if es_of_motor else 0.0,
@@ -767,16 +792,13 @@ def _construir_dossier_jornada(
                 opt_doc["gap_vs_mercado_pp"] = gap_mkt_pp
             if alerta_sobreconf:
                 opt_doc["alerta_sobreconfianza"] = True
+            if estado_cal_m and estado_cal_m != "NEUTRO":
+                opt_doc["estado_calibracion"] = estado_cal_m
             if es_of_motor:
                 opt_doc["pick_motor"] = True
-            st_mv = m.get("steam_move")
             if isinstance(st_mv, dict):
-                if st_mv.get("estado_steam") in ("STEAM_A_FAVOR", "CONTRA_STEAM"):
-                    etq_st = "SHARP" if st_mv["estado_steam"] == "STEAM_A_FAVOR" else "CONTRA"
-                    opt_doc["mov_cuota"] = (
-                        f"@{float(st_mv['cuota_apertura']):.2f}->@{float(st_mv['cuota_actual']):.2f} "
-                        f"({float(st_mv['delta_prob_pp']):+.1f}pp {etq_st})"
-                    )
+                if mov_cuota_txt:
+                    opt_doc["mov_cuota"] = mov_cuota_txt
                 n_bm = int(st_mv.get("num_bookmakers") or 0)
                 c_pin = st_mv.get("cuota_pinnacle")
                 p_diff = st_mv.get("pinnacle_vs_mercado_pp")
@@ -1033,6 +1055,7 @@ def _ejecutar_auditor_esceptico(
     cadena_auditor: list[str],
     prov_analista: str,
     modelo_analista: str,
+    propuestas_por_partido: dict[str, list[str]] | None = None,
     on_progress=None,
 ) -> tuple[dict[str, dict], str, str]:
     """Paso 2 del Consejo Multi-Agente: delega al Juez Escéptico modular con alternativas reales del partido."""
@@ -1046,6 +1069,7 @@ def _ejecutar_auditor_esceptico(
         prov_analista=prov_analista,
         modelo_analista=modelo_analista,
         llamar_router=_llamar_router_json,
+        propuestas_por_partido=propuestas_por_partido,
         on_progress=on_progress,
     )
 
@@ -1492,6 +1516,7 @@ def generar_picks_agente(
         clave_ranking_pick,
         construir_combinada_optima,
         es_trampa_jugo_bajo,
+        evaluar_filtro_perfil,
         puntaje_calidad_pick,
         seleccionar_mejor_pick_estrella,
     )
@@ -1726,6 +1751,7 @@ def generar_picks_agente(
                 extra_mkt_aud += 1
         try:
             cands_list = list(unicos_aud.values())
+            prop_map_juez = raw_ia.get("propuestas_por_partido") if isinstance(raw_ia.get("propuestas_por_partido"), dict) else None
             veredictos: dict[str, dict] = {}
             if len(cands_list) <= MAX_AUDITOR_POR_LOTE:
                 veredictos, modelo_auditor, tipo_auditoria = _ejecutar_auditor_esceptico(
@@ -1735,6 +1761,7 @@ def generar_picks_agente(
                     cadena_auditor=cadena_auditor,
                     prov_analista=prov_analista,
                     modelo_analista=modelo_usado,
+                    propuestas_por_partido=prop_map_juez,
                     on_progress=on_progress,
                 )
             else:
@@ -1747,6 +1774,7 @@ def generar_picks_agente(
                         cadena_auditor=cadena_auditor,
                         prov_analista=prov_analista,
                         modelo_analista=modelo_usado,
+                        propuestas_por_partido=prop_map_juez,
                         on_progress=on_progress if pos_a == 0 else None,
                     )
                     veredictos.update(v_ch)
@@ -1756,7 +1784,7 @@ def generar_picks_agente(
                         tipo_auditoria = t_ch
 
             n_reemplazos = 0
-            pick_estrella = aplicar_reemplazos_juez(pick_estrella, veredictos, catalogo)
+            pick_estrella = aplicar_reemplazos_juez(pick_estrella, veredictos, catalogo, perfil=perf_norm)
             if pick_estrella and pick_estrella.get("accion_ia") == "AJUSTADO_AUDITOR":
                 n_reemplazos += 1
 
@@ -1781,7 +1809,7 @@ def generar_picks_agente(
             sels_post_aud: list[dict] = []
             partidos_rescatados: set[str] = set()
             for s in selecciones:
-                s_upd = aplicar_reemplazos_juez(s, veredictos, catalogo)
+                s_upd = aplicar_reemplazos_juez(s, veredictos, catalogo, perfil=perf_norm)
                 if not s_upd:
                     continue
                 if s_upd.get("auditoria_estado") == "VETADO":
@@ -1858,7 +1886,9 @@ def generar_picks_agente(
                 mapa_sel_aud = {str(s["partido"]): s for s in selecciones}
                 piernas_aud: list[dict] = []
                 for pt in combinada_ia["piernas"]:
-                    pt_upd = mapa_sel_aud.get(str(pt.get("partido") or "")) or aplicar_reemplazos_juez(pt, veredictos, catalogo)
+                    pt_upd = mapa_sel_aud.get(str(pt.get("partido") or "")) or aplicar_reemplazos_juez(
+                        pt, veredictos, catalogo, perfil=perf_norm
+                    )
                     if pt_upd and pt_upd.get("auditoria_estado") != "VETADO":
                         piernas_aud.append(dict(pt_upd))
                 combinada_re = construir_combinada_optima(
@@ -1938,13 +1968,13 @@ def generar_picks_agente(
         cuota_m = float(obj_m.get("cuota_ejecutable") or 0.0)
         prob_m = float(obj_m.get("probabilidad") or 0.0)
         aud_m = str(obj_m.get("auditoria_estado") or "UNICO").upper()
-        if cuota_m < 1.25:
+        if not evaluar_filtro_perfil(obj_m, perfil=perf_norm, relajado=True)[0]:
             continue
-        if aud_m != "CONSENSO_DOBLE_IA":
-            if verd_m == "APROBADO" and prob_m < 0.50:
-                continue
-            if verd_m == "PRECAUCION" and (prob_m < 0.58 or cuota_m < 1.30 or es_trampa_jugo_bajo(cuota_m, prob_m, perfil=perf_norm)):
-                continue
+        if aud_m != "CONSENSO_DOBLE_IA" and verd_m == "PRECAUCION" and (
+            not evaluar_filtro_perfil(obj_m, perfil=perf_norm, relajado=False)[0]
+            or es_trampa_jugo_bajo(cuota_m, prob_m, perfil=perf_norm)
+        ):
+            continue
         tier_aud = 0 if aud_m == "CONSENSO_DOBLE_IA" else (1 if verd_m == "APROBADO" else 2)
         en_banda = 0 if (1.32 <= cuota_m <= 2.05) else 1
         sc_m = puntaje_calidad_pick(
@@ -2023,13 +2053,15 @@ def generar_picks_agente(
                 continue
             if dominio_de_opcion(item_cat) in doms_rej_p:
                 continue
+            pasa_f_est, _ = evaluar_filtro_perfil(item_cat, perfil=perf_norm, relajado=False)
+            pasa_f_rel = pasa_f_est or evaluar_filtro_perfil(item_cat, perfil=perf_norm, relajado=True)[0]
+            if not pasa_f_rel:
+                continue
             cuota_c = float(item_cat.get("cuota_ejecutable") or 0.0)
             prob_c = float(item_cat.get("probabilidad") or 0.0)
-            if cuota_c < 1.20:
-                continue
             es_of_m = 0 if item_cat.get("es_pick_oficial_motor") else 1
-            en_banda_c = 0 if (1.30 <= cuota_c <= 2.10) else 1
-            elegibles_m.append(((es_of_m, en_banda_c, -prob_c), item_cat))
+            en_banda_c = 0 if (1.32 <= cuota_c <= 2.25) else 1
+            elegibles_m.append(((0 if pasa_f_est else 1, es_of_m, en_banda_c, -prob_c), item_cat))
 
         if elegibles_m:
             elegibles_m.sort(key=lambda x: x[0])
@@ -2281,7 +2313,7 @@ def generar_picks_agente(
     resultado = {
         "ok": True,
         "version": "v12",
-        "arquitectura_agente": "multi_agente_especialistas_v3",
+        "arquitectura_agente": "multi_agente_especialistas_v4",
         "prompt_version": PROMPT_VERSION,
         "especialistas_activos": list(especialistas_ok),
         "fingerprint": fp_jornada,
