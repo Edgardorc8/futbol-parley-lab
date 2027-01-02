@@ -40,7 +40,7 @@ export function PredictionsPage() {
     hasLeg,
   } = useBetSlip();
 
-  const [marketTab, setMarketTab] = useState<MarketTabId>("1x2");
+  const [marketTab, setMarketTab] = useState<MarketTabId>("best");
 
   const filteredCards = useMemo(() => {
     const q = searchText.trim().toLowerCase();

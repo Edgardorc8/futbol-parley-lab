@@ -115,9 +115,11 @@ function renderBest(centro: CentroPronosticosResponse | undefined, onToggle = vi
 }
 
 describe("<MatchesTable> consenso unificado", () => {
-  it("la pestaña Mejor Pick muestra el pick verificado y no el pick crudo del motor", () => {
+  it("la pestaña Mejor Pick aparece primera y muestra el pick verificado y no el pick crudo del motor", () => {
     renderBest(CENTRO_CONSENSO);
-    expect(screen.getByRole("tab", { name: "Mejor Pick" })).toBeInTheDocument();
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs[0]).toHaveTextContent("Mejor Pick");
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     expect(screen.getAllByText("Más de 2.5 Goles").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("1.85")).toBeInTheDocument();
     expect(screen.getByText("Más 2.5")).toBeInTheDocument();

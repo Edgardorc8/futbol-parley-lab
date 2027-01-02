@@ -53,6 +53,7 @@ interface MarketCellInfo {
 }
 
 const MARKET_TABS: { id: MarketTabId; label: string; icon?: "flag" | "cards" | "star" }[] = [
+  { id: "best", label: "Mejor Pick", icon: "star" },
   { id: "1x2", label: "1X2 (Ganador)" },
   { id: "ou25", label: "Menos/Más de 2.5" },
   { id: "btts", label: "Ambos equipos anotan" },
@@ -60,7 +61,6 @@ const MARKET_TABS: { id: MarketTabId; label: string; icon?: "flag" | "cards" | "
   { id: "dnb", label: "Sin Empate" },
   { id: "corners", label: "Córners 9.5", icon: "flag" },
   { id: "tarjetas", label: "Tarjetas 4.5", icon: "cards" },
-  { id: "best", label: "Mejor Pick", icon: "star" },
 ];
 
 function shortPickLabel(mercado: string, seleccion: string): string {
