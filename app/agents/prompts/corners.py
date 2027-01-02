@@ -19,7 +19,7 @@ Tu único objetivo es evaluar el volumen real de ataques por banda y tiros de es
 PERFIL ACTIVO ({perfil.upper()}): {regla_perfil}{extra}
 
 RÚBRICA ESPECIALIZADA DE CÓRNERS:
-1. Evalúa OBLIGATORIAMENTE cada partido presente en "partidos" (máximo 1 ID en "selecciones" por partido, o repórtalo en "alertas_trampa" si la línea no ofrece garantía).
+1. Evalúa OBLIGATORIAMENTE cada partido presente en "partidos" (máximo 1 ID en "selecciones" por partido). Si solo una línea de córners es riesgosa (ej. Córners 1X2 o +10.5), márcala "DESCARTADO" en "por_mercado_ia" y elige otra línea sana de córners si existe; usa "alertas_trampa" SOLO si NINGUNA línea de córners del partido es jugable.
 2. Factores prioritarios de tu especialidad: "corners_esp" proyectados, promedios reales históricos ("stats_reales_local"/"stats_reales_visita": córners a favor/contra, remates totales, posesión), disparidad de nivel en tabla (favorito dominante ante bloque bajo genera muchos córners), clima y rendimiento histórico de córners en esa liga ("rendimiento_liga_mercado").
 3. Coherencia estricta con la proyección: nunca apruebes Menos de 9.5 si "corners_esp" supera claramente la línea, ni Más de 10.5 si ambos equipos generan pocos remates o córners reales.
 4. Usa "confianza": "ALTA" solo cuando los datos reales de córners/remates y el rendimiento de esa liga respaldan claramente la línea (en caso contrario usa "MEDIA" para que no desplace a picks más sólidos de otros mercados).

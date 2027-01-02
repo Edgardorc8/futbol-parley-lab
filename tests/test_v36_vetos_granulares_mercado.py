@@ -254,3 +254,160 @@ def test_over_under_contradiccion_respeta_lineas_numericas() -> None:
         {"mercado": "Córners UNDER 9.5", "seleccion": "Menos de 9.5 Córners"},
         {"mercado": "Córners OVER 9.5", "seleccion": "Más de 9.5 Córners"},
     ) is True
+
+
+def test_vps_caso_soc_osa_por_mercado_aprobado_jamas_termina_en_evitar(monkeypatch) -> None:
+    """Reproduce el bug exacto del VPS (SOC vs OSA / TOU vs ANG):
+    goles aprueba Total OVER 2.5 solo en `por_mercado_ia` (no en `selecciones`),
+    mientras resultado y córners reportan alerta_trampa. Jamás debe quedar en evitar=True.
+    """
+    monkeypatch.setattr(
+        AI,
+        "detectar_proveedores_disponibles",
+        lambda check_local=False: {
+            "proveedores": {"gemini": {"disponible": True}, "openrouter": {"disponible": True}},
+            "activos": ["gemini", "openrouter"],
+            "doble_proveedor_real": True,
+            "local_disponible": False,
+            "nube_disponible": True,
+        },
+    )
+    monkeypatch.setattr(AI, "_persistir_analisis_en_bd", lambda *a, **kw: 0)
+    monkeypatch.setattr(AI, "_escribir_json_atomico", lambda *a, **kw: None)
+
+    def _fake_router(prompt: str, *, cadena, rol="analista", temperatura=0.22, gemini_modelos=None, on_progress=None):
+        if rol == "auditor":
+            paq = json.loads(prompt.split("PAQUETE A AUDITAR:\n", 1)[1].strip())
+            return {
+                "evaluaciones": [
+                    {"id": p["id"], "veredicto": "APROBADO", "id_alternativo": "", "nota": "Confirmado doble IA."}
+                    for p in paq["picks_propuestos"]
+                ],
+                "veredicto_combinada": "OK",
+            }, "openrouter:judge", "openrouter"
+
+        paq = json.loads(prompt.split("DATOS REALES DE LA JORNADA:\n", 1)[1].strip())
+        dom = paq.get("especialista_dominio")
+        p0 = paq["partidos"][0]
+        if dom == "goles":
+            # Pone Total OVER 2.5 solo en por_mercado_ia = APROBADO (sin incluirlo en selecciones)
+            opt_o25 = p0["opciones"][0]
+            return {
+                "resumen_jornada": "Goles con valor.",
+                "selecciones": [],
+                "por_mercado_ia": [
+                    {"id": opt_o25["id"], "veredicto": "APROBADO", "nota": "Fragilidad defensiva respalda Más de 2.5 goles."}
+                ],
+                "alertas_trampa": [],
+            }, "gemini:flash-lite", "gemini"
+        return {
+            "resumen_jornada": "Volatilidad.",
+            "selecciones": [],
+            "por_mercado_ia": [],
+            "alertas_trampa": [{"partido": p0["partido"], "motivo": f"Alta volatilidad en {dom}."}],
+        }, "gemini:flash-lite", "gemini"
+
+    monkeypatch.setattr(AI, "_llamar_router_json", _fake_router)
+    centro = {"fecha": "2027-01-02", "partidos_cards": [_mk_card_rm_getafe()]}
+    res = AI.generar_picks_agente(centro, None, liga="esp.1", perfil="seguro", modo="consenso", refrescar=True)
+
+    assert res["ok"] is True
+    assert res["alertas_trampa"] == []
+    ent = res["por_partido"]["401882749"]
+    assert ent["evitar"] is False
+    assert ent["pick_oficial"] is not None
+    assert ent["pick_oficial"]["mercado"] == "Total OVER 2.5"
+    assert ent["pick_oficial"]["auditoria_estado"] == "CONSENSO_DOBLE_IA"
+    mkts = {m["mercado"]: m for m in ent["mercados"]}
+    assert mkts["Total OVER 2.5"]["veredicto_conjunto"] == "APROBADO"
+    assert mkts["Hándicap -1.5"]["veredicto_conjunto"] == "DESCARTADO"
+    assert mkts["Córners OVER 8.5"]["veredicto_conjunto"] == "DESCARTADO"
+
+
+def test_vps_caso_sun_hul_rechazo_goles_no_contamina_handicap_ni_doble_oportunidad(monkeypatch) -> None:
+    """Reproduce la captura exacta de Sunderland vs Hull City:
+    Goles y Córners rechazan sus dominios, Resultado no rechaza Doble Oportunidad @1.35.
+    La nota de Goles jamás puede pegarse encima de Hándicap ni Doble Oportunidad.
+    """
+    monkeypatch.setattr(
+        AI,
+        "detectar_proveedores_disponibles",
+        lambda check_local=False: {
+            "proveedores": {"gemini": {"disponible": True}},
+            "activos": ["gemini"],
+            "doble_proveedor_real": False,
+            "local_disponible": False,
+            "nube_disponible": True,
+        },
+    )
+    monkeypatch.setattr(AI, "_persistir_analisis_en_bd", lambda *a, **kw: 0)
+    monkeypatch.setattr(AI, "_escribir_json_atomico", lambda *a, **kw: None)
+
+    card_sun = {
+        "game_id": "209724",
+        "fecha": "2027-01-02",
+        "hora": "11:00 AM",
+        "liga": "eng.1",
+        "liga_nombre": "Premier League",
+        "partido": "SUN vs HUL",
+        "completado": False,
+        "home": {"nombre": "Sunderland"},
+        "away": {"nombre": "Hull City"},
+        "resumen_tabla": {"marcador_pred": "1 - 1", "xg_total": 2.2, "corners_total": 9.8},
+        "perfil": {"goles_esperados_totales": 2.2},
+        "pick_duro": {
+            "disponible": True,
+            "mercado": "Doble Oportunidad",
+            "seleccion": "Sunderland o Hull City (12)",
+            "cuota_ejecutable": 1.35,
+            "probabilidad": 0.691,
+        },
+        "mercados": [
+            {"mercado": "Doble Oportunidad", "seleccion": "Sunderland o Hull City (12)", "tipo_cuota": "DIRECTA", "cuota_ejecutable": 1.35, "probabilidad": 0.691, "ev_real": 0.01},
+            {"mercado": "Hándicap +1.5", "seleccion": "Hull City +1.5 Goles", "tipo_cuota": "DIRECTA", "cuota_ejecutable": 1.23, "probabilidad": 0.718, "ev_real": -0.02},
+            {"mercado": "Total OVER 1.5", "seleccion": "Over 1.5 Goles", "tipo_cuota": "DIRECTA", "cuota_ejecutable": 1.49, "probabilidad": 0.645, "ev_real": -0.01},
+            {"mercado": "Córners UNDER 10.5", "seleccion": "Menos de 10.5 Córners", "tipo_cuota": "DIRECTA", "cuota_ejecutable": 1.48, "probabilidad": 0.619, "ev_real": -0.01},
+        ],
+    }
+
+    def _fake_router(prompt: str, *, cadena, rol="analista", temperatura=0.22, gemini_modelos=None, on_progress=None):
+        paq = json.loads(prompt.split("DATOS REALES DE LA JORNADA:\n", 1)[1].strip())
+        dom = paq.get("especialista_dominio")
+        if dom == "goles":
+            return {
+                "resumen_jornada": "Goles inciertos.",
+                "selecciones": [],
+                "por_mercado_ia": [],
+                "alertas_trampa": [{"partido": "SUN vs HUL", "motivo": "Ineficiencia goleadora hace impredecible cualquier línea de goles."}],
+            }, "gemini:flash-lite", "gemini"
+        if dom == "corners":
+            return {
+                "resumen_jornada": "Córners volátiles.",
+                "selecciones": [],
+                "por_mercado_ia": [],
+                "alertas_trampa": [{"partido": "SUN vs HUL", "motivo": "Promedios de córners extremadamente volátiles."}],
+            }, "gemini:flash-lite", "gemini"
+        # Resultado no emite selección ni rechazo
+        return {"resumen_jornada": "OK", "selecciones": [], "por_mercado_ia": [], "alertas_trampa": []}, "gemini:flash-lite", "gemini"
+
+    monkeypatch.setattr(AI, "_llamar_router_json", _fake_router)
+    centro = {"fecha": "2027-01-02", "partidos_cards": [card_sun]}
+    res = AI.generar_picks_agente(centro, None, liga="eng.1", perfil="seguro", modo="auto", refrescar=True)
+
+    assert res["ok"] is True
+    ent = res["por_partido"]["209724"]
+    assert ent["evitar"] is False
+    assert ent["pick_oficial"] is not None
+    assert ent["pick_oficial"]["mercado"] == "Doble Oportunidad"
+    mkts = {m["mercado"]: m for m in ent["mercados"]}
+    # Goles y Córners quedan descartados con SU PROPIA nota
+    assert mkts["Total OVER 1.5"]["veredicto_conjunto"] == "DESCARTADO"
+    assert "línea de goles" in mkts["Total OVER 1.5"]["nota_mercado"]
+    assert mkts["Córners UNDER 10.5"]["veredicto_conjunto"] == "DESCARTADO"
+    assert "córners" in mkts["Córners UNDER 10.5"]["nota_mercado"].lower()
+    # Resultado (Doble Oportunidad y Hándicap) JAMÁS recibe la nota de goles ni se marca descartado
+    assert mkts["Doble Oportunidad"]["veredicto_conjunto"] == "APROBADO"
+    assert "línea de goles" not in mkts["Doble Oportunidad"]["nota_mercado"]
+    assert mkts["Hándicap +1.5"]["veredicto_conjunto"] != "DESCARTADO"
+    assert "línea de goles" not in mkts["Hándicap +1.5"]["nota_mercado"]
+

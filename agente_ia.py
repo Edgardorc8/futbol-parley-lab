@@ -1486,10 +1486,13 @@ def generar_picks_agente(
     regla_perfil = PERFILES_AGENTE[perf_norm]
     cadena_analista, cadena_auditor = _resolver_cadenas_router(modo_norm, estado_provs)
 
+    from app.agents.context_builder import dominio_de_opcion
     from app.agents.critic_judge import aplicar_reemplazos_juez, promover_respaldo_tras_veto
     from app.agents.guardrails import (
         clave_ranking_pick,
         construir_combinada_optima,
+        es_trampa_jugo_bajo,
+        puntaje_calidad_pick,
         seleccionar_mejor_pick_estrella,
     )
     from app.agents.prompts import PROMPT_VERSION
@@ -1898,6 +1901,14 @@ def generar_picks_agente(
         except Exception:
             pass
 
+    dominios_rechazados_map: dict[str, dict[str, str]] = {}
+    if isinstance(raw_ia.get("dominios_rechazados"), dict):
+        for pk_dr, doms_dr in raw_ia["dominios_rechazados"].items():
+            if isinstance(doms_dr, dict):
+                dominios_rechazados_map[str(pk_dr).strip().upper()] = {
+                    str(dk): str(dv) for dk, dv in doms_dr.items()
+                }
+
     # V8 INVARIANTE ANTI-CONTRADICCIÓN ABSOLUTO (GLOBAL + POR TIPO DE APUESTA):
     # 1. Filtrar selecciones vetadas por el Auditor Escéptico y garantizar máximo 1 selección por partido
     sel_limpias: list[dict] = []
@@ -1910,13 +1921,61 @@ def generar_picks_agente(
             continue
         vistos_p_final.add(pk_u)
         sel_limpias.append(s)
+
+    # Invariante 2 (Rescate post-auditoría): si algún partido no está en `sel_limpias` pero SÍ tiene
+    # mercados APROBADOS / CONSENSO_DOBLE_IA (o PRECAUCION sólidos) en `eval_mercados_raw`,
+    # promover el mejor mercado sano y evitar que el partido caiga en `trampas_set` (`evitar=True`).
+    rescate_por_partido: dict[str, list[tuple[tuple[int, int, float], dict]]] = {}
+    for pid_m, obj_m in eval_mercados_raw.items():
+        if str(obj_m.get("auditoria_estado") or "").upper() == "VETADO":
+            continue
+        verd_m = str(obj_m.get("veredicto_conjunto") or "").upper()
+        if verd_m not in ("APROBADO", "PRECAUCION"):
+            continue
+        pk_m = str(obj_m.get("partido") or "").strip().upper()
+        if not pk_m or pk_m in vistos_p_final:
+            continue
+        cuota_m = float(obj_m.get("cuota_ejecutable") or 0.0)
+        prob_m = float(obj_m.get("probabilidad") or 0.0)
+        aud_m = str(obj_m.get("auditoria_estado") or "UNICO").upper()
+        if cuota_m < 1.25:
+            continue
+        if aud_m != "CONSENSO_DOBLE_IA":
+            if verd_m == "APROBADO" and prob_m < 0.50:
+                continue
+            if verd_m == "PRECAUCION" and (prob_m < 0.58 or cuota_m < 1.30 or es_trampa_jugo_bajo(cuota_m, prob_m, perfil=perf_norm)):
+                continue
+        tier_aud = 0 if aud_m == "CONSENSO_DOBLE_IA" else (1 if verd_m == "APROBADO" else 2)
+        en_banda = 0 if (1.32 <= cuota_m <= 2.05) else 1
+        sc_m = puntaje_calidad_pick(
+            {
+                **obj_m,
+                "confianza": "ALTA" if tier_aud <= 1 else "MEDIA",
+                "auditoria_estado": aud_m,
+            },
+            perfil=perf_norm,
+        )
+        rescate_por_partido.setdefault(pk_m, []).append(((tier_aud, en_banda, -sc_m), obj_m))
+
+    for pk_m, lista_r in rescate_por_partido.items():
+        lista_r.sort(key=lambda x: x[0])
+        elegido_r = dict(lista_r[0][1])
+        aud_r = str(elegido_r.get("auditoria_estado") or "UNICO").upper()
+        verd_r = str(elegido_r.get("veredicto_conjunto") or "PRECAUCION").upper()
+        elegido_r["accion_ia"] = "AJUSTADO_RESPALDO"
+        elegido_r["confianza"] = "ALTA" if (aud_r == "CONSENSO_DOBLE_IA" or verd_r == "APROBADO") else "MEDIA"
+        elegido_r["razon"] = str(elegido_r.get("nota_mercado") or elegido_r.get("razon") or "").strip()
+        elegido_r.setdefault("riesgo", "")
+        vistos_p_final.add(pk_m)
+        sel_limpias.append(elegido_r)
+
     selecciones = sel_limpias
 
     # 2. Si pick_estrella fue vetado o no existe, promover el #1 de selecciones limpias
     if pick_estrella and pick_estrella.get("auditoria_estado") == "VETADO":
-        pick_estrella = dict(selecciones[0]) if selecciones else None
+        pick_estrella = seleccionar_mejor_pick_estrella(selecciones, actual=None, perfil=perf_norm)
     elif not pick_estrella and selecciones:
-        pick_estrella = dict(selecciones[0])
+        pick_estrella = seleccionar_mejor_pick_estrella(selecciones, actual=None, perfil=perf_norm)
 
     # 3. Construir bloque oficial unificado (1 pick por partido; si fue elegido, nunca puede figurar en trampas)
     partidos_recomendados_u = {str(s.get("partido") or "").strip().upper() for s in selecciones}
@@ -1942,23 +2001,59 @@ def generar_picks_agente(
         partidos_en_cons.add(str(pick_estrella["partido"]))
         picks_oficiales_consenso.insert(0, dict(pick_estrella))
 
-    # Completar con picks oficiales del Motor para partidos que la IA no mencionó ni marcó como trampa
+    # Completar con el mejor mercado NO descartado y fuera de dominios rechazados para partidos
+    # que no recibieron selección explícita ni veto global.
+    opts_por_partido_comp: dict[str, list[dict]] = {}
     for mid_cat, item_cat in catalogo.items():
-        if not item_cat.get("es_pick_oficial_motor"):
+        opts_por_partido_comp.setdefault(str(item_cat["partido"]), []).append(item_cat)
+
+    for pk_p, opts_cand in opts_por_partido_comp.items():
+        pk_u = pk_p.strip().upper()
+        if pk_p in partidos_en_cons or pk_u in trampas_set:
             continue
-        pk_p = str(item_cat["partido"])
-        if pk_p in partidos_en_cons or pk_p.upper() in trampas_set:
-            continue
-        partidos_en_cons.add(pk_p)
-        picks_oficiales_consenso.append({
-            **item_cat,
-            "accion_ia": "MOTOR",
-            "confianza": "MEDIA",
-            "razon": "",
-            "riesgo": "",
-            "auditoria_estado": "UNICO",
-            "auditoria_nota": "",
-        })
+        doms_rej_p = dominios_rechazados_map.get(pk_u, {})
+        elegibles_m: list[tuple[tuple[int, int, float], dict]] = []
+        for item_cat in opts_cand:
+            pid_c = str(item_cat.get("pick_id") or "")
+            ev_c = eval_mercados_raw.get(pid_c)
+            if ev_c and (
+                str(ev_c.get("veredicto_conjunto") or "").upper() == "DESCARTADO"
+                or str(ev_c.get("auditoria_estado") or "").upper() == "VETADO"
+            ):
+                continue
+            if dominio_de_opcion(item_cat) in doms_rej_p:
+                continue
+            cuota_c = float(item_cat.get("cuota_ejecutable") or 0.0)
+            prob_c = float(item_cat.get("probabilidad") or 0.0)
+            if cuota_c < 1.20:
+                continue
+            es_of_m = 0 if item_cat.get("es_pick_oficial_motor") else 1
+            en_banda_c = 0 if (1.30 <= cuota_c <= 2.10) else 1
+            elegibles_m.append(((es_of_m, en_banda_c, -prob_c), item_cat))
+
+        if elegibles_m:
+            elegibles_m.sort(key=lambda x: x[0])
+            item_best = elegibles_m[0][1]
+            partidos_en_cons.add(pk_p)
+            picks_oficiales_consenso.append({
+                **item_best,
+                "accion_ia": "MOTOR",
+                "confianza": "MEDIA",
+                "razon": "",
+                "riesgo": "",
+                "auditoria_estado": "UNICO",
+                "auditoria_nota": "",
+            })
+        else:
+            # Si 100% de las opciones de todos sus dominios fueron rechazadas, ahora sí marcar evitar
+            trampas_set.add(pk_u)
+            mot_neutro = "Sin mercados con valor suficiente en los tipos de apuesta evaluados para este partido."
+            trampas_motivo[pk_u] = mot_neutro
+            alertas.append({
+                "partido": pk_p,
+                "partido_completo": opts_cand[0].get("partido_completo") or pk_p,
+                "motivo": mot_neutro,
+            })
 
     # 4. Garantizar que combinada_ia concuerde 100% con picks_oficiales_consenso y no contenga partidos trampa
     mapa_of_cons = {str(p["partido"]): p for p in picks_oficiales_consenso}
@@ -2056,6 +2151,8 @@ def generar_picks_agente(
         for opt in opts_p:
             pid_o = opt["pick_id"]
             bkt = opt.get("tipo_apuesta") or CP.tipo_apuesta_bucket(opt.get("mercado"))
+            dom_opt = dominio_de_opcion(opt)
+            mot_dom_rej = (dominios_rechazados_map.get(p_up) or {}).get(dom_opt, "")
             es_of_este = bool(
                 pick_of
                 and opt.get("mercado") == pick_of.get("mercado")
@@ -2063,19 +2160,24 @@ def generar_picks_agente(
             )
             ev_ia = eval_mercados_raw.get(pid_o)
 
-            if es_evitar:
-                verd_f = "DESCARTADO"
-                nota_ev_esp = str((ev_ia or {}).get("nota_mercado") or (ev_ia or {}).get("auditoria_nota") or "").strip()
-                nota_f = nota_ev_esp or mot_evitar or "Partido descartado en la revisión conjunta."
-            elif es_of_este:
+            # Invariante 3: JAMÁS contaminar un mercado con la nota de otro dominio ni
+            # sobrescribir un mercado APROBADO/CONSENSO_DOBLE_IA a DESCARTADO.
+            if es_of_este:
                 verd_f = "APROBADO"
                 nota_f = (pick_of.get("razon") or (ev_ia or {}).get("nota_mercado") or "").strip()
             elif pick_of and CP.contradice_seleccion_partido(opt, pick_of):
                 verd_f = "DESCARTADO"
                 nota_f = f"Descartado por coherencia con la selección principal ({pick_of.get('seleccion')})."
             elif ev_ia is not None:
-                verd_f = ev_ia.get("veredicto_conjunto") or "PRECAUCION"
-                nota_f = (ev_ia.get("nota_mercado") or ev_ia.get("auditoria_nota") or "").strip()
+                verd_f = str(ev_ia.get("veredicto_conjunto") or "PRECAUCION").upper()
+                nota_f = str(ev_ia.get("nota_mercado") or ev_ia.get("auditoria_nota") or "").strip()
+            elif mot_dom_rej:
+                # Este mercado pertenece específicamente a un dominio rechazado: usar SOLO la nota de ese dominio
+                verd_f = "DESCARTADO"
+                nota_f = mot_dom_rej
+            elif es_evitar:
+                verd_f = "DESCARTADO"
+                nota_f = "Mercado sin respaldo suficiente en esta jornada."
             else:
                 # Si el agente no emitió nota específica para esta familia pero pasa coherencia intra-partido
                 verd_f = "APROBADO" if float(opt.get("probabilidad") or 0.0) >= 0.54 else "PRECAUCION"

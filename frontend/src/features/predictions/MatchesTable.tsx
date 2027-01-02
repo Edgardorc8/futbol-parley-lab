@@ -491,9 +491,7 @@ export function MatchesTable({
                         !card.completado &&
                           (marketTab === "best"
                             ? isTrap
-                            : cellEval
-                              ? cellEval.veredicto_conjunto === "DESCARTADO"
-                              : isTrap),
+                            : cellEval?.veredicto_conjunto === "DESCARTADO"),
                       );
                       const blockAction = marketTab === "best" ? isTrap : isCellDiscarded;
                       const blockReason =

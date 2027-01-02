@@ -182,7 +182,6 @@ export function MatchDetailPage() {
       if (ev?.veredicto_conjunto === "APROBADO") return 1;
       if (ev?.veredicto_conjunto === "PRECAUCION") return 2;
       if (ev?.veredicto_conjunto === "DESCARTADO") return 4;
-      if (consensus.evitar) return 4;
       return 3;
     };
 
@@ -437,9 +436,7 @@ export function MatchDetailPage() {
                             m.seleccion === pickDuro.seleccion,
                         );
                         const ev = consensusEvalMap.get(`${m.mercado}|${m.seleccion}`);
-                        const isDiscarded = Boolean(
-                          ev ? ev.veredicto_conjunto === "DESCARTADO" : consensus.evitar,
-                        );
+                        const isDiscarded = Boolean(ev?.veredicto_conjunto === "DESCARTADO");
                         const isApproved = Boolean(
                           !isDiscarded && (isOfficial || ev?.veredicto_conjunto === "APROBADO"),
                         );

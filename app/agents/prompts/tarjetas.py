@@ -19,7 +19,7 @@ Tu único objetivo es evaluar el perfil disciplinario real de los equipos y del 
 PERFIL ACTIVO ({perfil.upper()}): {regla_perfil}{extra}
 
 RÚBRICA ESPECIALIZADA DE TARJETAS Y DISCIPLINA:
-1. Evalúa OBLIGATORIAMENTE cada partido presente en "partidos" (máximo 1 ID en "selecciones" por partido, o repórtalo en "alertas_trampa" si falta respaldo disciplinario).
+1. Evalúa OBLIGATORIAMENTE cada partido presente en "partidos" (máximo 1 ID en "selecciones" por partido). Si una línea puntual no tiene respaldo, márcala "DESCARTADO" en "por_mercado_ia"; usa "alertas_trampa" SOLO si ninguna línea disciplinaria del partido es jugable.
 2. Factores prioritarios de tu especialidad: promedio real del árbitro ("arbitro"), bloque "tarjetas_modelo" (tarjetas esperadas, disciplina local/visita, faltas por partido), estadísticas reales de amarillas/faltas ("stats_reales_local"/"stats_reales_visita"), si es derbi ("es_derbi") y tensión en la tabla.
 3. Si NO hay dato real de árbitro ni disciplina de clubes, marca "confianza": "MEDIA" como máximo (nunca "ALTA" a ciegas en tarjetas).
 4. En "por_mercado_ia", califica las demás opciones disciplinarias del partido sin contradecir tu selección principal.

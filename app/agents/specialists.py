@@ -11,7 +11,7 @@ from app.agents.context_builder import (
     dominios_presentes_en_dossier,
     filtrar_dossier_por_dominio,
 )
-from app.agents.guardrails import puntaje_calidad_pick
+from app.agents.guardrails import es_trampa_jugo_bajo, puntaje_calidad_pick
 from app.agents.prompts import construir_prompt_especialista
 from app.agents.types import (
     PROFILE_TO_DOMAINS,
@@ -163,12 +163,15 @@ def ejecutar_especialistas_en_paralelo(
             alias_a_canon[eq_c.upper()] = p_c
 
     ids_por_partido_dominio: dict[tuple[str, SpecialistDomain], list[str]] = {}
+    dominios_disponibles_por_partido: dict[str, set[SpecialistDomain]] = {}
     for pid_cat, item_cat in catalogo.items():
         pk_cat = str(item_cat.get("partido") or "").strip().upper()
         if not pk_cat:
             continue
         dom_cat = dominio_de_opcion(item_cat)
         ids_por_partido_dominio.setdefault((pk_cat, dom_cat), []).append(pid_cat)
+        dominios_disponibles_por_partido.setdefault(pk_cat, set()).add(dom_cat)
+    rechazos_por_partido_dominio: dict[str, dict[SpecialistDomain, str]] = {}
 
     for r_spec in resultados:
         raw = r_spec["raw"]
@@ -248,10 +251,11 @@ def ejecutar_especialistas_en_paralelo(
             pk_al = p_canon.upper()
             mot_al = str(al["motivo"]).strip()
             # El rechazo de un especialista solo descarta los mercados de SU dominio
-            # (ej. rechazar Hándicap/1X2 jamás bloquea Goles, Córners ni Tarjetas).
+            # (ej. rechazar Goles o Hándicap jamás bloquea ni contamina otros dominios).
             trampas_por_partido.setdefault(pk_al, []).append(
                 (dom_n, {"partido": p_canon, "motivo": mot_al, "dominio": dom_n})
             )
+            rechazos_por_partido_dominio.setdefault(pk_al, {})[dom_n] = mot_al
             for pid_d in ids_por_partido_dominio.get((pk_al, dom_n), []):
                 prev_m = por_mercado_map.get(pid_d)
                 if prev_m is None or prev_m.get("veredicto") != "APROBADO":
@@ -261,20 +265,78 @@ def ejecutar_especialistas_en_paralelo(
                         "nota": mot_al,
                     }
 
+    # Invariante 1: si un partido no quedó en `selecciones` pero SÍ tiene algún mercado
+    # APROBADO (o PRECAUCION sólido) en `por_mercado_map`, promover automáticamente el mejor
+    # en lugar de clasificar el partido como trampa.
+    cands_promocion: dict[str, list[tuple[tuple[int, float], dict[str, Any]]]] = {}
+    for pid_m, ev_m in por_mercado_map.items():
+        verd_m = str(ev_m.get("veredicto") or "").upper()
+        if verd_m not in ("APROBADO", "PRECAUCION"):
+            continue
+        base_m = catalogo.get(pid_m)
+        if not base_m:
+            continue
+        pk_m = str(base_m.get("partido") or "").strip().upper()
+        if not pk_m or pk_m in mejor_por_partido:
+            continue
+        cuota_m = float(base_m.get("cuota_ejecutable") or 0.0)
+        prob_m = float(base_m.get("probabilidad") or 0.0)
+        if cuota_m < 1.25:
+            continue
+        if verd_m == "APROBADO" and prob_m < 0.50:
+            continue
+        if verd_m == "PRECAUCION" and (prob_m < 0.58 or cuota_m < 1.30 or es_trampa_jugo_bajo(cuota_m, prob_m, perfil=perfil)):
+            continue
+        conf_m = "ALTA" if verd_m == "APROBADO" else "MEDIA"
+        sc_m = puntaje_calidad_pick(
+            {
+                **base_m,
+                "confianza": conf_m,
+                "auditoria_estado": "UNICO",
+                "alerta_sobreconfianza": bool(base_m.get("alerta_sobreconfianza")),
+            },
+            perfil=perfil,
+        )
+        dom_m = dominio_de_opcion(base_m)
+        cand_m = {
+            "id": pid_m,
+            "accion_ia": "CONFIRMAR" if base_m.get("es_pick_oficial_motor") else "AJUSTAR",
+            "confianza": conf_m,
+            "razon": str(ev_m.get("nota") or "").strip(),
+            "riesgo": "",
+            "especialista_dominio": dom_m,
+        }
+        cands_promocion.setdefault(pk_m, []).append(((0 if verd_m == "APROBADO" else 1, -sc_m), cand_m))
+
+    for pk_m, lista_c in cands_promocion.items():
+        lista_c.sort(key=lambda x: x[0])
+        mejor_por_partido[pk_m] = (-lista_c[0][0][1], lista_c[0][1])
+
     # Ordenar selecciones finales por score descendente
     sels_ord = [item for _, item in sorted(mejor_por_partido.values(), key=lambda x: -x[0])]
     pick_estrella = dict(sels_ord[0]) if sels_ord else None
 
-    # Un partido SOLO pasa a trampa global (`evitar`) si NINGÚN especialista encontró
-    # una opción jugable en ningún dominio. Nunca se borra un pick sano de otro mercado.
+    # Invariante 2: Un partido SOLO pasa a trampa global (`evitar`) si:
+    #   (a) NINGÚN especialista propuso ni aprobó ningún mercado en `mejor_por_partido`, Y
+    #   (b) TODOS los dominios activos con opciones reales para ese partido lo rechazaron.
+    # Si un especialista de Goles rechazó Goles pero Resultado no rechazó Resultado, el partido NO se bloquea.
     alertas_finales: list[dict[str, Any]] = []
     for pk_al, lista_al in trampas_por_partido.items():
-        if pk_al not in mejor_por_partido and lista_al:
-            obj_al = lista_al[0][1]
-            alertas_finales.append({
-                "partido": obj_al["partido"],
-                "motivo": obj_al["motivo"],
-            })
+        if pk_al in mejor_por_partido or not lista_al:
+            continue
+        doms_activos_p = dominios_disponibles_por_partido.get(pk_al, set()) & set(dominios_ok)
+        doms_rechazados_p = set(rechazos_por_partido_dominio.get(pk_al, {}).keys())
+        if doms_activos_p and not doms_activos_p.issubset(doms_rechazados_p):
+            continue
+        obj_al = lista_al[0][1]
+        alertas_finales.append({
+            "partido": obj_al["partido"],
+            "motivo": (
+                "Sin mercados con valor suficiente en los tipos de apuesta evaluados para este partido."
+                if len(doms_rechazados_p) >= 2
+                else obj_al["motivo"]
+            ),
+        })
 
     comb_ids = [
         str(s["id"])
@@ -299,5 +361,6 @@ def ejecutar_especialistas_en_paralelo(
         "selecciones": sels_ord,
         "por_mercado_ia": list(por_mercado_map.values()),
         "alertas_trampa": alertas_finales,
+        "dominios_rechazados": rechazos_por_partido_dominio,
     }
     return raw_unificado, modelo_principal, prov_principal, dominios_ok
