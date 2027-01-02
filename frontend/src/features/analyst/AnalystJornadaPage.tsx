@@ -320,7 +320,7 @@ export function AnalystJornadaPage() {
   );
 
   const picksSummary = useMemo(() => {
-    if (!activeData?.ok || !leagueAlreadyAnalyzed) return [];
+    if (!activeData?.ok || !hasResultsForScope) return [];
     const raw = activeData.picks_oficiales?.length
       ? activeData.picks_oficiales
       : (activeData.selecciones ?? []);
@@ -334,7 +334,7 @@ export function AnalystJornadaPage() {
       out.push(s);
     }
     return out;
-  }, [activeData, leagueAlreadyAnalyzed, selectedLeague, trampasSet]);
+  }, [activeData, hasResultsForScope, selectedLeague, trampasSet]);
 
   const pickEstrella = useMemo(() => {
     if (selectedLeague === "TODAS") {

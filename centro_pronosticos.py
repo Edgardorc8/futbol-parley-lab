@@ -969,6 +969,40 @@ def _nivel_confianza(m: dict) -> str | None:
     return "MODERADA"
 
 
+def _es_cuota_trampa_jugo_bajo(m: dict) -> bool:
+    """Cuota ultra-baja (< 1.30) sin probabilidad suficiente (< 84%) para compensar el margen."""
+    cuota = float(m.get("cuota_ejecutable") or 0.0)
+    prob = float(m.get("probabilidad") or 0.0)
+    return 1.0 < cuota < 1.30 and prob < 0.84
+
+
+def _buscar_alternativa_banda_sana(
+    base: list[dict],
+    top: dict,
+    analisis_previo: dict,
+    memoria: dict | None,
+) -> dict | None:
+    """Mejor opción del mismo partido en banda @1.32-@1.85 con prob >= 62%, coherente y fuera de cuarentena."""
+    sanas = [
+        m
+        for m in base
+        if not (m.get("mercado") == top.get("mercado") and m.get("seleccion") == top.get("seleccion"))
+        and 1.32 <= float(m.get("cuota_ejecutable") or 0.0) <= 1.85
+        and float(m.get("probabilidad") or 0.0) >= 0.62
+        and (m.get("coherencia") or {}).get("estado") != "CONTRADICCIÓN QUE REQUIERE REVISIÓN"
+        and _estado_acierto_mercado(m.get("mercado"), memoria) != "CUARENTENA"
+    ]
+    if not sanas:
+        return None
+    sanas.sort(
+        key=lambda m: (
+            -_score_pick_duro(m, analisis_previo, memoria),
+            -(float(m.get("probabilidad") or 0.0)),
+        )
+    )
+    return sanas[0]
+
+
 def seleccionar_pick_duro_partido(
     a: dict,
     mercados_eval: list[dict],
@@ -1031,6 +1065,13 @@ def seleccionar_pick_duro_partido(
         ),
     )
     top = dict(candidatos_ord[0])
+    # Filtro anti-jugo-bajo: una cuota < 1.30 con prob < 84% exige ~5 aciertos por cada fallo.
+    # Si el mismo partido ofrece una opción sana en banda @1.32-@1.85 (prob >= 62%), se prefiere esa.
+    if _es_cuota_trampa_jugo_bajo(top):
+        sana = _buscar_alternativa_banda_sana(base, top, analisis_previo, mem_eff)
+        if sana is not None:
+            top = dict(sana)
+            top["reemplazo_jugo_bajo"] = True
     top_fam = _familia_mercado(top.get("mercado"))
     alt = None
     alts_familia: list[dict] = []

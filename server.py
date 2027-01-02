@@ -464,6 +464,10 @@ _SYNC_STATE: dict = {
 }
 _ULTIMO_REANALISIS_AGENTE_BG: dict[tuple[str, str], float] = {}
 _AGENTE_BG_COOLDOWN_SEG = 900.0  # Máx 1 re-análisis automático cada 15 min por liga si cambió la huella
+_DELTA_ON_DEMAND_LOCK = threading.Lock()
+_DELTA_ON_DEMAND_INFLIGHT: set[str] = set()
+_DELTA_ON_DEMAND_LAST: dict[str, float] = {}
+_DELTA_ON_DEMAND_COOLDOWN_SEG = 120.0
 
 
 _SSE_LOCK = threading.Lock()
@@ -1579,17 +1583,26 @@ def api_detalle_partido(game_id: str, fecha: str = None, user: dict = Depends(re
     riesgo = _construir_resumen_riesgo(f, banca, partidos, user_id=uid)
     mem_v9 = _obtener_memoria_jornada(f, partidos)
     ag_cache = None if _es_entorno_test() else AI.obtener_cache_agente_reciente(str(f))
-    centro, _ = _construir_centro_congelado(f, partidos, riesgo, mem_v9, agente_cache=ag_cache, sellar=True)
+    centro, congelados = _construir_centro_congelado(f, partidos, riesgo, mem_v9, agente_cache=ag_cache, sellar=True)
+    if not _es_entorno_test() and congelados:
+        ag_cache = AI.integrar_veredictos_congelados(ag_cache, congelados, centro=centro)
+    permitidas = CL.resolver_ligas_permitidas_usuario(user)
+    ag_cache = _filtrar_agente_por_ligas(ag_cache, permitidas)
+    perfil_u = H.obtener_perfil_usuario_ia(uid)
+    ag_cache = AI.personalizar_picks_agente_para_usuario(ag_cache, perfil_u)
 
     card = next((c for c in centro.get("partidos_cards") or [] if str(c.get("game_id")) == str(game_id)), None)
     if card is None:
         raise HTTPException(404, "Este partido no está disponible para la fecha seleccionada.")
 
     slug = card.get("liga") or ""
-    if slug and slug not in CL.resolver_ligas_permitidas_usuario(user):
+    if slug and slug not in permitidas:
         raise HTTPException(403, {"code": "PLAN_UPGRADE_REQUIRED", "message": "Esta competición no está incluida en tu plan actual."})
-    h_id = str((card.get("home") or {}).get("id") or "")
-    a_id = str((card.get("away") or {}).get("id") or "")
+    from app.services.consensus_unifier import unificar_tarjeta_partido
+
+    card_unif, consenso_partido = unificar_tarjeta_partido(card, ag_cache)
+    h_id = str((card_unif.get("home") or {}).get("id") or "")
+    a_id = str((card_unif.get("away") or {}).get("id") or "")
     hoy_vet = dt.datetime.now(F.VET).date()
     corte = F._ahora_utc() if f >= hoy_vet else f
 
@@ -1599,7 +1612,8 @@ def api_detalle_partido(game_id: str, fecha: str = None, user: dict = Depends(re
 
     return {
         "fecha": str(f),
-        "partido": card,
+        "partido": card_unif,
+        "consenso_partido": consenso_partido,
         "historial_local": hist_h,
         "historial_visitante": hist_a,
         "clasificacion": clasif,
@@ -2020,6 +2034,10 @@ def api_centro_pronosticos(fecha: str = None, refrescar: bool = False, user: dic
     agente_cache = _filtrar_agente_por_ligas(agente_cache, permitidas)
     perfil_u = H.obtener_perfil_usuario_ia(uid)
     agente_cache = AI.personalizar_picks_agente_para_usuario(agente_cache, perfil_u)
+    from app.services.consensus_unifier import unificar_centro_con_consenso
+
+    centro_salida = unificar_centro_con_consenso(centro, agente_cache)
+    _disparar_delta_agente_si_faltan_partidos(f, centro_salida)
     mis_tickets_dia = H.listar_tickets_usuario_fecha(uid, str(f))
     return {
         "fecha": str(f),
@@ -2031,7 +2049,7 @@ def api_centro_pronosticos(fecha: str = None, refrescar: bool = False, user: dic
         "ligas_permitidas": sorted(permitidas),
         "mis_tickets_dia": mis_tickets_dia,
         "perfil_usuario_ia": perfil_u,
-        **centro,
+        **centro_salida,
     }
 
 
@@ -2587,7 +2605,53 @@ def excel(fecha: str = None, user: dict = Depends(require_active_subscription)):
     return FileResponse(d["path"], filename=Path(d["path"]).name)
 
 
-def _reanalizar_agente_bg_si_cambio(fecha_hoy: dt.date, banca: float) -> bool:
+def _disparar_delta_agente_si_faltan_partidos(fecha_obj: dt.date, centro_salida: dict) -> bool:
+    """Dispara Análisis Delta silencioso en background si hoy o mañana tienen partidos con cuota aún sin verificar."""
+    if _es_entorno_test():
+        return False
+    hoy = GR.fecha_operativa_hoy()
+    if fecha_obj < hoy or fecha_obj > (hoy + dt.timedelta(days=1)):
+        return False
+    faltantes = [
+        c
+        for c in (centro_salida.get("partidos_cards") or [])
+        if isinstance(c, dict)
+        and not c.get("completado")
+        and not c.get("verificado_consenso")
+        and bool((c.get("pick_duro") or {}).get("disponible"))
+    ]
+    if not faltantes:
+        return False
+
+    f_str = str(fecha_obj)
+    ahora_m = time.monotonic()
+    with _DELTA_ON_DEMAND_LOCK:
+        if f_str in _DELTA_ON_DEMAND_INFLIGHT:
+            return False
+        if (ahora_m - float(_DELTA_ON_DEMAND_LAST.get(f_str, 0.0))) < _DELTA_ON_DEMAND_COOLDOWN_SEG:
+            return False
+        _DELTA_ON_DEMAND_INFLIGHT.add(f_str)
+        _DELTA_ON_DEMAND_LAST[f_str] = ahora_m
+
+    def _run_bg() -> None:
+        try:
+            _reanalizar_agente_bg_si_cambio(fecha_obj, _obtener_banca_canonica(), ignorar_cooldown=True)
+        except Exception:
+            pass
+        finally:
+            with _DELTA_ON_DEMAND_LOCK:
+                _DELTA_ON_DEMAND_INFLIGHT.discard(f_str)
+
+    threading.Thread(target=_run_bg, daemon=True).start()
+    return True
+
+
+def _reanalizar_agente_bg_si_cambio(
+    fecha_hoy: dt.date,
+    banca: float,
+    *,
+    ignorar_cooldown: bool = False,
+) -> bool:
     """Sprint C: Pre-cómputo silencioso en BD y Análisis Delta solo de partidos nuevos o con huella modificada."""
     if _es_entorno_test():
         return False
@@ -2647,7 +2711,7 @@ def _reanalizar_agente_bg_si_cambio(fecha_hoy: dt.date, banca: float) -> bool:
 
     ahora_m = time.monotonic()
     k_cd = (f_str, "__DELTA_BG__")
-    if (ahora_m - float(_ULTIMO_REANALISIS_AGENTE_BG.get(k_cd, 0.0))) < _AGENTE_BG_COOLDOWN_SEG:
+    if (not ignorar_cooldown) and (ahora_m - float(_ULTIMO_REANALISIS_AGENTE_BG.get(k_cd, 0.0))) < _AGENTE_BG_COOLDOWN_SEG:
         return False
     _ULTIMO_REANALISIS_AGENTE_BG[k_cd] = ahora_m
 
@@ -2801,6 +2865,9 @@ def _iniciar_auto_sync_si_corresponde():
             banca_ini = _obtener_banca_canonica()
             _correr(hoy, bankroll=banca_ini)
             _reanalizar_agente_bg_si_cambio(hoy, banca_ini)
+            manana = hoy + dt.timedelta(days=1)
+            _correr(manana, bankroll=banca_ini)
+            _reanalizar_agente_bg_si_cambio(manana, banca_ini)
         except Exception:
             pass
         try:

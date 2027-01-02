@@ -264,6 +264,57 @@ describe("MatchDetailPage (Parte B)", () => {
     expect(screen.getByText(/Clasificación — Liga Portugal/i)).toBeInTheDocument();
   });
 
+  it("usa consenso_partido del detalle (F5 / enlace directo) sin depender del centro", async () => {
+    apiRequestMock.mockResolvedValue({
+      ...mockDetail,
+      consenso_partido: {
+        analizado: true,
+        evitar: true,
+        motivo_evitar: "Partido trampa con tendencia alta a empate táctico",
+        pick_oficial: null,
+        mercados: [],
+      },
+      partido: {
+        ...mockDetail.partido,
+        evitar: true,
+        verificado_consenso: true,
+        pick_duro: { disponible: false },
+      },
+    });
+    renderMatch("/partido/m-100?fecha=2026-12-26");
+
+    await waitFor(() => {
+      expect(screen.getByText("PARTIDO A EVITAR HOY")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /Agregar a Boleta/i })).not.toBeInTheDocument();
+    expect(screen.queryByText("PICK DURO")).not.toBeInTheDocument();
+  });
+
+  it("muestra el pick oficial del consenso en lugar del pick crudo", async () => {
+    apiRequestMock.mockResolvedValue({
+      ...mockDetail,
+      consenso_partido: {
+        analizado: true,
+        evitar: false,
+        pick_oficial: {
+          disponible: true,
+          mercado: "Total OVER 2.5",
+          seleccion: "Over 2.5 Goles",
+          probabilidad: 0.58,
+          cuota_ejecutable: 1.95,
+          razon: "Ritmo alto de ambos equipos.",
+        },
+        mercados: [],
+      },
+    });
+    renderMatch("/partido/m-100?fecha=2026-12-26");
+
+    await waitFor(() => {
+      expect(screen.getByText("PICK DURO")).toBeInTheDocument();
+    });
+    expect(screen.getAllByText(/Over 2.5|Más de 2.5/i).length).toBeGreaterThanOrEqual(1);
+  });
+
   it("permite agregar PICK DURO a la boleta desde el Hero", async () => {
     renderMatch("/partido/m-100?fecha=2026-12-26");
 

@@ -1106,6 +1106,25 @@
   font-weight: 600;
 }
 
+.match-hint-bad {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.match-hint-muted {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.match-hint-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--warning);
+  font-weight: 600;
+  vertical-align: middle;
+}
+
 .probs-trio {
   display: inline-flex;
   align-items: center;

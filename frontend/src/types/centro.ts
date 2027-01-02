@@ -116,6 +116,9 @@ export interface CentroPickDestacado {
   nota_mercado?: string;
   nota_disciplina?: string;
   resultado?: string;
+  evitar?: boolean;
+  motivo_evitar?: string;
+  confianza?: string;
 }
 
 export interface CentroPickLiquidado {
@@ -235,6 +238,10 @@ export interface CentroMatchCard {
   proyecciones_tarjetas?: CentroMercadoItem[];
   pick_duro?: CentroPickDestacado | null;
   pick_liquidado?: CentroPickLiquidado | null;
+  evitar?: boolean;
+  motivo_evitar?: string;
+  verificado_consenso?: boolean;
+  consenso_mercados?: AgenteMercadoEval[];
   perfil?: PerfilPartido;
   analisis_previo?: AnalisisPrevio;
   enriquecimiento?: EnriquecimientoPartido;
@@ -367,8 +374,17 @@ export interface LeagueStandingRow {
   dg: number;
 }
 
+export interface ConsensoPartidoPayload {
+  analizado?: boolean;
+  evitar?: boolean;
+  motivo_evitar?: string;
+  pick_oficial?: CentroPickDestacado | null;
+  mercados?: AgenteMercadoEval[];
+}
+
 export interface PartidoDetalleResponse {
   partido?: CentroMatchCard;
+  consenso_partido?: ConsensoPartidoPayload | null;
   historial_local?: TeamRecentHistory;
   historial_visitante?: TeamRecentHistory;
   clasificacion?: {

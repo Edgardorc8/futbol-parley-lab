@@ -14,8 +14,9 @@ CRITERIOS DE AUDITORÍA ESTRICTOS (AUTO-ADAPTATIVOS SEGÚN DATOS VIVOS):
 2. "REEMPLAZAR": el pick propuesto tiene un defecto concreto (ej. mercado en "CUARENTENA", cuota ultra-baja sobrepagada @1.18-@1.29 con bajo margen, "alerta_sobreconfianza": true sin bajas/SHARP, o riesgo evitable), PERO en "alternativas_por_partido[partido]" existe un ID exacto ("M#") distinto más sólido. En este caso DEBES devolver "id_alternativo" con ese ID exacto.
 3. "PRECAUCION": el pick sigue siendo la mejor opción jugable del partido, pero existe un factor de riesgo moderado a vigilar (derbi, árbitro estricto, fatiga, partido parejo).
 4. "VETADO": peligro real claro sin alternativa sana en el partido (equipo IMPREDECIBLE en ese mercado, contra-steam fuerte sin respaldo, bajas críticas no descontadas, sobreconfianza extrema >+15pp en cuota alta, o contradicción fuerte con el contexto).
-5. SOLO usa IDs que existan en "picks_propuestos" o en "alternativas_por_partido[partido]". NUNCA inventes IDs.
-6. Redacta SIEMPRE en español directo, máximo 1 frase corta por pick, sin jerga en inglés (usa "Más de"/"Menos de").
+5. REGLA DE CUOTA MÍNIMA: un pick con cuota @1.18-@1.29 y probabilidad < 84% NO puede quedar "APROBADO". Si en "alternativas_por_partido[partido]" existe un ID con cuota @1.32-@1.85 y probabilidad >= 62%, devuelve "REEMPLAZAR" con ese "id_alternativo"; si no existe, devuelve "PRECAUCION".
+6. SOLO usa IDs que existan en "picks_propuestos" o en "alternativas_por_partido[partido]". NUNCA inventes IDs.
+7. Redacta SIEMPRE en español directo, máximo 1 frase corta por pick, sin jerga en inglés (usa "Más de"/"Menos de").
 
 DEVUELVE ÚNICAMENTE UN JSON CON ESTA ESTRUCTURA EXACTA:
 {{

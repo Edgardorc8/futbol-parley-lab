@@ -31,7 +31,7 @@ import type {
   H2HMatchRow,
   PartidoDetalleResponse,
 } from "../../types/centro";
-import { resolveConsensusMatchInfo } from "../../utils/centroHelpers";
+import { resolveCardConsensus } from "../../utils/centroHelpers";
 import {
   formatEs,
   formatMarketTag,
@@ -148,8 +148,8 @@ export function MatchDetailPage() {
   }, [stream.snapshots]);
 
   const consensus = useMemo(
-    () => resolveConsensusMatchInfo(centro, gameId, card?.partido ?? ""),
-    [centro, gameId, card?.partido],
+    () => resolveCardConsensus(centro, card ?? null, detailQuery.data?.consenso_partido ?? null),
+    [centro, card, detailQuery.data?.consenso_partido],
   );
 
   const pickDuro = useMemo(() => {
@@ -158,7 +158,7 @@ export function MatchDetailPage() {
     if (consensus.pickOficial) {
       return { ...consensus.pickOficial, disponible: true };
     }
-    return card.pick_duro ?? null;
+    return card.pick_duro?.disponible ? card.pick_duro : null;
   }, [card, consensus]);
 
   const consensusEvalMap = useMemo(() => {

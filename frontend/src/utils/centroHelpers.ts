@@ -3,8 +3,10 @@ import type { BadgeVariant } from "../components/ui/Badge";
 import type {
   AgenteMercadoEval,
   CentroCombinada,
+  CentroMatchCard,
   CentroPickDestacado,
   CentroPronosticosResponse,
+  ConsensoPartidoPayload,
 } from "../types/centro";
 
 const MARKET_KEYS = [
@@ -263,6 +265,60 @@ export function resolveConsensusMatchInfo(
     };
   }
   return { analizado: false, evitar: false, motivoEvitar: "", pickOficial: null, mercados: [] };
+}
+
+const EMPTY_CONSENSUS: ConsensusMatchInfo = {
+  analizado: false,
+  evitar: false,
+  motivoEvitar: "",
+  pickOficial: null,
+  mercados: [],
+};
+
+/**
+ * Fuente única de verdad por partido en el cliente.
+ * Prioridad: payload de detalle (`consenso_partido`) → `agente_cache` del centro → campos ya unificados
+ * por el backend en la tarjeta (`evitar`, `verificado_consenso`, `pick_duro`).
+ */
+export function resolveCardConsensus(
+  centro: CentroPronosticosResponse | undefined,
+  card: Pick<
+    CentroMatchCard,
+    "game_id" | "partido" | "evitar" | "motivo_evitar" | "verificado_consenso" | "pick_duro" | "consenso_mercados"
+  > | null | undefined,
+  detail?: ConsensoPartidoPayload | null,
+): ConsensusMatchInfo {
+  if (!card) return EMPTY_CONSENSUS;
+  if (detail?.analizado) {
+    return {
+      analizado: true,
+      evitar: Boolean(detail.evitar),
+      motivoEvitar: detail.motivo_evitar ?? "",
+      pickOficial: detail.evitar ? null : (detail.pick_oficial ?? null),
+      mercados: detail.mercados ?? [],
+    };
+  }
+  const fromCentro = resolveConsensusMatchInfo(centro, String(card.game_id), card.partido ?? "");
+  if (fromCentro.analizado) return fromCentro;
+  if (card.evitar) {
+    return {
+      analizado: true,
+      evitar: true,
+      motivoEvitar: card.motivo_evitar ?? "",
+      pickOficial: null,
+      mercados: card.consenso_mercados ?? [],
+    };
+  }
+  if (card.verificado_consenso) {
+    return {
+      analizado: true,
+      evitar: false,
+      motivoEvitar: "",
+      pickOficial: card.pick_duro?.disponible ? card.pick_duro : null,
+      mercados: card.consenso_mercados ?? [],
+    };
+  }
+  return EMPTY_CONSENSUS;
 }
 
 export function getResultBadge(estado: string | null | undefined): {

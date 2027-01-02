@@ -1,4 +1,5 @@
 import {
+  IconAlertTriangle,
   IconBallFootball,
   IconCalendar,
   IconCards,
@@ -15,11 +16,18 @@ import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Skeleton, useMinimumSkeleton } from "../../components/ui/Skeleton";
 import type { TicketLeg } from "../../types/api";
-import type { CentroMatchCard, LeagueMeta, MarketTabId } from "../../types/centro";
+import type {
+  CentroMatchCard,
+  CentroPronosticosResponse,
+  LeagueMeta,
+  MarketTabId,
+} from "../../types/centro";
+import { resolveCardConsensus, type ConsensusMatchInfo } from "../../utils/centroHelpers";
 import { formatEs, formatOdds, formatPct } from "../../utils/format";
 
 export interface MatchesTableProps {
   cards: CentroMatchCard[];
+  centro?: CentroPronosticosResponse;
   marketTab: MarketTabId;
   onChangeMarketTab: (tab: MarketTabId) => void;
   getLeagueMeta: (slug: string) => LeagueMeta;
@@ -52,7 +60,7 @@ const MARKET_TABS: { id: MarketTabId; label: string; icon?: "flag" | "cards" | "
   { id: "dnb", label: "Sin Empate" },
   { id: "corners", label: "Córners 9.5", icon: "flag" },
   { id: "tarjetas", label: "Tarjetas 4.5", icon: "cards" },
-  { id: "best", label: "Pick del Modelo", icon: "star" },
+  { id: "best", label: "Mejor Pick", icon: "star" },
 ];
 
 function shortPickLabel(mercado: string, seleccion: string): string {
@@ -72,7 +80,11 @@ function shortPickLabel(mercado: string, seleccion: string): string {
   return formatEs(mercado).slice(0, 11);
 }
 
-function buildMarketCell(card: CentroMatchCard, tab: MarketTabId): MarketCellInfo {
+function buildMarketCell(
+  card: CentroMatchCard,
+  tab: MarketTabId,
+  consensus: ConsensusMatchInfo,
+): MarketCellInfo {
   const rt = card.resumen_tabla ?? {};
   const cuo = rt.cuotas ?? {};
   const mkts = card.mercados ?? [];
@@ -243,14 +255,29 @@ function buildMarketCell(card: CentroMatchCard, tab: MarketTabId): MarketCellInf
     };
   }
 
-  const pk = card.pick_duro;
+  // Mejor Pick: 100% concordante con el veredicto conjunto (modelo + consenso verificado)
+  if (consensus.evitar) {
+    return {
+      probs: [{ label: "—", isHigh: false }],
+      predLabel: "Evitar",
+      predMid: true,
+      odds: null,
+      probReal: null,
+      mktKey: "",
+      selKey: "",
+      isCardProjection: false,
+    };
+  }
+  const pk = consensus.pickOficial
+    ? { ...consensus.pickOficial, disponible: true }
+    : card.pick_duro;
   return {
     probs: [{ label: pk?.disponible ? formatPct(pk.probabilidad) : "—", isHigh: true }],
     predLabel:
       pk?.disponible && pk.mercado && pk.seleccion
         ? shortPickLabel(pk.mercado, pk.seleccion)
         : "—",
-    predMid: !pk?.es_valor_positivo,
+    predMid: !(consensus.pickOficial || pk?.es_valor_positivo),
     odds: pk?.cuota_ejecutable ?? null,
     probReal: pk?.probabilidad ?? null,
     mktKey: pk?.mercado || "",
@@ -282,6 +309,7 @@ function probHeaderLabel(tab: MarketTabId): string {
 
 export function MatchesTable({
   cards,
+  centro,
   marketTab,
   onChangeMarketTab,
   getLeagueMeta,
@@ -297,22 +325,25 @@ export function MatchesTable({
   const showSkeleton = useMinimumSkeleton(isLoading, 200);
 
   const { grouped, hiddenWithoutOdds } = useMemo(() => {
-    const visible: { card: CentroMatchCard; cell: MarketCellInfo }[] = [];
+    type Entry = { card: CentroMatchCard; cell: MarketCellInfo; consensus: ConsensusMatchInfo };
+    const visible: Entry[] = [];
     let hidden = 0;
 
     for (const card of cards) {
-      const cell = buildMarketCell(card, marketTab);
+      const consensus = resolveCardConsensus(centro, card);
+      const cell = buildMarketCell(card, marketTab, consensus);
       const hasOdds = cell.odds !== null && cell.odds > 1.0;
       const isCardProj =
         marketTab === "tarjetas" && Number(card.resumen_tabla?.tarjetas_esperadas || 0) > 0;
-      if (hasOdds || card.completado || isCardProj) {
-        visible.push({ card, cell });
+      const isBestTrap = marketTab === "best" && consensus.evitar;
+      if (hasOdds || card.completado || isCardProj || isBestTrap) {
+        visible.push({ card, cell, consensus });
       } else {
         hidden += 1;
       }
     }
 
-    const byLeague = new Map<string, { card: CentroMatchCard; cell: MarketCellInfo }[]>();
+    const byLeague = new Map<string, Entry[]>();
     for (const entry of visible) {
       const arr = byLeague.get(entry.card.liga);
       if (arr) {
@@ -323,7 +354,7 @@ export function MatchesTable({
     }
 
     return { grouped: [...byLeague.entries()], hiddenWithoutOdds: hidden };
-  }, [cards, marketTab]);
+  }, [cards, centro, marketTab]);
 
   return (
     <div className="dashboard-primary">
@@ -422,7 +453,7 @@ export function MatchesTable({
                         </span>
                       </td>
                     </tr>,
-                    ...items.map(({ card, cell }) => {
+                    ...items.map(({ card, cell, consensus }) => {
                       const rt = card.resumen_tabla ?? {};
                       const promVal =
                         marketTab === "tarjetas"
@@ -452,9 +483,25 @@ export function MatchesTable({
                           seleccion: legCandidate.seleccion,
                         });
                       const pl = card.completado ? card.pick_liquidado : null;
+                      const isTrap = !card.completado && consensus.evitar;
+                      const cellEval = consensus.mercados.find(
+                        (em) => em.mercado === cell.mktKey && em.seleccion === cell.selKey,
+                      );
+                      const isCellDiscarded = Boolean(
+                        !card.completado &&
+                          (isTrap || cellEval?.veredicto_conjunto === "DESCARTADO"),
+                      );
+                      const hintPick = consensus.pickOficial
+                        ? consensus.pickOficial
+                        : card.pick_duro?.disponible
+                          ? card.pick_duro
+                          : null;
 
                       return (
-                        <tr key={card.game_id} className="row-clickable">
+                        <tr
+                          key={card.game_id}
+                          className={`row-clickable ${isCellDiscarded ? "row-muted" : ""}`}
+                        >
                           <td>
                             <div className="match-teams-cell">
                               <div className="match-lg-col">
@@ -512,11 +559,34 @@ export function MatchesTable({
                                 </button>
                                 <span className="match-hint">
                                   {card.hora || ""}
-                                  {card.pick_duro?.disponible && card.pick_duro.seleccion ? (
+                                  {pl?.seleccion ? (
+                                    <>
+                                      {" · "}
+                                      <span
+                                        className={
+                                          pl.resultado === "GANADA"
+                                            ? "match-hint-ok"
+                                            : pl.resultado === "PERDIDA"
+                                              ? "match-hint-bad"
+                                              : "match-hint-muted"
+                                        }
+                                      >
+                                        {formatEs(pl.seleccion)}
+                                      </span>
+                                    </>
+                                  ) : isTrap ? (
+                                    <>
+                                      {" · "}
+                                      <span className="match-hint-warn" title={consensus.motivoEvitar || undefined}>
+                                        <IconAlertTriangle size={16} stroke={2} aria-hidden="true" />
+                                        <span>Evitar hoy</span>
+                                      </span>
+                                    </>
+                                  ) : hintPick?.seleccion ? (
                                     <>
                                       {" · "}
                                       <span className="match-hint-ok">
-                                        {formatEs(card.pick_duro.seleccion)}
+                                        {formatEs(hintPick.seleccion)}
                                       </span>
                                     </>
                                   ) : null}
@@ -536,7 +606,10 @@ export function MatchesTable({
                           </td>
 
                           <td>
-                            <span className={`pred-pill ${cell.predMid ? "is-mid" : ""}`}>
+                            <span
+                              className={`pred-pill ${cell.predMid || isCellDiscarded ? "is-mid" : ""}`}
+                              title={isTrap ? consensus.motivoEvitar || undefined : cellEval?.nota_mercado || undefined}
+                            >
                               {cell.predLabel}
                             </span>
                           </td>
@@ -552,6 +625,8 @@ export function MatchesTable({
                           <td className="col-num">
                             {cell.odds ? (
                               <span className="odds-chip">{formatOdds(cell.odds)}</span>
+                            ) : isTrap ? (
+                              <span className="team-meta">—</span>
                             ) : (
                               <Badge variant="info">Proy.</Badge>
                             )}
@@ -576,6 +651,13 @@ export function MatchesTable({
                               ) : (
                                 <span className="team-meta">FIN</span>
                               )
+                            ) : isTrap ? (
+                              <span title={consensus.motivoEvitar || undefined}>
+                                <Badge variant="warning">
+                                  <IconAlertTriangle size={16} stroke={2} aria-hidden="true" />
+                                  <span>Evitar</span>
+                                </Badge>
+                              </span>
                             ) : cell.isCardProjection || !cell.mktKey ? (
                               <Badge variant="info">Proy.</Badge>
                             ) : (

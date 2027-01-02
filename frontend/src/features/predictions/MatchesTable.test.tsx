@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { CentroMatchCard, LeagueMeta } from "../../types/centro";
+import type { CentroMatchCard, CentroPronosticosResponse, LeagueMeta } from "../../types/centro";
 import { MatchesTable } from "./MatchesTable";
 
 const LEAGUES: Record<string, LeagueMeta> = {
@@ -44,6 +44,129 @@ const FIXTURE_CARDS: CentroMatchCard[] = [
     },
   },
 ];
+
+const CARD_TRAP: CentroMatchCard = {
+  game_id: "ita_201",
+  fecha: "2026-12-26",
+  hora: "12:00 PM",
+  liga: "eng.1",
+  liga_nombre: "Premier League",
+  partido: "Torino vs Venezia",
+  home: { nombre: "Torino" },
+  away: { nombre: "Venezia" },
+  resumen_tabla: { p1: 40, px: 30, p2: 30, pred_1x2: "1", cuotas: { "1": 2.1 } },
+  pick_duro: {
+    disponible: true,
+    mercado: "Doble Oportunidad",
+    seleccion: "Torino o Empate (1X)",
+    probabilidad: 0.74,
+    cuota_ejecutable: 1.3,
+  },
+};
+
+const CENTRO_CONSENSO: CentroPronosticosResponse = {
+  fecha: "2026-12-26",
+  partidos_cards: [...FIXTURE_CARDS, CARD_TRAP],
+  agente_cache: {
+    ok: true,
+    por_partido: {
+      epl_101: {
+        game_id: "epl_101",
+        partido: "Arsenal vs Chelsea",
+        liga: "eng.1",
+        evitar: false,
+        pick_oficial: {
+          game_id: "epl_101",
+          partido: "Arsenal vs Chelsea",
+          mercado: "Total OVER 2.5",
+          seleccion: "Over 2.5 Goles",
+          probabilidad: 0.64,
+          cuota_ejecutable: 1.85,
+        },
+        mercados: [],
+      },
+      ita_201: {
+        game_id: "ita_201",
+        partido: "Torino vs Venezia",
+        liga: "eng.1",
+        evitar: true,
+        motivo_evitar: "Tendencia alta a empate táctico",
+        pick_oficial: null,
+        mercados: [],
+      },
+    },
+  },
+};
+
+function renderBest(centro: CentroPronosticosResponse | undefined, onToggle = vi.fn()) {
+  return render(
+    <MatchesTable
+      cards={centro?.partidos_cards ?? FIXTURE_CARDS}
+      centro={centro}
+      marketTab="best"
+      onChangeMarketTab={vi.fn()}
+      getLeagueMeta={(s) => LEAGUES[s] ?? { slug: s, nombre: s, pais: "Europa", code: "EUR" }}
+      onOpenMatch={vi.fn()}
+      onToggleLeg={onToggle}
+      hasLeg={() => false}
+      selectedDate="2026-12-26"
+    />,
+  );
+}
+
+describe("<MatchesTable> consenso unificado", () => {
+  it("la pestaña Mejor Pick muestra el pick verificado y no el pick crudo del motor", () => {
+    renderBest(CENTRO_CONSENSO);
+    expect(screen.getByRole("tab", { name: "Mejor Pick" })).toBeInTheDocument();
+    expect(screen.getAllByText("Más de 2.5 Goles").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("1.85")).toBeInTheDocument();
+    expect(screen.getByText("Más 2.5")).toBeInTheDocument();
+    expect(screen.queryByText("1.75")).not.toBeInTheDocument();
+  });
+
+  it("un partido vetado muestra Evitar, sin cuota ni botón de boleta", async () => {
+    const user = userEvent.setup();
+    const onToggle = vi.fn();
+    renderBest(CENTRO_CONSENSO, onToggle);
+
+    expect(screen.getByText("Evitar hoy")).toBeInTheDocument();
+    expect(screen.getAllByText("Evitar").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("1.30")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Agregar Torino/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Agregar Más de 2.5 Goles a la boleta/i }));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it("sin consenso conserva el pick del motor como respaldo", () => {
+    renderBest(undefined);
+    expect(screen.getByText("1.75")).toBeInTheDocument();
+    expect(screen.queryByText("Evitar hoy")).not.toBeInTheDocument();
+  });
+
+  it("usa los campos unificados por el backend cuando no hay agente_cache", () => {
+    const trapCard: CentroMatchCard = {
+      ...CARD_TRAP,
+      evitar: true,
+      motivo_evitar: "Riesgo alto",
+      verificado_consenso: true,
+      pick_duro: { disponible: false },
+    };
+    render(
+      <MatchesTable
+        cards={[trapCard]}
+        marketTab="best"
+        onChangeMarketTab={vi.fn()}
+        getLeagueMeta={(s) => LEAGUES[s] ?? { slug: s, nombre: s, pais: "Europa", code: "EUR" }}
+        onOpenMatch={vi.fn()}
+        onToggleLeg={vi.fn()}
+        hasLeg={() => false}
+        selectedDate="2026-12-26"
+      />,
+    );
+    expect(screen.getByText("Evitar hoy")).toBeInTheDocument();
+  });
+});
 
 describe("<MatchesTable>", () => {
   it("renderiza logos, escudos HD y columnas clásicas sin EV ni CLV", () => {

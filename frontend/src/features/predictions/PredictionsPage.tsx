@@ -83,6 +83,7 @@ export function PredictionsPage() {
 
         <MatchesTable
           cards={filteredCards}
+          centro={centro}
           marketTab={marketTab}
           onChangeMarketTab={setMarketTab}
           getLeagueMeta={getLeagueMeta}

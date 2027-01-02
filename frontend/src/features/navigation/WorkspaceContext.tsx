@@ -1,8 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -39,6 +40,53 @@ interface WorkspaceContextValue {
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
+const SYNC_MAX_RETRIES = 5;
+
+/**
+ * Escucha el stream global de sincronización (§17) y revalida el centro cuando termina
+ * una verificación en segundo plano. Reconexión con backoff exponencial (1s→30s, máx 5).
+ */
+function useSyncRevalidation(enabled: boolean, selectedDate: string) {
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (!enabled || typeof EventSource === "undefined") return;
+    let source: EventSource | null = null;
+    let retries = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let closed = false;
+
+    const revalidate = () => {
+      void queryClient.invalidateQueries({ queryKey: ["centro-pronosticos", selectedDate] });
+    };
+
+    const connect = () => {
+      if (closed) return;
+      source = new EventSource("/api/v1/stream/sync");
+      source.addEventListener("connected", () => {
+        retries = 0;
+      });
+      source.addEventListener("agente_update", revalidate);
+      source.addEventListener("jornada_update", revalidate);
+      source.onerror = () => {
+        source?.close();
+        source = null;
+        if (closed || retries >= SYNC_MAX_RETRIES) return;
+        const delay = Math.min(30_000, 1000 * 2 ** retries);
+        retries += 1;
+        timer = setTimeout(connect, delay);
+      };
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (timer) clearTimeout(timer);
+      source?.close();
+    };
+  }, [enabled, queryClient, selectedDate]);
+}
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { status } = useAuth();
   const enabled = status === "authenticated";
@@ -46,6 +94,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [selectedDate, setSelectedDate] = useState<string>(() => todayIsoDate());
   const [selectedLeague, setSelectedLeague] = useState<string>("TODAS");
   const [searchText, setSearchText] = useState<string>("");
+
+  useSyncRevalidation(enabled, selectedDate);
 
   const ligasQuery = useQuery<ConfigLigasResponse>({
     queryKey: ["config-ligas"],
