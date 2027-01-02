@@ -161,12 +161,13 @@ def test_reintento_focalizado_recupera_partido_omitido_antes_del_auditor(monkeyp
         },
     )
 
-    intentos = {"analista": 0}
+    intentos = {"analista": 0, "reintento": 0}
 
     def _fake_router(prompt: str, *, cadena, rol="analista", temperatura=0.22, gemini_modelos=None, on_progress=None):
         if rol == "analista":
             intentos["analista"] += 1
             if "PARTIDOS PENDIENTES:\n" in prompt:
+                intentos["reintento"] += 1
                 payload = json.loads(prompt.split("PARTIDOS PENDIENTES:\n", 1)[1].strip())
                 sels = [
                     {
@@ -215,7 +216,7 @@ def test_reintento_focalizado_recupera_partido_omitido_antes_del_auditor(monkeyp
     ]
     res = AI.generar_picks_agente({"fecha": "2027-01-02", "partidos_cards": cards}, None, liga="TODAS", refrescar=True)
 
-    assert intentos["analista"] == 2
+    assert intentos["reintento"] == 1
     assert len(res["selecciones"]) == 3
     assert all(s["auditoria_estado"] == "CONSENSO_DOBLE_IA" for s in res["selecciones"])
     assert "por.1" in res["ligas_analizadas"]

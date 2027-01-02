@@ -34,9 +34,9 @@ MAX_ALERTAS_TRAMPA = 24
 MAX_AUDITOR_POR_LOTE = 20
 
 GEMINI_MODELS = (
-    "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
     "gemini-3-flash-preview",
+    "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 )
 
@@ -47,9 +47,9 @@ GROQ_MODELS = (
 )
 
 OPENROUTER_MODELS = (
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
     "nvidia/nemotron-3.5-super-vl:free",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
     "nvidia/nemotron-3.5-lightning:free",
     "openrouter/free",
 )
@@ -77,7 +77,7 @@ OLLAMA_PREFERIDOS_AUDITOR = (
 )
 
 PERFILES_AGENTE = {
-    "seguro": "Prioriza MÁXIMA PROBABILIDAD DE ACIERTO (picks sólidos entre 62% y 85% con cuota jugable >= 1.22, evitando sorpresas y partidos trampa).",
+    "seguro": "Prioriza MÁXIMA SOLIDEZ DE ACIERTO evitando pagar margen excesivo: prefiere banda saludable @1.35-@1.80 con probabilidad >= 60%, evitando cuotas @1.18-@1.29 salvo probabilidad >= 84% y evitando partidos trampa.",
     "equilibrado": "Balance óptimo entre probabilidad real alta (>= 55%) y valor positivo frente a la cuota del mercado.",
     "valor": "Busca los mejores bordes matemáticos (EV positivo) en cuotas medias y altas (>= 1.65) con respaldo táctico real.",
     "1x2": "Enfócate en mercados de Ganador Directo (1X2) y Apuesta Sin Empate con mayor respaldo estadístico.",
@@ -932,92 +932,19 @@ def _ejecutar_auditor_esceptico(
     modelo_analista: str,
     on_progress=None,
 ) -> tuple[dict[str, dict], str, str]:
-    """Paso 2 del Consejo de 2 Agentes: intenta refutar cada pick buscando trampas, sesgos y bajas."""
-    if not candidatos_auditar or not cadena_auditor:
-        return {}, "", "OMITIDO"
+    """Paso 2 del Consejo Multi-Agente: delega al Juez Escéptico modular con alternativas reales del partido."""
+    from app.agents.critic_judge import ejecutar_juez_esceptico
 
-    # Priorizar un proveedor DISTINTO al del Analista para tener verdadero Doble Proveedor
-    distintos = [p for p in cadena_auditor if p != prov_analista]
-    cadena_eff = distintos + [p for p in cadena_auditor if p == prov_analista]
-    doble_prov_esperado = bool(distintos)
-
-    partidos_idx = {p.get("partido"): {k: v for k, v in p.items() if k != "opciones"} for p in (dossier.get("partidos") or [])}
-    paquete_audit = {
-        "fecha": dossier.get("fecha"),
-        "post_mortem_agente": dossier.get("post_mortem_agente"),
-        "rendimiento_historico_sistema": dossier.get("rendimiento_historico_sistema"),
-        "rendimiento_liga_mercado": dossier.get("rendimiento_liga_mercado"),
-        "patrones_fallo_7d": dossier.get("patrones_fallo_7d"),
-        "calibracion_cuotas": dossier.get("calibracion_cuotas"),
-        "apuestas_aceptadas_usuario": dossier.get("apuestas_aceptadas_usuario"),
-        "picks_propuestos": [
-            {
-                "id": p["pick_id"],
-                "partido": p["partido"],
-                "mercado": p["mercado"],
-                "seleccion": p["seleccion"],
-                "prob_pct": round(float(p["probabilidad"]) * 100, 1),
-                "cuota": p["cuota_ejecutable"],
-                "ev_pct": round(float(p["ev_real"]) * 100, 1),
-                "razon_analista": p.get("razon"),
-                "contexto_partido": partidos_idx.get(p["partido"], {}),
-            }
-            for p in candidatos_auditar
-        ],
-        "combinada_propuesta": [pt["pick_id"] for pt in (combinada_ia.get("piernas") or [])] if combinada_ia else [],
-    }
-
-    prompt_aud = f"""Eres el AUDITOR ESCÉPTICO (Abogado del Diablo) de Fútbol Parley Lab.
-Otro analista IA propuso estos picks para hoy. Tu ÚNICA misión es auditar con rigor frío cada pick y detectar trampas antes de arriesgar dinero.
-
-CRITERIOS DE AUDITORÍA ESTRICTOS (AUTO-ADAPTATIVOS SEGÚN DATOS VIVOS):
-1. VETA ("VETADO") solo si detectas un peligro real claro: mercado marcado actualmente en "CUARENTENA" en "rendimiento_historico_sistema" o en "patrones_fallo_7d" propuesto para "pick_estrella" o "combinada_propuesta" cuando existe alternativa sana, bajas clave no descontadas, cuota alta (@2.01+) en banda históricamente sobreestimada sin respaldo claro, equipo marcado IMPREDECIBLE en ese mercado en el sistema, contradicción fuerte con marcador proyectado/clima extremo/viaje largo, o mercado con mal acierto/CLV negativo en esa liga.
-2. Marca "PRECAUCION" si el pick es jugable pero existe un factor de riesgo real (derbi, árbitro muy tarjetero, fatiga, partido muy parejo).
-3. Marca "APROBADO" cuando los números, contexto, cuota, historial vivo ("ALTO_ACIERTO", liga×mercado, CLV) y coherencia respaldan firmemente el pick para acertar el ticket.
-4. Redacta SIEMPRE en español directo, máximo 1 frase corta por pick, sin jerga en inglés (usa "Más de"/"Menos de").
-
-DEVUELVE ÚNICAMENTE UN JSON CON ESTA ESTRUCTURA EXACTA:
-{{
-  "evaluaciones": [
-    {{
-      "id": "M1",
-      "veredicto": "APROBADO",
-      "nota": "Confirmación breve o riesgo concreto detectado en 1 frase."
-    }}
-  ],
-  "veredicto_combinada": "Breve opinión de 1 frase sobre la solidez conjunta de la combinada."
-}}
-
-PAQUETE A AUDITAR:
-{json.dumps(paquete_audit, ensure_ascii=False)}
-"""
-    # Si cae en el mismo proveedor Gemini, usar el modelo ligero/alterno para mantener independencia
-    gem_alt = ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.1-flash-lite") if "3.5-flash" in modelo_analista else ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
-
-    raw_aud, mdl_aud, prov_aud = _llamar_router_json(
-        prompt_aud,
-        cadena=cadena_eff,
-        rol="auditor",
-        temperatura=0.10,
-        gemini_modelos=gem_alt,
+    return ejecutar_juez_esceptico(
+        dossier=dossier,
+        candidatos_auditar=candidatos_auditar,
+        combinada_ia=combinada_ia,
+        cadena_auditor=cadena_auditor,
+        prov_analista=prov_analista,
+        modelo_analista=modelo_analista,
+        llamar_router=_llamar_router_json,
         on_progress=on_progress,
     )
-    tipo_aud = "DOBLE_PROVEEDOR" if (prov_aud != prov_analista and doble_prov_esperado) else "DOBLE_PASE_ADVERSARIAL"
-    veredictos: dict[str, dict] = {}
-    for ev in raw_aud.get("evaluaciones") or []:
-        if not isinstance(ev, dict):
-            continue
-        pid = str(ev.get("id") or "").strip().upper()
-        verd = str(ev.get("veredicto") or "PRECAUCION").strip().upper()
-        if verd not in ("APROBADO", "PRECAUCION", "VETADO"):
-            verd = "PRECAUCION"
-        veredictos[pid] = {
-            "veredicto": verd,
-            "nota": str(ev.get("nota") or "").strip(),
-        }
-    if raw_aud.get("veredicto_combinada"):
-        veredictos["_COMBINADA"] = {"nota": str(raw_aud["veredicto_combinada"]).strip()}
-    return veredictos, mdl_aud, tipo_aud
 
 
 def calcular_fingerprint_jornada(dossier: dict, catalogo: dict[str, dict]) -> str:
@@ -1289,77 +1216,25 @@ def generar_picks_agente(
                     ) or fusionado
 
     regla_perfil = PERFILES_AGENTE[perf_norm]
-    peticion_extra = f"\nPETICIÓN ESPECÍFICA DEL USUARIO: {instr_limpia}" if instr_limpia else ""
-
-    prompt = f"""Eres el Agente Analista Cuantitativo de Fútbol Parley Lab trabajando EN UN SOLO BLOQUE CONJUNTO con nuestro Motor Matemático.
-Cada partido trae su "pick_oficial_motor_id" (marcado con "pick_motor": true) Y la mejor opción real disponible para CADA tipo de apuesta ("1X2", "OU25", "GOLES_OTROS", "BTTS", "DO_SE", "HANDICAP", "CORNERS", "TARJETAS").
-
-PERFIL ACTIVO ({perf_norm.upper()}): {regla_perfil}{peticion_extra}
-
-PROTOCOLO DE ANÁLISIS CONJUNTO POR PARTIDO Y POR TIPO DE APUESTA (OBLIGATORIO):
-1. Por cada partido tienes 3 acciones posibles para el pick principal:
-   - CONFIRMAR: mantén el "pick_oficial_motor_id" si los datos, bajas, clima, árbitro y contexto lo respaldan.
-   - AJUSTAR: cámbialo por otro ID del MISMO partido SOLO si existe una razón futbolística o matemática clara (bajas clave, clima extremo, perfil solicitado o mejor solidez).
-   - EVITAR: pon el partido en "alertas_trampa" y NO lo incluyas en "selecciones", "combinada_ia" ni como aprobado en "por_mercado_ia".
-2. REGLA DE UNICIDAD: en "selecciones" devuelve MÁXIMO 1 ID POR PARTIDO (nunca repitas el mismo partido).
-3. ANÁLISIS POR TIPO DE APUESTA ("por_mercado_ia"): revisa también las demás opciones disponibles de cada partido jugable (1X2, OU25, GOLES_OTROS, BTTS, DO_SE, HANDICAP, CORNERS, TARJETAS) y devuelve para cada ID evaluado su veredicto ("APROBADO", "PRECAUCION" o "DESCARTADO") y una nota breve en 1 frase basada en datos reales (bajas, árbitro, rachas, xG, córners/tarjetas). NUNCA apruebes un mercado que contradiga el pick principal del mismo partido (ej. si el pick principal es local o Más 2.5, descarta visitante o Menos 2.5).
-4. CONCORDANCIA TOTAL: "pick_estrella" debe ser el #1 de tus "selecciones", y las patas de "combinada_ia" (2 o 3 partidos distintos) deben salir EXCLUSIVAMENTE de esas mismas selecciones.
-5. SOLO usa IDs exactos ("M1", "M2", ...) del JSON adjunto. NUNCA inventes partidos, mercados ni cuotas.
-6. Redacta SIEMPRE en español directo, sin jerga en inglés (usa "Más de"/"Menos de", nunca "Over"/"Under").
-7. AUTO-ADAPTACIÓN CON TODA LA MEMORIA VIVA DEL SISTEMA (OBJETIVO: MÁXIMO ACIERTO EN TICKETS):
-   - Revisa "rendimiento_historico_sistema": prioriza para "pick_estrella" y "combinada_ia" los mercados que hoy estén en estado "ALTO_ACIERTO"; entre mercados con acierto similar, usa "roi_pct" positivo como desempate.
-   - Evita elegir mercados que hoy estén en estado "CUARENTENA" o en "patrones_fallo_7d" para "pick_estrella" o "combinada_ia" mientras existan opciones sanas en ese partido.
-   - Cruza también "rendimiento_liga_mercado" (acierto, ROI y CLV por liga), "calibracion_cuotas" (sé más estricto en bandas sobreestimadas), "hist_local_sistema"/"hist_visita_sistema" (evita 1X2 con equipos IMPREDECIBLE), "mov_cuota" (si aparece CONTRA es alerta roja de dinero profesional en contra; si aparece SHARP confirma el movimiento), "apuestas_aceptadas_usuario" (respeta cualquier apuesta ya pendiente hoy salvo alerta grave nueva), "post_mortem_agente" y "bajas_local"/"bajas_visita".
-
-DEVUELVE ÚNICAMENTE UN JSON CON ESTA ESTRUCTURA EXACTA:
-{{
-  "resumen_jornada": "2 frases claras resumiendo cómo se presenta la jornada o competición analizada.",
-  "pick_estrella": {{
-    "id": "M1",
-    "accion_ia": "CONFIRMAR",
-    "confianza": "ALTA",
-    "razon": "Por qué es la jugada más sólida en 1-2 frases.",
-    "riesgo": "Principal riesgo a vigilar en 1 frase corta."
-  }},
-  "combinada_ia": {{
-    "titulo": "Nombre corto del planteamiento (ej. Triple Sólida)",
-    "ids": ["M1", "M8", "M15"],
-    "razon": "Por qué estas patas se complementan bien en 1-2 frases."
-  }},
-  "selecciones": [
-    {{
-      "id": "M1",
-      "accion_ia": "CONFIRMAR",
-      "confianza": "ALTA",
-      "razon": "Justificación futbolística y estadística en 1 frase clara.",
-      "riesgo": "Riesgo principal en 1 frase."
-    }}
-  ],
-  "por_mercado_ia": [
-    {{
-      "id": "M2",
-      "veredicto": "APROBADO",
-      "nota": "Por qué este tipo de apuesta pasa o se descarta en 1 frase corta."
-    }}
-  ],
-  "alertas_trampa": [
-    {{
-      "partido": "ABC vs XYZ",
-      "motivo": "Por qué conviene evitarlo hoy."
-    }}
-  ]
-}}
-
-DATOS REALES DE LA JORNADA:
-{json.dumps(dossier, ensure_ascii=False)}
-"""
-
     cadena_analista, cadena_auditor = _resolver_cadenas_router(modo_norm, estado_provs)
-    raw_ia, modelo_usado, prov_analista = _llamar_router_json(
-        prompt,
-        cadena=cadena_analista,
-        rol="analista",
-        temperatura=0.22,
+
+    from app.agents.critic_judge import aplicar_reemplazos_juez
+    from app.agents.guardrails import (
+        clave_ranking_pick,
+        construir_combinada_optima,
+        seleccionar_mejor_pick_estrella,
+    )
+    from app.agents.prompts import PROMPT_VERSION
+    from app.agents.specialists import ejecutar_especialistas_en_paralelo
+
+    raw_ia, modelo_usado, prov_analista, especialistas_ok = ejecutar_especialistas_en_paralelo(
+        dossier,
+        catalogo,
+        perfil=perf_norm,
+        regla_perfil=regla_perfil,
+        instruccion=instr_limpia,
+        cadena_analista=cadena_analista,
+        llamar_router=_llamar_router_json,
         on_progress=on_progress,
     )
 
@@ -1596,21 +1471,27 @@ DATOS REALES DE LA JORNADA:
                     if t_ch and tipo_auditoria == "DESACTIVADA":
                         tipo_auditoria = t_ch
 
-            def _aplicar_aud(obj: dict | None):
-                if not obj:
-                    return
-                ev = veredictos.get(obj["pick_id"])
-                if not ev:
-                    return
-                v = ev["veredicto"]
-                obj["auditoria_estado"] = "CONSENSO_DOBLE_IA" if v == "APROBADO" else v
-                obj["auditoria_nota"] = ev.get("nota") or ""
+            n_reemplazos = 0
+            pick_estrella = aplicar_reemplazos_juez(pick_estrella, veredictos, catalogo)
+            if pick_estrella and pick_estrella.get("accion_ia") == "AJUSTADO_AUDITOR":
+                n_reemplazos += 1
 
-            _aplicar_aud(pick_estrella)
+            sels_post_aud: list[dict] = []
             for s in selecciones:
-                _aplicar_aud(s)
+                s_upd = aplicar_reemplazos_juez(s, veredictos, catalogo)
+                if s_upd:
+                    if s_upd.get("accion_ia") == "AJUSTADO_AUDITOR" and s_upd.get("pick_reemplazado_id") != (pick_estrella or {}).get("pick_reemplazado_id"):
+                        n_reemplazos += 1
+                    sels_post_aud.append(s_upd)
+            selecciones = sels_post_aud
+
             for obj_m in eval_mercados_raw.values():
-                _aplicar_aud(obj_m)
+                ev_m = veredictos.get(obj_m["pick_id"])
+                if not ev_m:
+                    continue
+                v_m = ev_m.get("veredicto") or "PRECAUCION"
+                obj_m["auditoria_estado"] = "CONSENSO_DOBLE_IA" if v_m == "APROBADO" else ("PRECAUCION" if v_m == "REEMPLAZAR" else v_m)
+                obj_m["auditoria_nota"] = ev_m.get("nota") or ""
                 if obj_m.get("auditoria_estado") == "VETADO":
                     obj_m["veredicto_conjunto"] = "DESCARTADO"
                     if obj_m.get("auditoria_nota"):
@@ -1621,44 +1502,40 @@ DATOS REALES DE LA JORNADA:
                     if obj_m.get("auditoria_nota") and not obj_m.get("nota_mercado"):
                         obj_m["nota_mercado"] = obj_m["auditoria_nota"]
 
-            # Si el Pick Estrella fue VETADO y existe un pick APROBADO por consenso, promoverlo
+            # Si el Pick Estrella fue VETADO, registrar alerta y promover el mejor consenso ALTA
             if pick_estrella and pick_estrella.get("auditoria_estado") == "VETADO":
-                aprobados = [s for s in selecciones if s.get("auditoria_estado") == "CONSENSO_DOBLE_IA"]
-                if aprobados:
-                    alertas.insert(0, {
-                        "partido": pick_estrella["partido"],
-                        "partido_completo": pick_estrella.get("partido_completo") or pick_estrella["partido"],
-                        "motivo": f"Descartado tras verificación ({pick_estrella['seleccion']}): {pick_estrella.get('auditoria_nota') or 'Riesgo elevado detectado.'}",
-                    })
-                    pick_estrella = dict(aprobados[0])
+                alertas.insert(0, {
+                    "partido": pick_estrella["partido"],
+                    "partido_completo": pick_estrella.get("partido_completo") or pick_estrella["partido"],
+                    "motivo": f"Descartado tras verificación ({pick_estrella['seleccion']}): {pick_estrella.get('auditoria_nota') or 'Riesgo elevado detectado.'}",
+                })
+                pick_estrella = None
 
-            # En combinada: aplicar auditoría y filtrar patas VETADAS si quedan >= 2 limpias
+            # Ordenar selecciones priorizando Consenso Doble IA + Confianza ALTA + banda de cuota saludable
+            selecciones.sort(key=lambda x: clave_ranking_pick(x, perfil=perf_norm))
+            pick_estrella = seleccionar_mejor_pick_estrella(
+                selecciones, actual=pick_estrella, perfil=perf_norm
+            )
+
+            # En combinada: aplicar reemplazos y reconstruir limpiando VETADO y priorizando ALTA + CONSENSO
             if combinada_ia:
+                mapa_sel_aud = {str(s["partido"]): s for s in selecciones}
+                piernas_aud: list[dict] = []
                 for pt in combinada_ia["piernas"]:
-                    _aplicar_aud(pt)
-                limpias = [pt for pt in combinada_ia["piernas"] if pt.get("auditoria_estado") != "VETADO"]
-                if len(limpias) < len(combinada_ia["piernas"]):
-                    partidos_ya = {p["partido"] for p in limpias}
-                    for s in selecciones:
-                        if len(limpias) >= 3:
-                            break
-                        if s.get("auditoria_estado") == "CONSENSO_DOBLE_IA" and s["partido"] not in partidos_ya:
-                            partidos_ya.add(s["partido"])
-                            limpias.append(dict(s))
-                if len(limpias) >= 2:
-                    ct, pc = 1.0, 1.0
-                    for pt in limpias:
-                        ct *= float(pt["cuota_ejecutable"])
-                        pc *= float(pt["probabilidad"])
-                    combinada_ia["piernas"] = limpias
-                    combinada_ia["cuota_total"] = round(ct, 2)
-                    combinada_ia["probabilidad_conjunta"] = round(pc, 4)
-                if veredictos.get("_COMBINADA"):
+                    pt_upd = mapa_sel_aud.get(str(pt.get("partido") or "")) or aplicar_reemplazos_juez(pt, veredictos, catalogo)
+                    if pt_upd and pt_upd.get("auditoria_estado") != "VETADO":
+                        piernas_aud.append(dict(pt_upd))
+                combinada_re = construir_combinada_optima(
+                    piernas_aud + selecciones,
+                    pick_estrella=pick_estrella,
+                    titulo=str(combinada_ia.get("titulo") or "Combinada Recomendada"),
+                    razon=str(combinada_ia.get("razon") or ""),
+                    perfil=perf_norm,
+                )
+                if combinada_re:
+                    combinada_ia = combinada_re
+                if combinada_ia and veredictos.get("_COMBINADA"):
                     combinada_ia["auditoria_nota"] = veredictos["_COMBINADA"]["nota"]
-
-            # Ordenar selecciones poniendo Consenso Doble IA arriba y Vetados al final
-            orden_aud = {"CONSENSO_DOBLE_IA": 0, "PRECAUCION": 1, "UNICO": 2, "VETADO": 3}
-            selecciones.sort(key=lambda x: (orden_aud.get(x.get("auditoria_estado"), 2), -(x.get("probabilidad") or 0.0)))
 
             n_apr = sum(1 for s in selecciones if s.get("auditoria_estado") == "CONSENSO_DOBLE_IA")
             n_pre = sum(1 for s in selecciones if s.get("auditoria_estado") == "PRECAUCION")
@@ -1669,6 +1546,7 @@ DATOS REALES DE LA JORNADA:
                 "modelo_analista": modelo_usado,
                 "modelo_auditor": modelo_auditor,
                 "aprobados": n_apr,
+                "reemplazados": n_reemplazos,
                 "precaucion": n_pre,
                 "vetados": n_vet,
             }
@@ -1967,6 +1845,9 @@ DATOS REALES DE LA JORNADA:
     resultado = {
         "ok": True,
         "version": "v12",
+        "arquitectura_agente": "multi_agente_especialistas_v3",
+        "prompt_version": PROMPT_VERSION,
+        "especialistas_activos": list(especialistas_ok),
         "fingerprint": fp_jornada,
         "fecha": dossier["fecha"],
         "liga": liga,
@@ -2492,22 +2373,28 @@ def fusionar_resultados_agente(
             -(float(x.get("ev_real") or -1.0)),
         )
 
-    picks_of = sorted(picks_map.values(), key=_rank_pick_global)
-    sels = sorted(sels_map.values(), key=_rank_pick_global)
+    from app.agents.guardrails import (
+        clave_ranking_pick,
+        construir_combinada_optima,
+        seleccionar_mejor_pick_estrella,
+    )
 
-    # Elegir el Pick Estrella más sólido entre todos los lotes (priorizando Consenso Doble IA + Confianza ALTA)
+    perf_merge = str(validos[0].get("perfil") or "seguro")
+    picks_of = sorted(picks_map.values(), key=lambda x: clave_ranking_pick(x, perfil=perf_merge))
+    sels = sorted(sels_map.values(), key=lambda x: clave_ranking_pick(x, perfil=perf_merge))
+
+    # Elegir el Pick Estrella más sólido entre todos los lotes (Consenso Doble IA + Confianza ALTA + banda sana)
     cands_est = [
-        r.get("pick_estrella")
+        r["pick_estrella"]
         for r in validos
         if isinstance(r.get("pick_estrella"), dict)
         and str(r["pick_estrella"].get("partido") or "").strip().upper() not in trampas_map
         and str(r["pick_estrella"].get("auditoria_estado") or "").upper() != "VETADO"
     ]
-    if cands_est:
-        cands_est.sort(key=_rank_pick_global)
-        pick_est = dict(cands_est[0])
-    else:
-        pick_est = dict(picks_of[0]) if picks_of else None
+    pick_est = seleccionar_mejor_pick_estrella(
+        cands_est + picks_of,
+        perfil=perf_merge,
+    )
 
     por_mercado = {
         k: sorted(
@@ -2517,59 +2404,28 @@ def fusionar_resultados_agente(
         for k in claves_m
     }
 
-    # Construir combinada principal desde los mejores picks globales (priorizando Consenso Doble IA + ALTA)
-    comb1 = None
-    if len(picks_of) >= 2:
-        pts_c1: list[dict] = []
-        vistos_c1: set[str] = set()
-        for pt in ([pick_est] if pick_est else []) + picks_of:
-            if not pt:
-                continue
-            pk_c = str(pt.get("partido") or "")
-            if not pk_c or pk_c in vistos_c1:
-                continue
-            if str(pt.get("auditoria_estado") or "").upper() == "VETADO":
-                continue
-            vistos_c1.add(pk_c)
-            pts_c1.append(dict(pt))
-            if len(pts_c1) >= 3:
-                break
-        if len(pts_c1) >= 2:
-            ct, pc = 1.0, 1.0
-            for pt in pts_c1:
-                ct *= float(pt["cuota_ejecutable"])
-                pc *= float(pt["probabilidad"])
-            comb1 = {
-                "titulo": "Combinada Recomendada",
-                "razon": "Selecciones más sólidas y concordantes entre todas las competiciones analizadas.",
-                "cuota_total": round(ct, 2),
-                "probabilidad_conjunta": round(pc, 4),
-                "piernas": pts_c1,
-            }
+    # Construir combinada principal diversificada por liga priorizando Consenso Doble IA + Confianza ALTA
+    comb1 = construir_combinada_optima(
+        picks_of,
+        pick_estrella=pick_est,
+        titulo="Combinada Recomendada",
+        razon="Selecciones más sólidas y concordantes entre todas las competiciones analizadas.",
+        perfil=perf_merge,
+    )
 
     comb2 = None
     if len(picks_of) >= 4 and comb1:
         ya_c1 = {str(p.get("partido") or "") for p in comb1["piernas"]}
-        pk_est = str((pick_est or {}).get("partido") or "")
-        pts_c2 = [
-            dict(p)
-            for p in picks_of
-            if str(p.get("partido") or "") not in ya_c1
-            and str(p.get("partido") or "") != pk_est
-            and str(p.get("auditoria_estado") or "").upper() != "VETADO"
-        ][:3]
-        if len(pts_c2) >= 2:
-            ct2, pc2 = 1.0, 1.0
-            for pt2 in pts_c2:
-                ct2 *= float(pt2["cuota_ejecutable"])
-                pc2 *= float(pt2["probabilidad"])
-            comb2 = {
-                "titulo": "Combinada Alternativa",
-                "razon": "Segunda selección diversificada y concordante con el bloque oficial.",
-                "cuota_total": round(ct2, 2),
-                "probabilidad_conjunta": round(pc2, 4),
-                "piernas": pts_c2,
-            }
+        if pick_est and pick_est.get("partido"):
+            ya_c1.add(str(pick_est["partido"]))
+        comb2 = construir_combinada_optima(
+            picks_of,
+            pick_estrella=None,
+            titulo="Combinada Alternativa",
+            razon="Segunda selección diversificada y concordante con el bloque oficial.",
+            perfil=perf_merge,
+            excluir_partidos=ya_c1,
+        )
 
     # Consolidar métricas de auditoría reales de todos los lotes
     aud_activa = any(bool((r.get("auditoria") or {}).get("activa")) for r in validos)
@@ -2584,6 +2440,7 @@ def fusionar_resultados_agente(
         "modelo_analista": str(validos[0].get("modelo_ia") or ""),
         "modelo_auditor": mdl_aud_real,
         "aprobados": sum(1 for s in sels if s.get("auditoria_estado") == "CONSENSO_DOBLE_IA"),
+        "reemplazados": sum(int((r.get("auditoria") or {}).get("reemplazados") or 0) for r in validos),
         "precaucion": sum(1 for s in sels if s.get("auditoria_estado") == "PRECAUCION"),
         "vetados": sum(int((r.get("auditoria") or {}).get("vetados") or 0) for r in validos),
     }

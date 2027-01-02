@@ -1,0 +1,172 @@
+"""Juez / Auditor Escéptico V3 con acceso a alternativas reales del partido y reemplazo seguro."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from app.agents.context_builder import extraer_alternativas_por_partido
+from app.agents.prompts.auditor_juez import construir_prompt_juez
+from app.agents.types import JudgeVerdict, LLMRouterCallable
+
+
+def ejecutar_juez_esceptico(
+    *,
+    dossier: dict[str, Any],
+    candidatos_auditar: list[dict[str, Any]],
+    combinada_ia: dict[str, Any] | None,
+    cadena_auditor: list[str],
+    prov_analista: str,
+    modelo_analista: str,
+    llamar_router: LLMRouterCallable,
+    on_progress: Callable[..., Any] | None = None,
+) -> tuple[dict[str, JudgeVerdict], str, str]:
+    """Ejecuta el pase del Juez Escéptico incluyendo alternativas del mismo partido para REEMPLAZAR."""
+    if not candidatos_auditar or not cadena_auditor:
+        return {}, "", "OMITIDO"
+
+    distintos = [p for p in cadena_auditor if p != prov_analista]
+    cadena_eff = distintos + [p for p in cadena_auditor if p == prov_analista]
+    doble_prov_esperado = bool(distintos)
+
+    partidos_idx = {
+        str(p.get("partido") or ""): {k: v for k, v in p.items() if k != "opciones"}
+        for p in (dossier.get("partidos") or [])
+        if isinstance(p, dict)
+    }
+    alternativas_idx = extraer_alternativas_por_partido(dossier, max_alternativas=4)
+
+    picks_propuestos: list[dict[str, Any]] = []
+    for p in candidatos_auditar:
+        pk_str = str(p.get("partido") or "")
+        pid_cur = str(p.get("pick_id") or "")
+        alts = [
+            a
+            for a in alternativas_idx.get(pk_str, [])
+            if str(a.get("id") or "") != pid_cur
+        ][:4]
+        item_p: dict[str, Any] = {
+            "id": pid_cur,
+            "partido": pk_str,
+            "mercado": p.get("mercado"),
+            "seleccion": p.get("seleccion"),
+            "prob_pct": round(float(p.get("probabilidad") or 0.0) * 100.0, 1),
+            "cuota": p.get("cuota_ejecutable"),
+            "ev_pct": round(float(p.get("ev_real") or 0.0) * 100.0, 1),
+            "confianza": p.get("confianza") or "MEDIA",
+            "razon_analista": p.get("razon"),
+            "alternativas_partido": alts,
+            "contexto_partido": partidos_idx.get(pk_str, {}),
+        }
+        if p.get("prob_mercado_novig") is not None:
+            item_p["prob_novig_pct"] = round(float(p["prob_mercado_novig"]) * 100.0, 1)
+        if p.get("gap_vs_mercado_pp") is not None:
+            item_p["gap_vs_mercado_pp"] = p["gap_vs_mercado_pp"]
+        if p.get("alerta_sobreconfianza"):
+            item_p["alerta_sobreconfianza"] = True
+        picks_propuestos.append(item_p)
+
+    paquete_audit: dict[str, Any] = {
+        "fecha": dossier.get("fecha"),
+        "post_mortem_agente": dossier.get("post_mortem_agente"),
+        "rendimiento_historico_sistema": dossier.get("rendimiento_historico_sistema"),
+        "rendimiento_liga_mercado": dossier.get("rendimiento_liga_mercado"),
+        "patrones_fallo_7d": dossier.get("patrones_fallo_7d"),
+        "calibracion_cuotas": dossier.get("calibracion_cuotas"),
+        "apuestas_aceptadas_usuario": dossier.get("apuestas_aceptadas_usuario"),
+        "picks_propuestos": picks_propuestos,
+        "combinada_propuesta": [
+            pt["pick_id"] for pt in (combinada_ia.get("piernas") or [])
+        ]
+        if combinada_ia
+        else [],
+    }
+
+    prompt_aud = construir_prompt_juez(paquete_audit)
+    gem_alt = (
+        ("gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite")
+        if "3.5-flash" in modelo_analista and "lite" not in modelo_analista
+        else ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite")
+    )
+
+    raw_aud, mdl_aud, prov_aud = llamar_router(
+        prompt_aud,
+        cadena=cadena_eff,
+        rol="auditor",
+        temperatura=0.10,
+        gemini_modelos=gem_alt,
+        on_progress=on_progress,
+    )
+
+    veredictos: dict[str, JudgeVerdict] = {}
+    for ev in raw_aud.get("evaluaciones") or []:
+        if not isinstance(ev, dict):
+            continue
+        pid = str(ev.get("id") or "").strip().upper()
+        if not pid:
+            continue
+        verd = str(ev.get("veredicto") or "PRECAUCION").strip().upper()
+        if verd not in ("APROBADO", "PRECAUCION", "VETADO", "REEMPLAZAR"):
+            verd = "PRECAUCION"
+        id_alt = str(ev.get("id_alternativo") or "").strip().upper()
+        if verd == "REEMPLAZAR" and not id_alt:
+            verd = "PRECAUCION"
+        veredictos[pid] = {
+            "veredicto": verd,
+            "nota": str(ev.get("nota") or "").strip(),
+            "id_alternativo": id_alt,
+        }
+    v_comb = str(raw_aud.get("veredicto_combinada") or "").strip()
+    if v_comb:
+        veredictos["_COMBINADA"] = {"veredicto": "INFO", "nota": v_comb, "id_alternativo": ""}
+
+    tipo_aud = (
+        "DOBLE_PROVEEDOR"
+        if (doble_prov_esperado and prov_aud != prov_analista)
+        else "DOBLE_PASE"
+    )
+    return veredictos, mdl_aud, tipo_aud
+
+
+def aplicar_reemplazos_juez(
+    obj: dict[str, Any] | None,
+    veredictos: dict[str, JudgeVerdict],
+    catalogo: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Aplica el veredicto del Juez a un pick; si pide REEMPLAZAR con un ID válido del MISMO partido, lo sustituye."""
+    if not obj:
+        return None
+    pid = str(obj.get("pick_id") or "").strip().upper()
+    ev = veredictos.get(pid)
+    if not ev:
+        return obj
+
+    verd = str(ev.get("veredicto") or "PRECAUCION").upper()
+    nota = str(ev.get("nota") or "").strip()
+
+    if verd == "REEMPLAZAR":
+        id_alt = str(ev.get("id_alternativo") or "").strip().upper()
+        alt_base = catalogo.get(id_alt)
+        if (
+            alt_base
+            and str(alt_base.get("game_id") or "") == str(obj.get("game_id") or "")
+            and id_alt != pid
+        ):
+            reemplazo: dict[str, Any] = {
+                **alt_base,
+                "accion_ia": "AJUSTADO_AUDITOR",
+                "confianza": "ALTA",
+                "razon": nota or str(obj.get("razon") or ""),
+                "riesgo": str(obj.get("riesgo") or ""),
+                "auditoria_estado": "CONSENSO_DOBLE_IA",
+                "auditoria_nota": nota or f"Reemplazado por alternativa más sólida ({alt_base.get('seleccion')}).",
+                "pick_reemplazado_id": pid,
+            }
+            return reemplazo
+        # Si el id_alternativo no pertenece al mismo partido, degradar con seguridad a PRECAUCION
+        obj["auditoria_estado"] = "PRECAUCION"
+        obj["auditoria_nota"] = nota
+        return obj
+
+    obj["auditoria_estado"] = "CONSENSO_DOBLE_IA" if verd == "APROBADO" else verd
+    obj["auditoria_nota"] = nota
+    return obj
