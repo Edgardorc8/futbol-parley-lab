@@ -15,6 +15,7 @@ Guardrails inviolables:
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime as dt
 import hashlib
 import json
@@ -27,6 +28,10 @@ from pathlib import Path
 
 CACHE_DIR = Path(__file__).parent / "cache"
 CACHE_DIR.mkdir(exist_ok=True)
+MAX_PARTIDOS_POR_LOTE = 6
+MAX_WORKERS_LOTES = 3
+MAX_ALERTAS_TRAMPA = 24
+MAX_AUDITOR_POR_LOTE = 20
 
 GEMINI_MODELS = (
     "gemini-3.5-flash-lite",
@@ -561,6 +566,7 @@ def _construir_dossier_jornada(
     bajas_por_partido: dict[str, dict] | None = None,
     agente_hist: dict | None = None,
     memoria_sistema: dict | None = None,
+    game_ids_permitidos: set[str] | None = None,
 ) -> tuple[dict, dict[str, dict]]:
     """Prepara un paquete compacto de hechos reales + memoria histórica V9 + catálogo indexado (M1..Mn)."""
     import fuentes as F
@@ -580,6 +586,9 @@ def _construir_dossier_jornada(
     cards = cards_pre
     if liga and liga != "TODAS":
         cards = [c for c in cards if c.get("liga") == liga]
+    if game_ids_permitidos is not None:
+        gids_ok = {str(g).strip() for g in game_ids_permitidos if str(g).strip()}
+        cards = [c for c in cards if str(c.get("game_id") or "").strip() in gids_ok]
 
     bajas_map = bajas_por_partido or {}
     mem_v9 = memoria_sistema if isinstance(memoria_sistema, dict) else {}
@@ -836,7 +845,7 @@ def _construir_dossier_jornada(
     for _, lm in (mem_v9.get("por_liga_mercado") or {}).items():
         if ligas_en_dossier and str(lm.get("liga") or "").lower() not in ligas_en_dossier:
             continue
-        if int(lm.get("n") or 0) < 10:
+        if int(lm.get("n") or 0) < 5:
             continue
         row_lm = {
             "liga": lm.get("liga"),
@@ -901,7 +910,7 @@ def _construir_dossier_jornada(
         "partidos": partidos_doc,
     }
     if rend_liga_mkt:
-        dossier["rendimiento_liga_mercado"] = rend_liga_mkt[:10]
+        dossier["rendimiento_liga_mercado"] = rend_liga_mkt[:24]
     if cal_cuotas_doc:
         dossier["calibracion_cuotas"] = cal_cuotas_doc
     if apuestas_usr_doc:
@@ -1034,6 +1043,77 @@ def calcular_fingerprint_jornada(dossier: dict, catalogo: dict[str, dict]) -> st
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def _particionar_partidos_en_lotes(
+    partidos_doc: list[dict],
+    catalogo: dict[str, dict],
+    *,
+    max_por_lote: int = MAX_PARTIDOS_POR_LOTE,
+) -> list[tuple[str, list[str]]]:
+    """Agrupa partidos por liga y divide ligas grandes en micro-lotes de <= max_por_lote.
+
+    Empaqueta ligas pequeñas (1-3 partidos) juntas hasta max_por_lote para minimizar llamadas LLM
+    garantizando 100% de cobertura en todas las competiciones (ej. por.1, esp.1, fra.1).
+    Retorna lista de `(etiqueta_lote, [game_id, ...])`.
+    """
+    gid_a_liga: dict[str, str] = {}
+    for item in catalogo.values():
+        gid = str(item.get("game_id") or "").strip()
+        if gid and gid not in gid_a_liga:
+            gid_a_liga[gid] = str(item.get("liga") or "otros").strip().lower()
+
+    por_liga: dict[str, list[str]] = {}
+    for p in partidos_doc:
+        gid = str(p.get("game_id") or "").strip()
+        if not gid:
+            continue
+        lg = gid_a_liga.get(gid) or str(p.get("liga") or "otros").strip().lower()
+        por_liga.setdefault(lg, []).append(gid)
+
+    lotes: list[tuple[str, list[str]]] = []
+    pequenos: list[tuple[str, list[str]]] = []
+    for lg, gids in por_liga.items():
+        if len(gids) > max_por_lote:
+            n_chunks = (len(gids) + max_por_lote - 1) // max_por_lote
+            base_sz, extra = divmod(len(gids), n_chunks)
+            pos = 0
+            for idx_c in range(n_chunks):
+                sz = base_sz + (1 if idx_c < extra else 0)
+                lotes.append((f"{lg}#{idx_c + 1}", gids[pos:pos + sz]))
+                pos += sz
+        elif len(gids) >= max(4, max_por_lote - 2):
+            lotes.append((lg, gids))
+        else:
+            pequenos.append((lg, gids))
+
+    # Empaquetar ligas pequeñas en lotes de <= max_por_lote
+    pequenos.sort(key=lambda kv: -len(kv[1]))
+    buf_lgs: list[str] = []
+    buf_gids: list[str] = []
+    for lg, gids in pequenos:
+        if buf_gids and len(buf_gids) + len(gids) > max_por_lote:
+            lotes.append(("+".join(buf_lgs), buf_gids))
+            buf_lgs, buf_gids = [], []
+        buf_lgs.append(lg)
+        buf_gids.extend(gids)
+    if buf_gids:
+        lotes.append(("+".join(buf_lgs), buf_gids))
+    return lotes
+
+
+def _escribir_json_atomico(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = path.with_name(f"{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    try:
+        tmp_p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_p, path)
+    finally:
+        if tmp_p.exists():
+            try:
+                tmp_p.unlink()
+            except Exception:
+                pass
+
+
 def generar_picks_agente(
     centro: dict,
     hist_resumen: dict | None = None,
@@ -1049,6 +1129,8 @@ def generar_picks_agente(
     memoria_sistema: dict | None = None,
     congelados_por_gid: dict[str, dict] | None = None,
     on_progress=None,
+    _es_sublote: bool = False,
+    _game_ids_permitidos: set[str] | None = None,
 ) -> dict:
     """Genera análisis y picks verificados con LLMRouter + Consejo de 2 Agentes + guardrail estricto + congelamiento V12."""
     t_ini = time.perf_counter()
@@ -1072,6 +1154,7 @@ def generar_picks_agente(
         bajas_por_partido=bajas_por_partido,
         agente_hist=agente_hist,
         memoria_sistema=memoria_sistema,
+        game_ids_permitidos=_game_ids_permitidos,
     )
 
     if not catalogo:
@@ -1101,13 +1184,109 @@ def generar_picks_agente(
     sig_raw = f"v12|{dossier['fecha']}|{liga}|{perf_norm}|{modo_norm}|{instr_limpia}|{fp_jornada}"
     cache_id = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()[:16]
     cache_p = CACHE_DIR / f"agente_ia_{cache_id}.json"
-    if not refrescar and cache_p.exists() and (time.time() - cache_p.stat().st_mtime) < ttl_seg:
+    if not _es_sublote and not refrescar and cache_p.exists() and (time.time() - cache_p.stat().st_mtime) < ttl_seg:
         try:
             cached = json.loads(cache_p.read_text(encoding="utf-8"))
             cached["from_cache"] = True
             return integrar_veredictos_congelados(cached, congelados_por_gid, centro=centro, liga=liga) or cached
         except Exception:
             pass
+
+    # Fase 1: Si la jornada supera MAX_PARTIDOS_POR_LOTE, dividir en micro-lotes paralelos por liga
+    # para garantizar 100% de cobertura en todas las ligas (evita que un prompt gigante omita partidos).
+    ligas_dossier = sorted(
+        {str(it.get("liga") or "").strip().lower() for it in catalogo.values() if it.get("liga")}
+    )
+    if not _es_sublote and len(dossier.get("partidos") or []) > MAX_PARTIDOS_POR_LOTE:
+        lotes = _particionar_partidos_en_lotes(
+            dossier.get("partidos") or [],
+            catalogo,
+            max_por_lote=MAX_PARTIDOS_POR_LOTE,
+        )
+        if len(lotes) > 1:
+            if callable(on_progress):
+                try:
+                    on_progress(
+                        2,
+                        f"Analizando {len(dossier['partidos'])} partidos en {len(lotes)} bloques...",
+                        "Evaluación en paralelo por competición para cobertura completa",
+                        35,
+                    )
+                except Exception:
+                    pass
+            res_lotes: list[dict] = []
+            workers = min(MAX_WORKERS_LOTES, len(lotes))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                fut_map = {
+                    pool.submit(
+                        generar_picks_agente,
+                        centro,
+                        hist_resumen,
+                        perfil=perf_norm,
+                        instruccion=instr_limpia,
+                        liga=liga,
+                        modo=modo_norm,
+                        refrescar=True,
+                        ttl_seg=ttl_seg,
+                        bajas_por_partido=bajas_por_partido,
+                        agente_hist=agente_hist,
+                        memoria_sistema=memoria_sistema,
+                        congelados_por_gid=None,
+                        on_progress=None,
+                        _es_sublote=True,
+                        _game_ids_permitidos=set(gids_lote),
+                    ): (idx_l, etq_l)
+                    for idx_l, (etq_l, gids_lote) in enumerate(lotes)
+                }
+                completados = 0
+                for fut in as_completed(fut_map):
+                    completados += 1
+                    try:
+                        r_sub = fut.result()
+                        if isinstance(r_sub, dict) and r_sub.get("ok"):
+                            res_lotes.append(r_sub)
+                    except Exception:
+                        continue
+                    if callable(on_progress):
+                        try:
+                            pct_l = min(88, 35 + int(50 * completados / len(lotes)))
+                            on_progress(
+                                3 if completados >= len(lotes) else 2,
+                                f"Bloques verificados ({completados}/{len(lotes)})...",
+                                "Consolidando consenso y coherencia entre competiciones",
+                                pct_l,
+                            )
+                        except Exception:
+                            pass
+            if res_lotes:
+                fusionado = fusionar_resultados_agente(
+                    res_lotes,
+                    liga_objetivo=liga,
+                    ligas_esperadas=ligas_dossier,
+                )
+                if fusionado and fusionado.get("ok"):
+                    fusionado["fingerprint"] = fp_jornada
+                    fusionado["liga"] = liga
+                    fusionado["perfil"] = perf_norm
+                    fusionado["modo"] = modo_norm
+                    fusionado["instruccion"] = instr_limpia
+                    fusionado["from_cache"] = False
+                    fusionado["duracion_seg"] = round(time.perf_counter() - t_ini, 1)
+                    fusionado["generado_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                    fusionado["lotes_procesados"] = len(res_lotes)
+                    fusionado["lotes_totales"] = len(lotes)
+                    try:
+                        _escribir_json_atomico(cache_p, fusionado)
+                    except Exception:
+                        pass
+                    if callable(on_progress):
+                        try:
+                            on_progress(4, "Análisis completo verificado", "Cobertura total de la jornada", 96)
+                        except Exception:
+                            pass
+                    return integrar_veredictos_congelados(
+                        fusionado, congelados_por_gid, centro=centro, liga=liga
+                    ) or fusionado
 
     regla_perfil = PERFILES_AGENTE[perf_norm]
     peticion_extra = f"\nPETICIÓN ESPECÍFICA DEL USUARIO: {instr_limpia}" if instr_limpia else ""
@@ -1284,7 +1463,7 @@ DATOS REALES DE LA JORNADA:
         for p in (dossier.get("partidos") or [])
     }
     alertas = []
-    for al in (raw_ia.get("alertas_trampa") or [])[:6]:
+    for al in (raw_ia.get("alertas_trampa") or [])[:MAX_ALERTAS_TRAMPA]:
         if isinstance(al, dict) and al.get("partido") and al.get("motivo"):
             p_al = str(al["partido"]).strip()
             alertas.append({
@@ -1293,12 +1472,85 @@ DATOS REALES DE LA JORNADA:
                 "motivo": str(al["motivo"]).strip(),
             })
 
-    # PASO 2: CONSEJO DE 2 AGENTES (AUDITOR ESCÉPTICO — audita picks principales + aprobados por tipo de apuesta)
+    # Fase 1: Validación de cobertura 100% del lote — si el Analista omitió algún partido,
+    # disparar 1 mini-reintento focalizado SOLO con los partidos faltantes antes de auditar.
+    cubiertos_u = {str(s["partido"]).strip().upper() for s in selecciones} | {
+        str(a["partido"]).strip().upper() for a in alertas
+    }
+    faltantes_doc = [
+        p for p in (dossier.get("partidos") or [])
+        if str(p.get("partido") or "").strip().upper() not in cubiertos_u
+    ]
+    if faltantes_doc and len(dossier.get("partidos") or []) > 1:
+        dossier_falt = {
+            "fecha": dossier.get("fecha"),
+            "total_partidos": len(faltantes_doc),
+            "rendimiento_historico_sistema": dossier.get("rendimiento_historico_sistema"),
+            "rendimiento_liga_mercado": dossier.get("rendimiento_liga_mercado"),
+            "partidos": faltantes_doc,
+        }
+        prompt_falt = (
+            f"Completa el análisis del perfil {perf_norm.upper()} ({regla_perfil}) para los "
+            f"{len(faltantes_doc)} partidos pendientes. Debes incluir EXACTAMENTE cada partido en "
+            '"selecciones" (1 ID por partido) o en "alertas_trampa" si conviene evitarlo. '
+            'Usa únicamente IDs exactos ("M1", "M2", ...) del JSON y responde en español directo.\n'
+            'DEVUELVE ÚNICAMENTE JSON: {"selecciones":[{"id":"M1","accion_ia":"CONFIRMAR","confianza":"ALTA",'
+            '"razon":"1 frase clara","riesgo":"1 frase"}], "por_mercado_ia":[{"id":"M2","veredicto":"APROBADO",'
+            '"nota":"1 frase"}], "alertas_trampa":[{"partido":"ABC vs XYZ","motivo":"1 frase"}]}\n'
+            f"PARTIDOS PENDIENTES:\n{json.dumps(dossier_falt, ensure_ascii=False)}"
+        )
+        try:
+            raw_falt, _, _ = _llamar_router_json(
+                prompt_falt,
+                cadena=cadena_analista,
+                rol="analista",
+                temperatura=0.18,
+                on_progress=None,
+            )
+            for it_f in raw_falt.get("selecciones") or []:
+                hf = _hidratar(it_f)
+                if not hf:
+                    continue
+                pk_f = str(hf["partido"])
+                if pk_f not in partidos_sel:
+                    partidos_sel.add(pk_f)
+                    selecciones.append(hf)
+            for ev_f in raw_falt.get("por_mercado_ia") or []:
+                if not isinstance(ev_f, dict):
+                    continue
+                pid_f = str(ev_f.get("id") or "").strip().upper()
+                if pid_f in catalogo and pid_f not in eval_mercados_raw:
+                    verd_f = str(ev_f.get("veredicto") or "PRECAUCION").strip().upper()
+                    if verd_f not in ("APROBADO", "PRECAUCION", "DESCARTADO"):
+                        verd_f = "PRECAUCION"
+                    eval_mercados_raw[pid_f] = {
+                        **catalogo[pid_f],
+                        "veredicto_conjunto": verd_f,
+                        "nota_mercado": str(ev_f.get("nota") or "").strip(),
+                        "razon": str(ev_f.get("nota") or "").strip(),
+                        "auditoria_estado": "UNICO",
+                        "auditoria_nota": "",
+                    }
+            for al_f in (raw_falt.get("alertas_trampa") or [])[:MAX_ALERTAS_TRAMPA]:
+                if isinstance(al_f, dict) and al_f.get("partido") and al_f.get("motivo"):
+                    p_af = str(al_f["partido"]).strip()
+                    if p_af.upper() not in {str(s["partido"]).strip().upper() for s in selecciones}:
+                        alertas.append({
+                            "partido": p_af,
+                            "partido_completo": mapa_completo.get(p_af.upper(), p_af),
+                            "motivo": str(al_f["motivo"]).strip(),
+                        })
+            if not pick_estrella and selecciones:
+                pick_estrella = dict(selecciones[0])
+        except Exception:
+            pass
+
+    # PASO 2: CONSEJO DE 2 AGENTES (AUDITOR ESCÉPTICO — audita 100% de picks principales + aprobados por tipo de apuesta)
     modelo_auditor = ""
     tipo_auditoria = "DESACTIVADA"
     auditoria_resumen = None
     if modo_norm in ("consenso", "local") and cadena_auditor:
-        # Unificar candidatos únicos a auditar (máx 24 para velocidad óptima)
+        # Sin tope silencioso en picks principales; agregar además hasta 16 aprobados extra de por_mercado_ia
         unicos_aud: dict[str, dict] = {}
         if pick_estrella:
             unicos_aud[pick_estrella["pick_id"]] = pick_estrella
@@ -1306,22 +1558,43 @@ DATOS REALES DE LA JORNADA:
             unicos_aud.setdefault(s["pick_id"], s)
         for pt in (combinada_ia.get("piernas") or []) if combinada_ia else []:
             unicos_aud.setdefault(pt["pick_id"], pt)
-        # Incluir también los picks aprobados por tipo de apuesta para auditoría real por mercado
+        extra_mkt_aud = 0
         for pid_m, obj_m in eval_mercados_raw.items():
-            if len(unicos_aud) >= 24:
+            if extra_mkt_aud >= 16:
                 break
-            if obj_m.get("veredicto_conjunto") == "APROBADO":
-                unicos_aud.setdefault(pid_m, obj_m)
+            if obj_m.get("veredicto_conjunto") == "APROBADO" and pid_m not in unicos_aud:
+                unicos_aud[pid_m] = obj_m
+                extra_mkt_aud += 1
         try:
-            veredictos, modelo_auditor, tipo_auditoria = _ejecutar_auditor_esceptico(
-                dossier=dossier,
-                candidatos_auditar=list(unicos_aud.values()),
-                combinada_ia=combinada_ia,
-                cadena_auditor=cadena_auditor,
-                prov_analista=prov_analista,
-                modelo_analista=modelo_usado,
-                on_progress=on_progress,
-            )
+            cands_list = list(unicos_aud.values())
+            veredictos: dict[str, dict] = {}
+            if len(cands_list) <= MAX_AUDITOR_POR_LOTE:
+                veredictos, modelo_auditor, tipo_auditoria = _ejecutar_auditor_esceptico(
+                    dossier=dossier,
+                    candidatos_auditar=cands_list,
+                    combinada_ia=combinada_ia,
+                    cadena_auditor=cadena_auditor,
+                    prov_analista=prov_analista,
+                    modelo_analista=modelo_usado,
+                    on_progress=on_progress,
+                )
+            else:
+                for pos_a in range(0, len(cands_list), MAX_AUDITOR_POR_LOTE):
+                    chunk_a = cands_list[pos_a:pos_a + MAX_AUDITOR_POR_LOTE]
+                    v_ch, m_ch, t_ch = _ejecutar_auditor_esceptico(
+                        dossier=dossier,
+                        candidatos_auditar=chunk_a,
+                        combinada_ia=combinada_ia if pos_a == 0 else None,
+                        cadena_auditor=cadena_auditor,
+                        prov_analista=prov_analista,
+                        modelo_analista=modelo_usado,
+                        on_progress=on_progress if pos_a == 0 else None,
+                    )
+                    veredictos.update(v_ch)
+                    if m_ch and not modelo_auditor:
+                        modelo_auditor = m_ch
+                    if t_ch and tipo_auditoria == "DESACTIVADA":
+                        tipo_auditoria = t_ch
 
             def _aplicar_aud(obj: dict | None):
                 if not obj:
@@ -1679,12 +1952,26 @@ DATOS REALES DE LA JORNADA:
             )
         )
 
+    ligas_cubiertas_real = sorted(
+        {
+            str(v.get("liga") or "").strip().lower()
+            for v in por_partido_consenso.values()
+            if v.get("liga")
+        }
+        | {
+            str(p.get("liga") or "").strip().lower()
+            for p in picks_oficiales_consenso
+            if p.get("liga")
+        }
+    )
     resultado = {
         "ok": True,
         "version": "v12",
         "fingerprint": fp_jornada,
         "fecha": dossier["fecha"],
         "liga": liga,
+        "ligas_analizadas": ligas_cubiertas_real,
+        "cobertura_completa": set(ligas_dossier).issubset(set(ligas_cubiertas_real)),
         "perfil": perf_norm,
         "modo": modo_norm,
         "instruccion": instr_limpia,
@@ -1702,12 +1989,13 @@ DATOS REALES DE LA JORNADA:
         "selecciones": selecciones,
         "por_mercado": por_mercado_consenso,
         "por_partido": por_partido_consenso,
-        "alertas_trampa": alertas[:6],
+        "alertas_trampa": alertas[:MAX_ALERTAS_TRAMPA],
     }
-    try:
-        cache_p.write_text(json.dumps(resultado, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
+    if not _es_sublote:
+        try:
+            _escribir_json_atomico(cache_p, resultado)
+        except Exception:
+            pass
     return integrar_veredictos_congelados(resultado, congelados_por_gid, centro=centro, liga=liga) or resultado
 
 
@@ -2109,13 +2397,35 @@ def personalizar_picks_agente_para_usuario(res_ia: dict | None, perfil_usuario: 
     return out
 
 
-def fusionar_resultados_agente(resultados: list[dict]) -> dict | None:
-    """Fusiona análisis V8 de distintas ligas (o de TODAS) de la misma fecha en un único bloque coherente."""
+def fusionar_resultados_agente(
+    resultados: list[dict],
+    *,
+    liga_objetivo: str | None = None,
+    ligas_esperadas: list[str] | set[str] | None = None,
+) -> dict | None:
+    """Fusiona análisis V8/V12 de distintos lotes o ligas de la misma fecha en un único bloque coherente."""
     validos = [r for r in (resultados or []) if isinstance(r, dict) and r.get("ok")]
     if not validos:
         return None
     if len(validos) == 1:
-        return validos[0]
+        res0 = dict(validos[0])
+        if not res0.get("ligas_analizadas"):
+            res0["ligas_analizadas"] = sorted(
+                {
+                    str(v.get("liga") or "").strip().lower()
+                    for v in (res0.get("por_partido") or {}).values()
+                    if isinstance(v, dict) and v.get("liga")
+                }
+                | {
+                    str(p.get("liga") or "").strip().lower()
+                    for p in (res0.get("picks_oficiales") or [])
+                    if isinstance(p, dict) and p.get("liga")
+                }
+            )
+        if ligas_esperadas is not None:
+            esp = {str(x).strip().lower() for x in ligas_esperadas if str(x).strip()}
+            res0["cobertura_completa"] = esp.issubset(set(res0["ligas_analizadas"]))
+        return res0
 
     # Ordenar del más reciente al más antiguo para que la última revisión de una liga mande
     claves_m = ("1X2", "OU25", "GOLES", "BTTS", "DO_SE", "HANDICAP", "CORNERS", "TARJETAS")
@@ -2125,42 +2435,79 @@ def fusionar_resultados_agente(resultados: list[dict]) -> dict | None:
     sels_map: dict[str, dict] = {}
     por_mkt_map: dict[str, dict[str, dict]] = {k: {} for k in claves_m}
     resumenes: list[str] = []
-    ligas_cubiertas: list[str] = []
+    ligas_fuente: list[str] = []
+    ligas_reales: set[str] = set()
 
     for r in validos:
         lg = str(r.get("liga") or "TODAS")
-        if lg not in ligas_cubiertas:
-            ligas_cubiertas.append(lg)
+        if lg not in ligas_fuente:
+            ligas_fuente.append(lg)
+        for lg_a in r.get("ligas_analizadas") or []:
+            s_lg = str(lg_a or "").strip().lower()
+            if s_lg and s_lg != "todas":
+                ligas_reales.add(s_lg)
         rj = str(r.get("resumen_jornada") or "").strip()
         if rj and rj not in resumenes:
             resumenes.append(rj)
         for gid, entry in (r.get("por_partido") or {}).items():
             if gid not in por_partido:
                 por_partido[gid] = entry
+                if isinstance(entry, dict) and entry.get("liga"):
+                    ligas_reales.add(str(entry["liga"]).strip().lower())
         for al in (r.get("alertas_trampa") or []):
             pk = str(al.get("partido") or "").strip().upper()
             if pk and pk not in trampas_map and pk not in picks_map:
                 trampas_map[pk] = al
         for p in (r.get("picks_oficiales") or []):
-            pk = str(p.get("partido") or "").strip().upper()
-            if pk and pk not in picks_map:
-                picks_map[pk] = p
-                trampas_map.pop(pk, None)
+            pk_g = str(p.get("game_id") or p.get("partido") or "").strip().upper()
+            pk_p = str(p.get("partido") or "").strip().upper()
+            if pk_g and pk_g not in picks_map:
+                picks_map[pk_g] = p
+                if pk_p:
+                    trampas_map.pop(pk_p, None)
+                if p.get("liga"):
+                    ligas_reales.add(str(p["liga"]).strip().lower())
         for s in (r.get("selecciones") or []):
-            pk = str(s.get("partido") or "").strip().upper()
-            if pk and pk not in sels_map:
-                sels_map[pk] = s
+            pk_g = str(s.get("game_id") or s.get("partido") or "").strip().upper()
+            if pk_g and pk_g not in sels_map:
+                sels_map[pk_g] = s
+                if s.get("liga"):
+                    ligas_reales.add(str(s["liga"]).strip().lower())
         for k in claves_m:
             for item in (r.get("por_mercado") or {}).get(k) or []:
-                pk = str(item.get("partido") or "").strip().upper()
-                if pk and pk not in por_mkt_map[k] and pk not in trampas_map:
-                    por_mkt_map[k][pk] = item
+                pk_g = str(item.get("game_id") or item.get("partido") or "").strip().upper()
+                pk_p = str(item.get("partido") or "").strip().upper()
+                if pk_g and pk_g not in por_mkt_map[k] and pk_p not in trampas_map:
+                    por_mkt_map[k][pk_g] = item
 
-    picks_of = sorted(picks_map.values(), key=lambda x: -(float(x.get("probabilidad") or 0.0)))
-    sels = sorted(sels_map.values(), key=lambda x: -(float(x.get("probabilidad") or 0.0)))
-    pick_est = validos[0].get("pick_estrella")
-    if not pick_est or str(pick_est.get("partido") or "").strip().upper() in trampas_map:
-        pick_est = picks_of[0] if picks_of else None
+    ord_aud = {"CONSENSO_DOBLE_IA": 0, "PRECAUCION": 1, "UNICO": 2, "VETADO": 3}
+    ord_conf = {"ALTA": 0, "MEDIA": 1, "MODERADA": 2}
+
+    def _rank_pick_global(x: dict):
+        return (
+            ord_aud.get(str(x.get("auditoria_estado") or "UNICO"), 2),
+            ord_conf.get(str(x.get("confianza") or "MEDIA").upper(), 1),
+            0 if str(x.get("accion_ia") or "") != "MOTOR" else 1,
+            -(float(x.get("probabilidad") or 0.0)),
+            -(float(x.get("ev_real") or -1.0)),
+        )
+
+    picks_of = sorted(picks_map.values(), key=_rank_pick_global)
+    sels = sorted(sels_map.values(), key=_rank_pick_global)
+
+    # Elegir el Pick Estrella más sólido entre todos los lotes (priorizando Consenso Doble IA + Confianza ALTA)
+    cands_est = [
+        r.get("pick_estrella")
+        for r in validos
+        if isinstance(r.get("pick_estrella"), dict)
+        and str(r["pick_estrella"].get("partido") or "").strip().upper() not in trampas_map
+        and str(r["pick_estrella"].get("auditoria_estado") or "").upper() != "VETADO"
+    ]
+    if cands_est:
+        cands_est.sort(key=_rank_pick_global)
+        pick_est = dict(cands_est[0])
+    else:
+        pick_est = dict(picks_of[0]) if picks_of else None
 
     por_mercado = {
         k: sorted(
@@ -2170,20 +2517,76 @@ def fusionar_resultados_agente(resultados: list[dict]) -> dict | None:
         for k in claves_m
     }
 
-    comb1 = validos[0].get("combinada_ia")
-    if (not comb1 or len(comb1.get("piernas") or []) < 2) and len(picks_of) >= 2:
-        pts = picks_of[:3]
-        ct, pc = 1.0, 1.0
-        for pt in pts:
-            ct *= float(pt["cuota_ejecutable"])
-            pc *= float(pt["probabilidad"])
-        comb1 = {
-            "titulo": "Combinada Recomendada",
-            "razon": "Selecciones concordantes de las ligas analizadas.",
-            "cuota_total": round(ct, 2),
-            "probabilidad_conjunta": round(pc, 4),
-            "piernas": pts,
-        }
+    # Construir combinada principal desde los mejores picks globales (priorizando Consenso Doble IA + ALTA)
+    comb1 = None
+    if len(picks_of) >= 2:
+        pts_c1: list[dict] = []
+        vistos_c1: set[str] = set()
+        for pt in ([pick_est] if pick_est else []) + picks_of:
+            if not pt:
+                continue
+            pk_c = str(pt.get("partido") or "")
+            if not pk_c or pk_c in vistos_c1:
+                continue
+            if str(pt.get("auditoria_estado") or "").upper() == "VETADO":
+                continue
+            vistos_c1.add(pk_c)
+            pts_c1.append(dict(pt))
+            if len(pts_c1) >= 3:
+                break
+        if len(pts_c1) >= 2:
+            ct, pc = 1.0, 1.0
+            for pt in pts_c1:
+                ct *= float(pt["cuota_ejecutable"])
+                pc *= float(pt["probabilidad"])
+            comb1 = {
+                "titulo": "Combinada Recomendada",
+                "razon": "Selecciones más sólidas y concordantes entre todas las competiciones analizadas.",
+                "cuota_total": round(ct, 2),
+                "probabilidad_conjunta": round(pc, 4),
+                "piernas": pts_c1,
+            }
+
+    comb2 = None
+    if len(picks_of) >= 4 and comb1:
+        ya_c1 = {str(p.get("partido") or "") for p in comb1["piernas"]}
+        pk_est = str((pick_est or {}).get("partido") or "")
+        pts_c2 = [
+            dict(p)
+            for p in picks_of
+            if str(p.get("partido") or "") not in ya_c1
+            and str(p.get("partido") or "") != pk_est
+            and str(p.get("auditoria_estado") or "").upper() != "VETADO"
+        ][:3]
+        if len(pts_c2) >= 2:
+            ct2, pc2 = 1.0, 1.0
+            for pt2 in pts_c2:
+                ct2 *= float(pt2["cuota_ejecutable"])
+                pc2 *= float(pt2["probabilidad"])
+            comb2 = {
+                "titulo": "Combinada Alternativa",
+                "razon": "Segunda selección diversificada y concordante con el bloque oficial.",
+                "cuota_total": round(ct2, 2),
+                "probabilidad_conjunta": round(pc2, 4),
+                "piernas": pts_c2,
+            }
+
+    # Consolidar métricas de auditoría reales de todos los lotes
+    aud_activa = any(bool((r.get("auditoria") or {}).get("activa")) for r in validos)
+    mdl_aud_real = next((str(r.get("modelo_auditor") or "") for r in validos if r.get("modelo_auditor")), "")
+    tipo_aud_real = next(
+        (str((r.get("auditoria") or {}).get("tipo") or "") for r in validos if (r.get("auditoria") or {}).get("activa")),
+        "DESACTIVADA",
+    )
+    aud_global = {
+        "activa": aud_activa,
+        "tipo": tipo_aud_real,
+        "modelo_analista": str(validos[0].get("modelo_ia") or ""),
+        "modelo_auditor": mdl_aud_real,
+        "aprobados": sum(1 for s in sels if s.get("auditoria_estado") == "CONSENSO_DOBLE_IA"),
+        "precaucion": sum(1 for s in sels if s.get("auditoria_estado") == "PRECAUCION"),
+        "vetados": sum(int((r.get("auditoria") or {}).get("vetados") or 0) for r in validos),
+    }
 
     fps_por_liga: dict[str, str] = {}
     for r in validos:
@@ -2191,23 +2594,42 @@ def fusionar_resultados_agente(resultados: list[dict]) -> dict | None:
         if r.get("fingerprint") and lg_fp not in fps_por_liga:
             fps_por_liga[lg_fp] = str(r["fingerprint"])
 
+    ligas_reales_ord = sorted(ligas_reales)
+    if ligas_esperadas is not None:
+        esp_set = {str(x).strip().lower() for x in ligas_esperadas if str(x).strip()}
+        cobertura_ok = esp_set.issubset(ligas_reales)
+    else:
+        cobertura_ok = all(bool(r.get("cobertura_completa", True)) for r in validos)
+
+    if liga_objetivo:
+        liga_final = liga_objetivo
+    elif "TODAS" in ligas_fuente:
+        liga_final = "TODAS"
+    elif len(ligas_reales_ord) == 1:
+        liga_final = ligas_reales_ord[0]
+    else:
+        liga_final = "PARCIAL"
+
     base0 = dict(validos[0])
     base0.update({
         "ok": True,
         "version": "v12",
         "fingerprints_por_liga": fps_por_liga,
-        "liga": "TODAS" if len(ligas_cubiertas) > 1 or "TODAS" in ligas_cubiertas else ligas_cubiertas[0],
-        "ligas_analizadas": ligas_cubiertas,
+        "liga": liga_final,
+        "ligas_analizadas": ligas_reales_ord,
+        "cobertura_completa": cobertura_ok,
+        "modelo_auditor": mdl_aud_real,
+        "auditoria": aud_global,
         "from_cache": all(bool(r.get("from_cache")) for r in validos),
         "resumen_jornada": " ".join(resumenes[:2]),
         "pick_estrella": pick_est,
         "combinada_ia": comb1,
-        "combinada_alt_ia": validos[0].get("combinada_alt_ia"),
+        "combinada_alt_ia": comb2,
         "picks_oficiales": picks_of,
         "selecciones": sels,
         "por_mercado": por_mercado,
         "por_partido": por_partido,
-        "alertas_trampa": list(trampas_map.values())[:6],
+        "alertas_trampa": list(trampas_map.values())[:MAX_ALERTAS_TRAMPA],
     })
     return base0
 
@@ -2219,8 +2641,13 @@ def obtener_cache_agente_reciente(
     liga: str = "TODAS",
     modo: str = "consenso",
     ttl_seg: int = 3600,
+    ligas_esperadas: list[str] | set[str] | None = None,
 ) -> dict | None:
-    """Lee de disco (<1ms, cero llamadas externas) y fusiona los análisis V8 vigentes para la fecha."""
+    """Lee de disco (<1ms, cero llamadas externas) y fusiona los análisis V12 vigentes para la fecha.
+
+    Si se solicita `liga='TODAS'` y se proporciona `ligas_esperadas`, exige cobertura real de todas
+    esas ligas para evitar devolver una caché parcial (ej. sin Liga Portugal).
+    """
     if not fecha or not CACHE_DIR.exists():
         return None
     ahora = time.time()
@@ -2256,7 +2683,19 @@ def obtener_cache_agente_reciente(
     if not hallados:
         return None
     hallados.sort(key=lambda x: -x[0])
-    return fusionar_resultados_agente([d for _, d in hallados])
+    fusion = fusionar_resultados_agente(
+        [d for _, d in hallados],
+        liga_objetivo=liga if str(liga).upper() != "TODAS" else None,
+        ligas_esperadas=ligas_esperadas,
+    )
+    if not fusion:
+        return None
+    if str(liga).upper() == "TODAS" and ligas_esperadas:
+        esp_set = {str(x).strip().lower() for x in ligas_esperadas if str(x).strip()}
+        cub_set = {str(x).strip().lower() for x in (fusion.get("ligas_analizadas") or []) if str(x).strip()}
+        if esp_set and not esp_set.issubset(cub_set):
+            return None
+    return fusion
 
 
 def integrar_veredictos_congelados(

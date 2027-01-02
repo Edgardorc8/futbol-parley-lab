@@ -1880,9 +1880,27 @@ def api_agente_picks(datos: dict = Body(default={}), user: dict = Depends(requir
         lg = str(payload.get("liga") or "TODAS")
         modo_req = str(payload.get("modo") or "consenso").lower().strip()
         instr = str(payload.get("instruccion") or "").strip()
-        # Si ya existe caché válida y no se pidió refrescar ni instrucción custom, devolver al instante
+        # Si ya existe caché válida y cubre TODAS las ligas activas solicitadas, devolver al instante
         if not bool(payload.get("refrescar")) and not instr and not _es_entorno_test():
-            cached = AI.obtener_cache_agente_reciente(str(f), perfil=perf, liga=lg, modo=modo_req)
+            ligas_esp: set[str] | None = None
+            if lg.upper() == "TODAS":
+                d_vig = _obtener_cache_vigente(str(f), allow_bg_refresh=False)
+                if d_vig and isinstance(d_vig.get("res"), dict):
+                    partidos_vig = _filtrar_partidos_usuario(d_vig["res"].get("partidos") or [], user)
+                    ligas_esp = {
+                        str((p.get("g") or {}).get("liga") or "").strip().lower()
+                        for p in partidos_vig
+                        if not (p.get("g") or {}).get("completado")
+                        and (p.get("g") or {}).get("liga")
+                    }
+                    ligas_esp.discard("")
+            cached = AI.obtener_cache_agente_reciente(
+                str(f),
+                perfil=perf,
+                liga=lg,
+                modo=modo_req,
+                ligas_esperadas=ligas_esp if ligas_esp else None,
+            )
             if cached and cached.get("ok"):
                 permitidas = CL.resolver_ligas_permitidas_usuario(user)
                 fil = _filtrar_agente_por_ligas(cached, permitidas) or cached
@@ -2336,7 +2354,22 @@ def api_evaluar_ticket(datos: dict = Body(...), user: dict = Depends(require_act
 @app.get("/api/diagnostico")
 def api_diagnostico(fecha: str = None, admin: dict = Depends(require_admin)):
     banca = _obtener_banca_canonica()
-    diag = D.generar_diagnostico(_fecha(fecha), bankroll=banca)
+    try:
+        diag = D.generar_diagnostico(_fecha(fecha), bankroll=banca)
+    except (json.JSONDecodeError, ValueError, OSError) as exc:
+        ERR.registrar_error(
+            "backend",
+            "DIAGNOSTICO_DATA_ERROR",
+            f"{type(exc).__name__}: {exc}",
+            endpoint_o_vista="/api/diagnostico",
+            user_id=int(admin.get("id") or 0) or None,
+            contexto={"fecha": str(fecha or "")},
+            exc=exc,
+        )
+        raise HTTPException(
+            503,
+            "No pudimos construir el diagnóstico de la jornada por una lectura incompleta de datos. Intenta de nuevo en unos segundos.",
+        )
     for p in diag.get("picks") or []:
         exp_res = round(float(p.get("exposicion_acumulada") or 0.0), 2)
         stk_apr = round(float(p.get("stake_aprobado") or 0.0), 2)

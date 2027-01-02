@@ -1870,7 +1870,17 @@ def _escribir_sobre_cache(path: Path, payload: object, captured_at: str, ttl: in
         "ttl_seconds": int(ttl),
         "payload": payload,
     }
-    path.write_text(json.dumps(sobre, ensure_ascii=False), encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp_p.write_text(json.dumps(sobre, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_p, path)
+    finally:
+        if tmp_p.exists():
+            try:
+                tmp_p.unlink()
+            except Exception:
+                pass
 
 
 def _http_odds_con_meta(
@@ -1914,17 +1924,20 @@ def _http_odds_con_meta(
         est_cred = estado_creditos_oddsapi(ahora_utc=now, credits_file=credits_file, umbral_minimo=umbral_creditos)
         if not est_cred["ok"]:
             if key.exists():
-                payload_fb, cap_iso = _leer_sobre_cache(key)
-                cap_dt = _parse_iso_utc(cap_iso)
-                edad = (now - cap_dt).total_seconds() if cap_dt else 999999.0
-                return {
-                    "payload": payload_fb,
-                    "captured_at": cap_iso,
-                    "from_cache": True,
-                    "from_fallback": True,
-                    "es_fresca": edad <= max_edad,
-                    "motivo": f"FALLBACK_{est_cred['motivo']}",
-                }
+                try:
+                    payload_fb, cap_iso = _leer_sobre_cache(key)
+                    cap_dt = _parse_iso_utc(cap_iso)
+                    edad = (now - cap_dt).total_seconds() if cap_dt else 999999.0
+                    return {
+                        "payload": payload_fb,
+                        "captured_at": cap_iso,
+                        "from_cache": True,
+                        "from_fallback": True,
+                        "es_fresca": edad <= max_edad,
+                        "motivo": f"FALLBACK_{est_cred['motivo']}",
+                    }
+                except Exception:
+                    pass
             return {
                 "payload": [],
                 "captured_at": None,
@@ -1958,17 +1971,20 @@ def _http_odds_con_meta(
             err_limpio = _sanitizar_texto(e)
             print(f"[The Odds API] Fallback por error: {err_limpio}")
             if key.exists():
-                payload_fb, cap_iso = _leer_sobre_cache(key)
-                cap_dt = _parse_iso_utc(cap_iso)
-                edad = (now - cap_dt).total_seconds() if cap_dt else 999999.0
-                return {
-                    "payload": payload_fb,
-                    "captured_at": cap_iso,
-                    "from_cache": True,
-                    "from_fallback": True,
-                    "es_fresca": edad <= max_edad,
-                    "motivo": f"FALLBACK_ERROR_RED: {err_limpio}",
-                }
+                try:
+                    payload_fb, cap_iso = _leer_sobre_cache(key)
+                    cap_dt = _parse_iso_utc(cap_iso)
+                    edad = (now - cap_dt).total_seconds() if cap_dt else 999999.0
+                    return {
+                        "payload": payload_fb,
+                        "captured_at": cap_iso,
+                        "from_cache": True,
+                        "from_fallback": True,
+                        "es_fresca": edad <= max_edad,
+                        "motivo": f"FALLBACK_ERROR_RED: {err_limpio}",
+                    }
+                except Exception:
+                    pass
             return {
                 "payload": [],
                 "captured_at": None,

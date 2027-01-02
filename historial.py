@@ -3408,9 +3408,15 @@ def registrar_picks_agente(fecha: str, res_agente: dict) -> int:
     lote = []
     vistos: set[tuple[str, str, str]] = set()
     pe = res_agente.get("pick_estrella")
-    candidatos = ([("PICK_ESTRELLA", pe)] if isinstance(pe, dict) else []) + [
-        ("TOP_PICK", s) for s in (res_agente.get("selecciones") or []) if isinstance(s, dict)
-    ]
+    candidatos = (
+        ([("PICK_ESTRELLA", pe)] if isinstance(pe, dict) else [])
+        + [("TOP_PICK", s) for s in (res_agente.get("selecciones") or []) if isinstance(s, dict)]
+        + [
+            ("TOP_PICK", p)
+            for p in (res_agente.get("picks_oficiales") or [])
+            if isinstance(p, dict)
+        ]
+    )
     for rol, s in candidatos:
         if str(s.get("auditoria_estado") or "").upper() == "VETADO":
             continue

@@ -252,17 +252,53 @@ export function AnalystJornadaPage() {
     [cards, selectedLeague],
   );
 
-  const leagueAlreadyAnalyzed = useMemo(() => {
-    if (!activeData?.ok) return false;
-    if (cardsInLeague.length === 0) return true;
+  const { hasResultsForScope, leagueAlreadyAnalyzed } = useMemo(() => {
+    if (!activeData?.ok) {
+      return { hasResultsForScope: false, leagueAlreadyAnalyzed: false };
+    }
+    const playable = cardsInLeague.filter((c) => !c.completado);
+    if (playable.length === 0) {
+      return { hasResultsForScope: true, leagueAlreadyAnalyzed: true };
+    }
     const byPart = activeData.por_partido ?? {};
     const list = activeData.picks_oficiales?.length
       ? activeData.picks_oficiales
       : (activeData.selecciones ?? []);
-    return cardsInLeague.some(
-      (c) => Boolean(byPart[String(c.game_id)]) || list.some((p) => p.liga === c.liga),
+    const trampasSet = new Set(
+      (activeData.alertas_trampa ?? []).map((t) => String(t.partido ?? "").trim().toUpperCase()),
     );
-  }, [activeData, cardsInLeague]);
+    const coveredLeagues = new Set<string>();
+    for (const entry of Object.values(byPart)) {
+      if (entry?.liga) coveredLeagues.add(String(entry.liga).toLowerCase());
+    }
+    for (const p of list) {
+      if (p?.liga) coveredLeagues.add(String(p.liga).toLowerCase());
+    }
+    const hasAny = playable.some(
+      (c) =>
+        Boolean(byPart[String(c.game_id)]) ||
+        coveredLeagues.has(String(c.liga).toLowerCase()) ||
+        trampasSet.has(String(c.partido ?? "").trim().toUpperCase()),
+    );
+    if (selectedLeague === "TODAS") {
+      const leaguesWithPlayable = Array.from(
+        new Set(playable.map((c) => String(c.liga).toLowerCase())),
+      );
+      const allCovered =
+        leaguesWithPlayable.length > 0 &&
+        leaguesWithPlayable.every((lg) => coveredLeagues.has(lg));
+      return { hasResultsForScope: hasAny, leagueAlreadyAnalyzed: allCovered };
+    }
+    const cardCovered = (c: (typeof playable)[number]) =>
+      Boolean(byPart[String(c.game_id)]) ||
+      list.some((p) => String(p.game_id) === String(c.game_id)) ||
+      trampasSet.has(String(c.partido ?? "").trim().toUpperCase());
+    const nCovered = playable.filter(cardCovered).length;
+    return {
+      hasResultsForScope: hasAny,
+      leagueAlreadyAnalyzed: nCovered > 0 && nCovered >= Math.ceil(playable.length * 0.8),
+    };
+  }, [activeData, cardsInLeague, selectedLeague]);
 
   const trampas = useMemo(() => {
     const raw = activeData?.alertas_trampa ?? [];
@@ -665,7 +701,7 @@ export function AnalystJornadaPage() {
             mensaje={activeData.motivo || "No se pudo generar el análisis de esta jornada."}
             accion="Intenta con otro perfil o selecciona otra fecha."
           />
-        ) : activeData && !leagueAlreadyAnalyzed ? (
+        ) : activeData && !hasResultsForScope ? (
           <Card padding="md">
             <div className="featured-row">
               <div>
@@ -687,6 +723,23 @@ export function AnalystJornadaPage() {
           </Card>
         ) : activeData?.ok ? (
           <>
+            {!leagueAlreadyAnalyzed && selectedLeague === "TODAS" ? (
+              <Card padding="sm">
+                <div className="featured-row">
+                  <span className="team-meta">
+                    Faltan competiciones activas de hoy por incluir en el análisis completo.
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => startMutation.mutate({ perfil: profile, refrescar: true })}
+                  >
+                    <IconCpu size={16} stroke={2} aria-hidden="true" />
+                    <span>Completar jornada</span>
+                  </Button>
+                </div>
+              </Card>
+            ) : null}
             <div className="mkt-bar" role="tablist" aria-label="Filtrar resultados del analista">
               {MARKET_TABS.map((tab) => (
                 <button
