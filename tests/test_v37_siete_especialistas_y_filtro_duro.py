@@ -555,3 +555,13 @@ def test_simulador_backtest_filtro_duro_y_persistencia_prompt_v4(
     ens = repo.ensamblar_resultado_desde_bd("2027-01-03", perfil="seguro", modo="consenso", liga="ita.1")
     assert ens is not None
     assert ens["arquitectura_agente"] == "multi_agente_especialistas_v4"
+
+    # 3. Fusión de micro-lotes preserva la unión canónica de especialistas_activos
+    fusion = AI.fusionar_resultados_agente(
+        [
+            {"ok": True, "fecha": "2027-01-03", "liga": "eng.1", "perfil": "seguro", "especialistas_activos": ["1x2", "goles_totales"], "por_partido": {}, "picks_oficiales": [], "selecciones": [], "por_mercado": {}, "alertas_trampa": []},
+            {"ok": True, "fecha": "2027-01-03", "liga": "ita.1", "perfil": "seguro", "especialistas_activos": ["corners", "btts", "handicap"], "por_partido": {}, "picks_oficiales": [], "selecciones": [], "por_mercado": {}, "alertas_trampa": []},
+        ]
+    )
+    assert fusion is not None
+    assert fusion["especialistas_activos"] == ["1x2", "handicap", "goles_totales", "btts", "corners"]

@@ -31,14 +31,14 @@ _DEFAULT_CACHE_DIR = Path(__file__).parent / "cache"
 CACHE_DIR = _DEFAULT_CACHE_DIR
 CACHE_DIR.mkdir(exist_ok=True)
 MAX_PARTIDOS_POR_LOTE = 8
-MAX_WORKERS_LOTES = 3
+MAX_WORKERS_LOTES = 2
 MAX_ALERTAS_TRAMPA = 24
 MAX_AUDITOR_POR_LOTE = 20
 
-# Circuit-breaker ligero por modelo (evita reintentar modelos con HTTP 404/429/503 durante 120s)
+# Circuit-breaker ligero por modelo (evita reintentar modelos con HTTP 404/429/503)
 _MODEL_COOLDOWN_LOCK = threading.Lock()
 _MODEL_COOLDOWN_UNTIL: dict[str, float] = {}
-_LLM_CONCURRENCY_SEM = threading.Semaphore(4)
+_LLM_CONCURRENCY_SEM = threading.Semaphore(3)
 
 
 def _modelo_en_cooldown(clave: str) -> bool:
@@ -297,7 +297,21 @@ def _llamar_gemini_json(
             return _extraer_json_limpio(txt), f"gemini:{mdl}"
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", "ignore")[:220]
-            if e.code in (404, 429, 503):
+            if e.code == 429 and "perday" not in err_body.lower():
+                # Breve backoff ante pico de RPM antes de enfriar este modelo
+                time.sleep(1.5)
+                try:
+                    with _LLM_CONCURRENCY_SEM, urllib.request.urlopen(req, timeout=12) as resp_r:
+                        raw_r = json.loads(resp_r.read().decode("utf-8", "ignore"))
+                    cands_r = raw_r.get("candidates") or []
+                    parts_r = ((cands_r[0].get("content") or {}).get("parts") or []) if cands_r else []
+                    txt_r = "".join(str(p.get("text") or "") for p in parts_r).strip()
+                    if txt_r:
+                        return _extraer_json_limpio(txt_r), f"gemini:{mdl}"
+                except Exception:
+                    pass
+                _marcar_modelo_cooldown(f"gemini:{mdl}", 25.0)
+            elif e.code in (404, 429, 503):
                 _marcar_modelo_cooldown(f"gemini:{mdl}", 180.0 if e.code == 404 else 120.0)
             ultimo_err = f"{mdl} HTTP {e.code}: {_sanitizar(err_body)}"
             continue
@@ -2942,10 +2956,20 @@ def fusionar_resultados_agente(
     else:
         liga_final = "PARCIAL"
 
+    from app.agents.types import DOMINIOS_ESPECIALISTAS
+
+    esp_union_set: set[str] = set()
+    for r in validos:
+        for d_e in r.get("especialistas_activos") or []:
+            if d_e:
+                esp_union_set.add(str(d_e))
+    esp_union = [d for d in DOMINIOS_ESPECIALISTAS if d in esp_union_set] or sorted(esp_union_set)
+
     base0 = dict(validos[0])
     base0.update({
         "ok": True,
         "version": "v12",
+        "especialistas_activos": esp_union,
         "fingerprints_por_liga": fps_por_liga,
         "liga": liga_final,
         "ligas_analizadas": ligas_reales_ord,

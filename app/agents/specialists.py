@@ -25,6 +25,11 @@ from app.agents.types import (
     SpecialistResult,
 )
 
+_GEMINI_ROTACION: tuple[tuple[str, ...], ...] = (
+    ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash"),
+    ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash"),
+)
+
 
 def _ejecutar_un_especialista(
     dominio: SpecialistDomain,
@@ -113,7 +118,7 @@ def ejecutar_especialistas_en_paralelo(
         if res_u:
             resultados.append(res_u)
     else:
-        with ThreadPoolExecutor(max_workers=min(4, len(dominios))) as pool:
+        with ThreadPoolExecutor(max_workers=min(3, len(dominios))) as pool:
             futs = {
                 pool.submit(
                     _ejecutar_un_especialista,
@@ -124,9 +129,13 @@ def ejecutar_especialistas_en_paralelo(
                     instruccion=instruccion,
                     cadena_analista=cadena_analista,
                     llamar_router=llamar_router,
-                    gemini_modelos=gemini_modelos,
+                    gemini_modelos=(
+                        gemini_modelos
+                        if gemini_modelos is not None
+                        else _GEMINI_ROTACION[idx_d % len(_GEMINI_ROTACION)]
+                    ),
                 ): dom
-                for dom in dominios
+                for idx_d, dom in enumerate(dominios)
             }
             for fut in as_completed(futs):
                 dom_k = futs[fut]
