@@ -1569,11 +1569,19 @@ def _construir_centro_congelado(
 
 
 @app.get("/api/partido/{game_id}")
-def api_detalle_partido(game_id: str, fecha: str = None, user: dict = Depends(require_active_subscription)):
+def api_detalle_partido(
+    game_id: str,
+    fecha: str = None,
+    perfil: str = "seguro",
+    user: dict = Depends(require_active_subscription),
+):
     """Vista dedicada completa de un partido: últimos 6 global/casa/fuera, tabla de liga, mercados, H2H y clima."""
     f = _fecha(fecha)
     uid = int(user["id"])
     banca = float(user.get("bankroll") or 100.0)
+    perf_req = str(perfil or "seguro").strip().lower()
+    if perf_req not in AI.PERFILES_AGENTE:
+        perf_req = "seguro"
     d = _obtener_cache_vigente(str(f), allow_bg_refresh=False)
     d = d or _correr(f, bankroll=_obtener_banca_canonica())
     res_user = _personalizar_res_para_usuario(
@@ -1582,7 +1590,13 @@ def api_detalle_partido(game_id: str, fecha: str = None, user: dict = Depends(re
     partidos = _filtrar_partidos_usuario(res_user.get("partidos") or [], user)
     riesgo = _construir_resumen_riesgo(f, banca, partidos, user_id=uid)
     mem_v9 = _obtener_memoria_jornada(f, partidos)
-    ag_cache = None if _es_entorno_test() else AI.obtener_cache_agente_reciente(str(f))
+    ag_cache = None if _es_entorno_test() else AI.obtener_cache_agente_reciente(str(f), perfil=perf_req)
+    if (
+        not _es_entorno_test()
+        and perf_req != "seguro"
+        and (not ag_cache or str(game_id) not in (ag_cache.get("por_partido") or {}))
+    ):
+        ag_cache = AI.obtener_cache_agente_reciente(str(f), perfil="seguro")
     centro, congelados = _construir_centro_congelado(f, partidos, riesgo, mem_v9, agente_cache=ag_cache, sellar=True)
     if not _es_entorno_test() and congelados:
         ag_cache = AI.integrar_veredictos_congelados(ag_cache, congelados, centro=centro)

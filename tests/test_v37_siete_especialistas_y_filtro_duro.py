@@ -565,3 +565,118 @@ def test_simulador_backtest_filtro_duro_y_persistencia_prompt_v4(
     )
     assert fusion is not None
     assert fusion["especialistas_activos"] == ["1x2", "handicap", "goles_totales", "btts", "corners"]
+
+
+def test_fusion_y_cache_reciente_jamas_cuelan_pick_estrella_zombi_contradictorio(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Reproduce el bug real Liverpool vs Coventry City:
+    - Corrida reciente (BD): `Total OVER 2.5 @1.32` (UNICO), `Hándicap -1.5` en PRECAUCION.
+    - Archivo JSON viejo en caché: `Hándicap -1.5 @1.61` (CONSENSO_DOBLE_IA) como `pick_estrella`.
+    Verifica que JAMÁS aparezca `Hándicap -1.5 @1.61` como Pick Estrella contradiciendo `por_partido`.
+    """
+    pick_nuevo = {
+        "game_id": "401879181",
+        "liga": "eng.1",
+        "partido": "LIV vs COV",
+        "mercado": "Total OVER 2.5",
+        "seleccion": "Over 2.5 Goles",
+        "cuota_ejecutable": 1.32,
+        "probabilidad": 0.6914,
+        "confianza": "ALTA",
+        "auditoria_estado": "UNICO",
+        "razon": "xG a favor 2.20 respalda Más de 2.5 Goles.",
+    }
+    pick_viejo = {
+        "game_id": "401879181",
+        "liga": "eng.1",
+        "partido": "LIV vs COV",
+        "mercado": "Hándicap -1.5",
+        "seleccion": "Liverpool -1.5 Goles",
+        "cuota_ejecutable": 1.61,
+        "probabilidad": 0.70,
+        "confianza": "ALTA",
+        "auditoria_estado": "CONSENSO_DOBLE_IA",
+        "razon": "Movimiento sharp viejo de hace 30 minutos.",
+    }
+    res_reciente = {
+        "ok": True,
+        "version": "v12",
+        "fecha": "2027-01-02",
+        "liga": "TODAS",
+        "perfil": "seguro",
+        "modo": "consenso",
+        "pick_estrella": pick_nuevo,
+        "picks_oficiales": [pick_nuevo],
+        "selecciones": [pick_nuevo],
+        "por_partido": {
+            "401879181": {
+                "game_id": "401879181",
+                "liga": "eng.1",
+                "partido": "LIV vs COV",
+                "evitar": False,
+                "pick_oficial": pick_nuevo,
+                "mercados": [
+                    {**pick_nuevo, "veredicto_conjunto": "APROBADO", "es_pick_oficial": True},
+                    {**pick_viejo, "veredicto_conjunto": "PRECAUCION", "es_pick_oficial": False},
+                ],
+            }
+        },
+        "por_mercado": {"OU25": [pick_nuevo]},
+        "alertas_trampa": [],
+    }
+    res_viejo = {
+        "ok": True,
+        "version": "v12",
+        "fecha": "2027-01-02",
+        "liga": "TODAS",
+        "perfil": "seguro",
+        "modo": "consenso",
+        "pick_estrella": pick_viejo,
+        "picks_oficiales": [pick_viejo],
+        "selecciones": [pick_viejo],
+        "por_partido": {
+            "401879181": {
+                "game_id": "401879181",
+                "liga": "eng.1",
+                "partido": "LIV vs COV",
+                "evitar": False,
+                "pick_oficial": pick_viejo,
+                "mercados": [
+                    {**pick_viejo, "veredicto_conjunto": "APROBADO", "es_pick_oficial": True},
+                ],
+            }
+        },
+        "por_mercado": {"HANDICAP": [pick_viejo]},
+        "alertas_trampa": [],
+    }
+
+    # 1. fusionar_resultados_agente nunca promueve el pick_estrella zombi de res_viejo
+    fus = AI.fusionar_resultados_agente([res_reciente, res_viejo])
+    assert fus is not None
+    assert fus["pick_estrella"]["mercado"] == "Total OVER 2.5"
+    assert fus["pick_estrella"]["cuota_ejecutable"] == 1.32
+    assert fus["por_partido"]["401879181"]["pick_oficial"]["mercado"] == "Total OVER 2.5"
+    assert fus["por_mercado"]["HANDICAP"] == []
+
+    # 2. obtener_cache_agente_reciente prioriza BD y no mezcla archivos JSON viejos de disco
+    db_tmp = tmp_path / "test_concordancia.db"
+    monkeypatch.setattr(H, "DB", db_tmp)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    H.migrar_esquema(db_tmp)
+    cache_tmp = tmp_path / "cache"
+    cache_tmp.mkdir()
+    monkeypatch.setattr(AI, "CACHE_DIR", cache_tmp)
+
+    # Escribir archivo JSON zombi en disco con el pick viejo (@1.61 CONSENSO_DOBLE_IA)
+    (cache_tmp / "agente_ia_zombie.json").write_text(json.dumps(res_viejo), encoding="utf-8")
+    # Persistir en BD el análisis vigente (Total OVER 2.5 @1.32)
+    AgentAnalysisRepository().guardar_analisis_partidos("2027-01-02", res_reciente)
+
+    rec = AI.obtener_cache_agente_reciente("2027-01-02", perfil="seguro", liga="TODAS", modo="consenso", usar_bd=True)
+    assert rec is not None
+    assert rec["from_db"] is True
+    assert rec["pick_estrella"]["mercado"] == "Total OVER 2.5"
+    assert rec["pick_estrella"]["cuota_ejecutable"] == 1.32
+    assert rec["por_partido"]["401879181"]["pick_oficial"]["mercado"] == "Total OVER 2.5"

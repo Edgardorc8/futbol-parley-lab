@@ -58,6 +58,7 @@ function useSyncRevalidation(enabled: boolean, selectedDate: string) {
 
     const revalidate = () => {
       void queryClient.invalidateQueries({ queryKey: ["centro-pronosticos", selectedDate] });
+      void queryClient.invalidateQueries({ queryKey: ["match-detail"] });
     };
 
     const connect = () => {

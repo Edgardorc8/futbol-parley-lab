@@ -16,7 +16,7 @@ import {
 } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toApiClientError } from "../../api/errors";
 import { apiRequest } from "../../api/httpClient";
 import { useOddsStream } from "../../api/useOddsStream";
@@ -28,6 +28,7 @@ import { Skeleton, useMinimumSkeleton } from "../../components/ui/Skeleton";
 import type {
   AgenteMercadoEval,
   CentroMercadoItem,
+  ConsensoPartidoPayload,
   H2HMatchRow,
   PartidoDetalleResponse,
 } from "../../types/centro";
@@ -80,9 +81,18 @@ function matchesSubTab(mercado: string, tab: MatchMarketSubTab): boolean {
   return true;
 }
 
+function extractConsensoOverride(state: unknown): ConsensoPartidoPayload | null {
+  if (!state || typeof state !== "object") return null;
+  const candidate = (state as { consensoOverride?: unknown }).consensoOverride;
+  if (!candidate || typeof candidate !== "object") return null;
+  const obj = candidate as Partial<ConsensoPartidoPayload>;
+  return obj.analizado ? (obj as ConsensoPartidoPayload) : null;
+}
+
 export function MatchDetailPage() {
   const { gameId = "" } = useParams();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -109,11 +119,19 @@ export function MatchDetailPage() {
 
   const [marketSubTab, setMarketSubTab] = useState<MatchMarketSubTab>("todos");
   const effectiveDate = searchParams.get("fecha") || selectedDate;
+  const effectiveProfile = searchParams.get("perfil") || "seguro";
+  const consensoOverride = useMemo(
+    () => extractConsensoOverride(location.state),
+    [location.state],
+  );
 
   const detailQuery = useQuery<PartidoDetalleResponse>({
-    queryKey: ["match-detail", gameId, effectiveDate],
+    queryKey: ["match-detail", gameId, effectiveDate, effectiveProfile],
     queryFn: ({ signal }) => {
-      const qs = effectiveDate ? `?fecha=${encodeURIComponent(effectiveDate)}` : "";
+      const qsParams = new URLSearchParams();
+      if (effectiveDate) qsParams.set("fecha", effectiveDate);
+      if (effectiveProfile !== "seguro") qsParams.set("perfil", effectiveProfile);
+      const qs = qsParams.toString() ? `?${qsParams.toString()}` : "";
       return apiRequest<PartidoDetalleResponse>(
         `/api/v1/partido/${encodeURIComponent(gameId)}${qs}`,
         { signal },
@@ -148,8 +166,13 @@ export function MatchDetailPage() {
   }, [stream.snapshots]);
 
   const consensus = useMemo(
-    () => resolveCardConsensus(centro, card ?? null, detailQuery.data?.consenso_partido ?? null),
-    [centro, card, detailQuery.data?.consenso_partido],
+    () =>
+      resolveCardConsensus(
+        centro,
+        card ?? null,
+        consensoOverride ?? detailQuery.data?.consenso_partido ?? null,
+      ),
+    [centro, card, consensoOverride, detailQuery.data?.consenso_partido],
   );
 
   const pickDuro = useMemo(() => {

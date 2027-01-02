@@ -206,11 +206,11 @@ const mockDetail: PartidoDetalleResponse = {
   },
 };
 
-function renderMatch(initialUrl: string) {
+function renderMatch(initialEntry: string | { pathname: string; search?: string; state?: unknown }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[initialUrl]}>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <BetSlipProvider>
           <Routes>
             <Route path="/partido/:gameId" element={<MatchDetailPage />} />
@@ -324,5 +324,45 @@ describe("MatchDetailPage (Parte B)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Agregar a Boleta/i }));
     expect(screen.getAllByText("En Boleta").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("propaga ?perfil= a la API y respeta consensoOverride al abrir desde Analista de Jornada", async () => {
+    renderMatch({
+      pathname: "/partido/m-100",
+      search: "?fecha=2026-12-26&perfil=equilibrado",
+      state: {
+        consensoOverride: {
+          analizado: true,
+          evitar: false,
+          motivo_evitar: "",
+          pick_oficial: {
+            disponible: true,
+            mercado: "Hándicap -1.5",
+            seleccion: "Santa Clara -1.5 Goles",
+            probabilidad: 0.7,
+            cuota_ejecutable: 1.6,
+            razon: "Superioridad clara en xG.",
+          },
+          mercados: [
+            {
+              mercado: "Hándicap -1.5",
+              seleccion: "Santa Clara -1.5 Goles",
+              veredicto_conjunto: "APROBADO",
+              es_pick_oficial: true,
+              nota_mercado: "Superioridad clara en xG.",
+            },
+          ],
+        },
+      },
+    });
+
+    await waitFor(() => {
+      expect(apiRequestMock).toHaveBeenCalledWith(
+        "/api/v1/partido/m-100?fecha=2026-12-26&perfil=equilibrado",
+        expect.any(Object),
+      );
+      expect(screen.getByText(/Santa Clara -1\.5 Goles/i)).toBeInTheDocument();
+      expect(screen.getByText(/Superioridad clara en xG\./i)).toBeInTheDocument();
+    });
   });
 });

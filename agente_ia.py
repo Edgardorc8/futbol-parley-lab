@@ -2819,36 +2819,63 @@ def fusionar_resultados_agente(
         rj = str(r.get("resumen_jornada") or "").strip()
         if rj and rj not in resumenes:
             resumenes.append(rj)
+        gids_nuevos_este: set[str] = set()
+        partidos_nuevos_este: set[str] = set()
         for gid, entry in (r.get("por_partido") or {}).items():
-            if gid not in por_partido:
-                por_partido[gid] = entry
-                if isinstance(entry, dict) and entry.get("liga"):
-                    ligas_reales.add(str(entry["liga"]).strip().lower())
+            gid_k = str(gid).strip()
+            if gid_k and gid_k not in por_partido:
+                por_partido[gid_k] = entry
+                gids_nuevos_este.add(gid_k.upper())
+                if isinstance(entry, dict):
+                    if entry.get("liga"):
+                        ligas_reales.add(str(entry["liga"]).strip().lower())
+                    pk_e = str(entry.get("partido") or "").strip().upper()
+                    if pk_e:
+                        partidos_nuevos_este.add(pk_e)
+        gids_autorizados = {str(g).strip().upper() for g in por_partido}
+        partidos_autorizados = {
+            str(e.get("partido") or "").strip().upper()
+            for e in por_partido.values()
+            if isinstance(e, dict) and e.get("partido")
+        }
         for al in (r.get("alertas_trampa") or []):
             pk = str(al.get("partido") or "").strip().upper()
-            if pk and pk not in trampas_map and pk not in picks_map:
-                trampas_map[pk] = al
+            if not pk or pk in trampas_map or pk in picks_map:
+                continue
+            # No dejar que una alerta vieja pise un partido ya decidido como jugable en un resultado más reciente
+            if pk in partidos_autorizados and pk not in partidos_nuevos_este:
+                continue
+            trampas_map[pk] = al
         for p in (r.get("picks_oficiales") or []):
             pk_g = str(p.get("game_id") or p.get("partido") or "").strip().upper()
             pk_p = str(p.get("partido") or "").strip().upper()
-            if pk_g and pk_g not in picks_map:
-                picks_map[pk_g] = p
-                if pk_p:
-                    trampas_map.pop(pk_p, None)
-                if p.get("liga"):
-                    ligas_reales.add(str(p["liga"]).strip().lower())
+            if not pk_g or pk_g in picks_map:
+                continue
+            if pk_g in gids_autorizados and pk_g not in gids_nuevos_este:
+                continue
+            picks_map[pk_g] = p
+            if pk_p:
+                trampas_map.pop(pk_p, None)
+            if p.get("liga"):
+                ligas_reales.add(str(p["liga"]).strip().lower())
         for s in (r.get("selecciones") or []):
             pk_g = str(s.get("game_id") or s.get("partido") or "").strip().upper()
-            if pk_g and pk_g not in sels_map:
-                sels_map[pk_g] = s
-                if s.get("liga"):
-                    ligas_reales.add(str(s["liga"]).strip().lower())
+            if not pk_g or pk_g in sels_map:
+                continue
+            if pk_g in gids_autorizados and pk_g not in gids_nuevos_este:
+                continue
+            sels_map[pk_g] = s
+            if s.get("liga"):
+                ligas_reales.add(str(s["liga"]).strip().lower())
         for k in claves_m:
             for item in (r.get("por_mercado") or {}).get(k) or []:
                 pk_g = str(item.get("game_id") or item.get("partido") or "").strip().upper()
                 pk_p = str(item.get("partido") or "").strip().upper()
-                if pk_g and pk_g not in por_mkt_map[k] and pk_p not in trampas_map:
-                    por_mkt_map[k][pk_g] = item
+                if not pk_g or pk_g in por_mkt_map[k] or pk_p in trampas_map:
+                    continue
+                if pk_g in gids_autorizados and pk_g not in gids_nuevos_este:
+                    continue
+                por_mkt_map[k][pk_g] = item
 
     ord_aud = {"CONSENSO_DOBLE_IA": 0, "PRECAUCION": 1, "UNICO": 2, "VETADO": 3}
     ord_conf = {"ALTA": 0, "MEDIA": 1, "MODERADA": 2}
@@ -2872,14 +2899,27 @@ def fusionar_resultados_agente(
     picks_of = sorted(picks_map.values(), key=lambda x: clave_ranking_pick(x, perfil=perf_merge))
     sels = sorted(sels_map.values(), key=lambda x: clave_ranking_pick(x, perfil=perf_merge))
 
-    # Elegir el Pick Estrella más sólido entre todos los lotes (Consenso Doble IA + Confianza ALTA + banda sana)
-    cands_est = [
-        r["pick_estrella"]
-        for r in validos
-        if isinstance(r.get("pick_estrella"), dict)
-        and str(r["pick_estrella"].get("partido") or "").strip().upper() not in trampas_map
-        and str(r["pick_estrella"].get("auditoria_estado") or "").upper() != "VETADO"
-    ]
+    # Invariante absoluto: Pick Estrella JAMÁS puede contradecir al pick_oficial vigente del mismo partido
+    # (impide que un snapshot antiguo en caché cuele un pick distinto al de por_partido[game_id]).
+    cands_est: list[dict] = []
+    for r in validos:
+        pe_r = r.get("pick_estrella")
+        if not isinstance(pe_r, dict):
+            continue
+        pk_g = str(pe_r.get("game_id") or pe_r.get("partido") or "").strip().upper()
+        pk_p = str(pe_r.get("partido") or "").strip().upper()
+        if not pk_g or pk_p in trampas_map:
+            continue
+        if str(pe_r.get("auditoria_estado") or "").upper() == "VETADO":
+            continue
+        vigente = picks_map.get(pk_g)
+        if not vigente:
+            continue
+        if (
+            str(vigente.get("mercado") or "") == str(pe_r.get("mercado") or "")
+            and str(vigente.get("seleccion") or "") == str(pe_r.get("seleccion") or "")
+        ):
+            cands_est.append(vigente)
     pick_est = seleccionar_mejor_pick_estrella(
         cands_est + picks_of,
         perfil=perf_merge,
@@ -3024,8 +3064,14 @@ def obtener_cache_agente_reciente(
         except Exception:
             bd_res = None
 
+    if bd_res and bd_res.get("ok"):
+        # Fuente única de verdad: si BD (`analisis_partido_ia`) ya cubre el alcance solicitado,
+        # devolverla directamente SIN mezclar archivos JSON zombis de corridas anteriores.
+        if str(liga).upper() != "TODAS" or not ligas_esperadas or bool(bd_res.get("cobertura_completa")):
+            return bd_res
+
     ahora = time.time()
-    hallados: list[tuple[float, dict]] = []
+    hallados_por_liga: dict[str, tuple[float, dict]] = {}
     if CACHE_DIR.exists():
         try:
             for p in CACHE_DIR.glob("agente_ia_*.json"):
@@ -3050,15 +3096,17 @@ def obtener_cache_agente_reciente(
                     if str(liga).upper() != "TODAS" and lg_d not in (str(liga).upper(), "TODAS"):
                         continue
                     data["from_cache"] = True
-                    hallados.append((mt, data))
+                    prev_lg = hallados_por_liga.get(lg_d)
+                    if prev_lg is None or mt > prev_lg[0]:
+                        hallados_por_liga[lg_d] = (mt, data)
                 except Exception:
                     continue
         except Exception:
             pass
 
+    hallados = sorted(hallados_por_liga.values(), key=lambda x: -x[0])
     if not bd_res and not hallados:
         return None
-    hallados.sort(key=lambda x: -x[0])
     fuentes_merge = ([bd_res] if bd_res else []) + [d for _, d in hallados]
     fusion = fusionar_resultados_agente(
         fuentes_merge,

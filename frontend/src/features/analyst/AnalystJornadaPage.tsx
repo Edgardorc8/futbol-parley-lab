@@ -167,6 +167,7 @@ export function AnalystJornadaPage() {
       setActiveJobId(null);
       setManualResult(res.bloque_global?.ok ? res.bloque_global : res);
       void queryClient.invalidateQueries({ queryKey: ["centro-pronosticos", selectedDate] });
+      void queryClient.invalidateQueries({ queryKey: ["match-detail"] });
     },
     onError: (err) => {
       setActiveJobId(null);
@@ -206,6 +207,7 @@ export function AnalystJornadaPage() {
       setManualResult(doneRes?.bloque_global?.ok ? doneRes.bloque_global : doneRes);
       setActiveJobId(null);
       void queryClient.invalidateQueries({ queryKey: ["centro-pronosticos", selectedDate] });
+      void queryClient.invalidateQueries({ queryKey: ["match-detail"] });
     } else if (jobQuery.data.status === "ERROR") {
       setRunError(
         new ApiClientError({
@@ -424,6 +426,30 @@ export function AnalystJornadaPage() {
     }
   };
 
+  const openMatchDetail = (gameId?: string | null) => {
+    if (!gameId) return;
+    const gid = String(gameId);
+    const params = new URLSearchParams({ fecha: selectedDate });
+    if (profile !== "seguro") {
+      params.set("perfil", profile);
+    }
+    const entry = activeData?.por_partido?.[gid];
+    const shouldCarryOverride =
+      Boolean(entry) && (profile !== "seguro" || prompt.trim().length > 0 || Boolean(manualResult));
+    const navState = shouldCarryOverride && entry
+      ? {
+          consensoOverride: {
+            analizado: true,
+            evitar: Boolean(entry.evitar),
+            motivo_evitar: entry.motivo_evitar ?? "",
+            pick_oficial: entry.evitar ? null : (entry.pick_oficial ?? null),
+            mercados: entry.mercados ?? [],
+          },
+        }
+      : undefined;
+    navigate(`/partido/${encodeURIComponent(gid)}?${params.toString()}`, { state: navState });
+  };
+
   const renderGroupedPickCards = (list: CentroPickDestacado[], subtitle: string) => {
     if (list.length === 0) {
       return (
@@ -489,13 +515,7 @@ export function AnalystJornadaPage() {
                     <button
                       type="button"
                       className="team-row-btn"
-                      onClick={() => {
-                        if (m.game_id) {
-                          navigate(
-                            `/partido/${encodeURIComponent(m.game_id)}?fecha=${encodeURIComponent(selectedDate)}`,
-                          );
-                        }
-                      }}
+                      onClick={() => openMatchDetail(m.game_id)}
                     >
                       <span className="match-inline-row">
                         <strong className="team-name">{resolveMatchTitle(m)}</strong>
@@ -808,13 +828,7 @@ export function AnalystJornadaPage() {
                           <Button
                             variant="secondary"
                             size="sm"
-                            onClick={() => {
-                              if (pickEstrella.game_id) {
-                                navigate(
-                                  `/partido/${encodeURIComponent(pickEstrella.game_id)}?fecha=${encodeURIComponent(selectedDate)}`,
-                                );
-                              }
-                            }}
+                            onClick={() => openMatchDetail(pickEstrella.game_id)}
                           >
                             Ver partido
                           </Button>
