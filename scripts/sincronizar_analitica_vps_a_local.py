@@ -96,6 +96,17 @@ def _normalizar_valor_sqlite(val: Any) -> Any:
     return val
 
 
+def _columnas_reales(c: Any, tabla: str) -> set[str]:
+    if getattr(c, "is_postgres", False):
+        rows = c.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ?",
+            (tabla,),
+        ).fetchall()
+        return {str(r["column_name"]) for r in rows}
+    rows = c.execute(f"PRAGMA table_info({tabla})").fetchall()
+    return {str(r[1]) for r in rows}
+
+
 def exportar_analitica_a_jsonl_gz(salida: Path) -> dict[str, int]:
     """Exporta las 5 tablas analíticas desde la BD activa (PostgreSQL 16 o SQLite) a JSONL gzip."""
     salida.parent.mkdir(parents=True, exist_ok=True)
@@ -103,9 +114,11 @@ def exportar_analitica_a_jsonl_gz(salida: Path) -> dict[str, int]:
     tablas_con_id = {"picks", "agente_picks", "odds_snapshots", "calibracion_modelo_mercado"}
     with H._conn() as c, gzip.open(salida, "wt", encoding="utf-8", compresslevel=6) as gz:
         for tabla, cols in TABLAS_ANALITICAS.items():
-            cols_sql = ", ".join(cols)
+            existentes = _columnas_reales(c, tabla)
+            cols_sel = [col for col in cols if col in existentes]
+            cols_sql = ", ".join(cols_sel)
             n = 0
-            if tabla in tablas_con_id:
+            if tabla in tablas_con_id and "id" in existentes:
                 last_id = 0
                 while True:
                     batch = c.execute(
@@ -116,7 +129,10 @@ def exportar_analitica_a_jsonl_gz(salida: Path) -> dict[str, int]:
                         break
                     for row in batch:
                         last_id = int(row["id"])
-                        vals = [_normalizar_valor_sqlite(row[col]) for col in cols]
+                        vals = [
+                            _normalizar_valor_sqlite(row[col]) if col in existentes else None
+                            for col in cols
+                        ]
                         gz.write(
                             json.dumps([tabla, vals], ensure_ascii=False, separators=(",", ":")) + "\n"
                         )
@@ -124,7 +140,10 @@ def exportar_analitica_a_jsonl_gz(salida: Path) -> dict[str, int]:
             else:
                 rows = c.execute(f"SELECT {cols_sql} FROM {tabla}").fetchall()
                 for row in rows:
-                    vals = [_normalizar_valor_sqlite(row[col]) for col in cols]
+                    vals = [
+                        _normalizar_valor_sqlite(row[col]) if col in existentes else None
+                        for col in cols
+                    ]
                     gz.write(
                         json.dumps([tabla, vals], ensure_ascii=False, separators=(",", ":")) + "\n"
                     )
