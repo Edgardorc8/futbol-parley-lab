@@ -56,7 +56,7 @@ def _ejecutar_un_especialista(
         prompt,
         cadena=cadena_analista,
         rol="analista",
-        temperatura=0.20,
+        temperatura=0.05,
         gemini_modelos=gemini_modelos,
         on_progress=None,
     )

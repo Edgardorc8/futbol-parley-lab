@@ -114,7 +114,7 @@ def ejecutar_juez_esceptico(
         prompt_aud,
         cadena=cadena_eff,
         rol="auditor",
-        temperatura=0.10,
+        temperatura=0.05,
         gemini_modelos=gem_alt,
         on_progress=on_progress,
     )

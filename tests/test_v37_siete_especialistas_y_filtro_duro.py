@@ -731,3 +731,71 @@ def test_buscar_logo_desambigua_homonimos_europa_vs_conmebol() -> None:
     card_out = centro_out["partidos_cards"][0]
     assert card_out["home"]["logo"].endswith("/364.png")
     assert card_out["pick_duro"]["mercado"] == "Hándicap -1.5"
+
+
+def test_sync_analitica_vps_a_local_es_aditiva_e_idempotente(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from scripts.sincronizar_analitica_vps_a_local import (
+        exportar_analitica_a_jsonl_gz,
+        importar_analitica_a_sqlite,
+    )
+
+    # 1. Crear BD origen (simula PG16 VPS con picks liquidados, stats reales y snapshots)
+    db_src = tmp_path / "vps_src.db"
+    monkeypatch.setattr(H, "DB", db_src)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    H.migrar_esquema(db_src)
+    with H._conn() as c:
+        c.execute(
+            """INSERT INTO picks (fecha, game_id, liga, partido, mercado, mercado_canonico, seleccion,
+                                  cuota, cuota_ejecutable, cuota_es_real, prob_real, resultado, linea_clave)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ("2026-12-28", "bzz_99", "eng.1", "ARS vs CHE", "Total OVER 2.5", "Total OVER 2.5", "Más 2.5", 1.62, 1.62, 1, 0.66, "GANADA", "2.5"),
+        )
+        c.execute(
+            """INSERT INTO evento_estadisticas_reales (game_id, fecha, liga, home_nombre, away_nombre, goles_home, goles_away, xg_home, xg_away, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            ("bzz_99", "2026-12-28", "eng.1", "Arsenal", "Chelsea", 3, 1, 2.3, 0.8, "2026-12-28T20:00:00Z", "2026-12-28T20:00:00Z"),
+        )
+        c.execute(
+            """INSERT INTO odds_snapshots (fecha, game_id, liga, partido, mercado, seleccion, linea, bookmaker, fuente, cuota, captured_at_utc, es_valida_clv)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ("2026-12-28", "bzz_99", "eng.1", "ARS vs CHE", "Total OVER 2.5", "Más 2.5", 2.5, "pinnacle", "oddsapi", 1.62, "2026-12-28T10:00:00Z", 1),
+        )
+
+    dump_gz = tmp_path / "analitica.jsonl.gz"
+    exp = exportar_analitica_a_jsonl_gz(dump_gz)
+    assert exp["picks"] == 1 and exp["evento_estadisticas_reales"] == 1 and exp["odds_snapshots"] == 1
+
+    # 2. Crear BD destino (simula SQLite local con usuario propio + 1 pick propio pendiente que VPS ya liquidó)
+    db_dst = tmp_path / "local_dst.db"
+    monkeypatch.setattr(H, "DB", db_dst)
+    H.migrar_esquema(db_dst)
+    with H._conn() as c:
+        c.execute(
+            """INSERT INTO users (email, nombre, password_hash, role, status, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            ("local@test.dev", "Usuario Local", "hash_local", "admin", "ACTIVE", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"),
+        )
+        c.execute(
+            """INSERT INTO picks (fecha, game_id, liga, partido, mercado, mercado_canonico, seleccion,
+                                  cuota, cuota_ejecutable, cuota_es_real, prob_real, resultado, linea_clave)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ("2026-12-28", "bzz_99", "eng.1", "ARS vs CHE", "Total OVER 2.5", "Total OVER 2.5", "Más 2.5", 1.62, 1.62, 1, 0.66, "PENDIENTE", "2.5"),
+        )
+
+    res1 = importar_analitica_a_sqlite(dump_gz, db_path=db_dst, hacer_backup=False, recalcular_calibracion=False)
+    assert res1["despues"]["picks"] == 1
+    assert res1["despues"]["evento_estadisticas_reales"] == 1
+    assert res1["despues"]["odds_snapshots"] == 1
+
+    # Idempotencia: segunda corrida no duplica nada y conserva el usuario local intacto + pick liquidado
+    res2 = importar_analitica_a_sqlite(dump_gz, db_path=db_dst, hacer_backup=False, recalcular_calibracion=False)
+    assert res2["insertados"]["picks"] == 0
+    assert res2["insertados"]["odds_snapshots"] == 0
+    with H._conn() as c:
+        u_row = c.execute("SELECT email FROM users WHERE email='local@test.dev'").fetchone()
+        p_row = c.execute("SELECT resultado FROM picks WHERE game_id='bzz_99'").fetchone()
+        assert u_row is not None and p_row["resultado"] == "GANADA"
