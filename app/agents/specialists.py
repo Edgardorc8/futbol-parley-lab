@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from app.agents.context_builder import (
+    dominio_de_opcion,
     dominios_presentes_en_dossier,
     filtrar_dossier_por_dominio,
 )
@@ -147,7 +148,7 @@ def ejecutar_especialistas_en_paralelo(
     # 2) Todas las selecciones secundarias válidas + por_mercado_ia pasan a por_mercado_ia unificado.
     mejor_por_partido: dict[str, tuple[float, dict[str, Any]]] = {}
     por_mercado_map: dict[str, dict[str, Any]] = {}
-    trampas_por_partido: dict[str, tuple[int, dict[str, Any]]] = {}
+    trampas_por_partido: dict[str, list[tuple[SpecialistDomain, dict[str, Any]]]] = {}
     resumenes: list[str] = []
 
     alias_a_canon: dict[str, str] = {}
@@ -160,6 +161,14 @@ def ejecutar_especialistas_en_paralelo(
             alias_a_canon[p_c.upper()] = p_c
         if eq_c and p_c:
             alias_a_canon[eq_c.upper()] = p_c
+
+    ids_por_partido_dominio: dict[tuple[str, SpecialistDomain], list[str]] = {}
+    for pid_cat, item_cat in catalogo.items():
+        pk_cat = str(item_cat.get("partido") or "").strip().upper()
+        if not pk_cat:
+            continue
+        dom_cat = dominio_de_opcion(item_cat)
+        ids_por_partido_dominio.setdefault((pk_cat, dom_cat), []).append(pid_cat)
 
     for r_spec in resultados:
         raw = r_spec["raw"]
@@ -237,29 +246,35 @@ def ejecutar_especialistas_en_paralelo(
             p_raw = str(al["partido"]).strip()
             p_canon = alias_a_canon.get(p_raw.upper(), p_raw)
             pk_al = p_canon.upper()
-            cnt_prev, obj_prev = trampas_por_partido.get(pk_al, (0, {}))
-            if cnt_prev == 0:
-                trampas_por_partido[pk_al] = (1, {"partido": p_canon, "motivo": str(al["motivo"]).strip()})
-            else:
-                trampas_por_partido[pk_al] = (cnt_prev + 1, obj_prev)
+            mot_al = str(al["motivo"]).strip()
+            # El rechazo de un especialista solo descarta los mercados de SU dominio
+            # (ej. rechazar Hándicap/1X2 jamás bloquea Goles, Córners ni Tarjetas).
+            trampas_por_partido.setdefault(pk_al, []).append(
+                (dom_n, {"partido": p_canon, "motivo": mot_al, "dominio": dom_n})
+            )
+            for pid_d in ids_por_partido_dominio.get((pk_al, dom_n), []):
+                prev_m = por_mercado_map.get(pid_d)
+                if prev_m is None or prev_m.get("veredicto") != "APROBADO":
+                    por_mercado_map[pid_d] = {
+                        "id": pid_d,
+                        "veredicto": "DESCARTADO",
+                        "nota": mot_al,
+                    }
 
     # Ordenar selecciones finales por score descendente
     sels_ord = [item for _, item in sorted(mejor_por_partido.values(), key=lambda x: -x[0])]
     pick_estrella = dict(sels_ord[0]) if sels_ord else None
 
-    # Solo reportar como trampa un partido si NINGÚN especialista encontró una opción sólida
-    # (o si varios especialistas lo rechazaron sin existir pick ALTA).
+    # Un partido SOLO pasa a trampa global (`evitar`) si NINGÚN especialista encontró
+    # una opción jugable en ningún dominio. Nunca se borra un pick sano de otro mercado.
     alertas_finales: list[dict[str, Any]] = []
-    for pk_al, (votos_al, obj_al) in trampas_por_partido.items():
-        if pk_al not in mejor_por_partido:
-            alertas_finales.append(obj_al)
-        elif votos_al >= 2 and mejor_por_partido[pk_al][1].get("confianza") != "ALTA":
-            mejor_por_partido.pop(pk_al, None)
-            alertas_finales.append(obj_al)
-
-    if len(mejor_por_partido) != len(sels_ord):
-        sels_ord = [item for _, item in sorted(mejor_por_partido.values(), key=lambda x: -x[0])]
-        pick_estrella = dict(sels_ord[0]) if sels_ord else None
+    for pk_al, lista_al in trampas_por_partido.items():
+        if pk_al not in mejor_por_partido and lista_al:
+            obj_al = lista_al[0][1]
+            alertas_finales.append({
+                "partido": obj_al["partido"],
+                "motivo": obj_al["motivo"],
+            })
 
     comb_ids = [
         str(s["id"])

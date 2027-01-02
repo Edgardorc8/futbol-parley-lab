@@ -4,7 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from app.agents.context_builder import extraer_alternativas_por_partido
+from app.agents.context_builder import dominio_de_opcion, extraer_alternativas_por_partido
+from app.agents.guardrails import es_trampa_jugo_bajo, puntaje_calidad_pick
 from app.agents.prompts.auditor_juez import construir_prompt_juez
 from app.agents.types import JudgeVerdict, LLMRouterCallable
 
@@ -185,3 +186,95 @@ def aplicar_reemplazos_juez(
     obj["auditoria_estado"] = "CONSENSO_DOBLE_IA" if verd == "APROBADO" else verd
     obj["auditoria_nota"] = nota
     return obj
+
+
+def promover_respaldo_tras_veto(
+    pick_vetado: dict[str, Any],
+    *,
+    eval_mercados_raw: dict[str, dict[str, Any]],
+    catalogo: dict[str, dict[str, Any]],
+    veredictos: dict[str, JudgeVerdict],
+    perfil: str = "seguro",
+) -> dict[str, Any] | None:
+    """Si el Juez veta 1 mercado concreto (ej. Hándicap -1.5 o DO 12 @1.22), busca el mejor mercado SANO
+    del MISMO partido (priorizando otro dominio aprobado por los especialistas) antes de bloquear el juego.
+
+    Devuelve `None` solo cuando no existe ningún mercado sano jugable en todo el encuentro.
+    """
+    partido_obj = str(pick_vetado.get("partido") or "").strip().upper()
+    gid_obj = str(pick_vetado.get("game_id") or "").strip()
+    pid_vet = str(pick_vetado.get("pick_id") or "").strip().upper()
+    mkt_vet = str(pick_vetado.get("mercado") or "").strip().upper()
+    dom_vet = dominio_de_opcion(pick_vetado)
+
+    candidatos: list[tuple[tuple[int, int, int, float], dict[str, Any], str, str]] = []
+    for pid_c, opt in catalogo.items():
+        if pid_c == pid_vet:
+            continue
+        p_c = str(opt.get("partido") or "").strip().upper()
+        g_c = str(opt.get("game_id") or "").strip()
+        if (gid_obj and g_c and g_c != gid_obj) or (p_c != partido_obj):
+            continue
+        if str(opt.get("mercado") or "").strip().upper() == mkt_vet:
+            continue
+        if str((veredictos.get(pid_c) or {}).get("veredicto") or "").upper() == "VETADO":
+            continue
+
+        ev_m = eval_mercados_raw.get(pid_c)
+        verd_m = str((ev_m or {}).get("veredicto_conjunto") or "").upper()
+        if verd_m == "DESCARTADO":
+            continue
+
+        cuota = float(opt.get("cuota_ejecutable") or 0.0)
+        prob = float(opt.get("probabilidad") or 0.0)
+        if cuota < 1.25 or bool(opt.get("alerta_sobreconfianza")):
+            continue
+        if es_trampa_jugo_bajo(cuota, prob, perfil=perfil):
+            continue
+
+        dom_c = dominio_de_opcion(opt)
+        mismo_dom = 1 if dom_c == dom_vet else 0
+
+        if verd_m == "APROBADO":
+            if prob < 0.52:
+                continue
+            tier = 0
+        elif verd_m == "PRECAUCION":
+            if prob < 0.58:
+                continue
+            tier = 1
+        else:
+            # Sin evaluación explícita de especialista: exigir otro dominio y prob/cuota sólida
+            if mismo_dom == 1 or prob < 0.60 or cuota < 1.32:
+                continue
+            tier = 2
+
+        en_banda_sana = 0 if (1.32 <= cuota <= 2.05) else 1
+        score = puntaje_calidad_pick(
+            {
+                **opt,
+                "confianza": "ALTA" if tier == 0 else "MEDIA",
+                "auditoria_estado": "PRECAUCION",
+            },
+            perfil=perfil,
+        )
+        nota_c = str((ev_m or {}).get("nota_mercado") or (ev_m or {}).get("razon") or "").strip()
+        clave = (tier, mismo_dom, en_banda_sana, -score)
+        candidatos.append((clave, opt, "ALTA" if tier == 0 else "MEDIA", nota_c))
+
+    if not candidatos:
+        return None
+
+    candidatos.sort(key=lambda x: x[0])
+    _, elegido, conf_e, nota_e = candidatos[0]
+    sel_vet = str(pick_vetado.get("seleccion") or pick_vetado.get("mercado") or "la opción previa")
+    return {
+        **elegido,
+        "accion_ia": "AJUSTADO_RESPALDO",
+        "confianza": conf_e,
+        "razon": nota_e or f"Alternativa sólida en {elegido.get('mercado')} tras descartar {sel_vet}.",
+        "riesgo": str(pick_vetado.get("riesgo") or ""),
+        "auditoria_estado": "PRECAUCION",
+        "auditoria_nota": f"Se descartó {sel_vet}; se promueve {elegido.get('seleccion')} como mejor mercado disponible.",
+        "pick_reemplazado_id": pid_vet,
+    }

@@ -1486,7 +1486,7 @@ def generar_picks_agente(
     regla_perfil = PERFILES_AGENTE[perf_norm]
     cadena_analista, cadena_auditor = _resolver_cadenas_router(modo_norm, estado_provs)
 
-    from app.agents.critic_judge import aplicar_reemplazos_juez
+    from app.agents.critic_judge import aplicar_reemplazos_juez, promover_respaldo_tras_veto
     from app.agents.guardrails import (
         clave_ranking_pick,
         construir_combinada_optima,
@@ -1757,15 +1757,7 @@ def generar_picks_agente(
             if pick_estrella and pick_estrella.get("accion_ia") == "AJUSTADO_AUDITOR":
                 n_reemplazos += 1
 
-            sels_post_aud: list[dict] = []
-            for s in selecciones:
-                s_upd = aplicar_reemplazos_juez(s, veredictos, catalogo)
-                if s_upd:
-                    if s_upd.get("accion_ia") == "AJUSTADO_AUDITOR" and s_upd.get("pick_reemplazado_id") != (pick_estrella or {}).get("pick_reemplazado_id"):
-                        n_reemplazos += 1
-                    sels_post_aud.append(s_upd)
-            selecciones = sels_post_aud
-
+            # Aplicar veredictos del Juez a mercados secundarios ANTES de buscar respaldos
             for obj_m in eval_mercados_raw.values():
                 ev_m = veredictos.get(obj_m["pick_id"])
                 if not ev_m:
@@ -1783,13 +1775,73 @@ def generar_picks_agente(
                     if obj_m.get("auditoria_nota") and not obj_m.get("nota_mercado"):
                         obj_m["nota_mercado"] = obj_m["auditoria_nota"]
 
-            # Si el Pick Estrella fue VETADO, registrar alerta y promover el mejor consenso ALTA
+            sels_post_aud: list[dict] = []
+            partidos_rescatados: set[str] = set()
+            for s in selecciones:
+                s_upd = aplicar_reemplazos_juez(s, veredictos, catalogo)
+                if not s_upd:
+                    continue
+                if s_upd.get("auditoria_estado") == "VETADO":
+                    pid_v = str(s_upd.get("pick_id") or "").strip().upper()
+                    nota_v = str(s_upd.get("auditoria_nota") or "Riesgo elevado detectado en este mercado.").strip()
+                    if pid_v and pid_v in catalogo:
+                        eval_mercados_raw[pid_v] = {
+                            **catalogo[pid_v],
+                            "veredicto_conjunto": "DESCARTADO",
+                            "nota_mercado": nota_v,
+                            "razon": nota_v,
+                            "auditoria_estado": "VETADO",
+                            "auditoria_nota": nota_v,
+                        }
+                    # Rescate granular: si falla 1 mercado (ej. Hándicap o DO @1.22),
+                    # promover el mejor mercado SANO de otro dominio antes de vetar todo el partido.
+                    respaldo = promover_respaldo_tras_veto(
+                        s_upd,
+                        eval_mercados_raw=eval_mercados_raw,
+                        catalogo=catalogo,
+                        veredictos=veredictos,
+                        perfil=perf_norm,
+                    )
+                    if respaldo is not None:
+                        n_reemplazos += 1
+                        partidos_rescatados.add(str(respaldo.get("partido") or "").strip().upper())
+                        sels_post_aud.append(respaldo)
+                    else:
+                        alertas.append({
+                            "partido": s_upd["partido"],
+                            "partido_completo": s_upd.get("partido_completo") or s_upd["partido"],
+                            "motivo": f"Descartado tras verificación ({s_upd['seleccion']}): {nota_v}",
+                        })
+                    continue
+
+                if s_upd.get("accion_ia") == "AJUSTADO_AUDITOR" and s_upd.get("pick_reemplazado_id") != (pick_estrella or {}).get("pick_reemplazado_id"):
+                    n_reemplazos += 1
+                sels_post_aud.append(s_upd)
+            selecciones = sels_post_aud
+
+            # Si el Pick Estrella fue VETADO: si ya fue rescatado con otro mercado sano, solo promover nuevo Pick Estrella;
+            # si no tuvo respaldo en ningún dominio, registrar alerta del partido.
             if pick_estrella and pick_estrella.get("auditoria_estado") == "VETADO":
-                alertas.insert(0, {
-                    "partido": pick_estrella["partido"],
-                    "partido_completo": pick_estrella.get("partido_completo") or pick_estrella["partido"],
-                    "motivo": f"Descartado tras verificación ({pick_estrella['seleccion']}): {pick_estrella.get('auditoria_nota') or 'Riesgo elevado detectado.'}",
-                })
+                pk_pe = str(pick_estrella.get("partido") or "").strip().upper()
+                pid_pe = str(pick_estrella.get("pick_id") or "").strip().upper()
+                nota_pe = str(pick_estrella.get("auditoria_nota") or "Riesgo elevado detectado.").strip()
+                if pid_pe and pid_pe in catalogo and pid_pe not in eval_mercados_raw:
+                    eval_mercados_raw[pid_pe] = {
+                        **catalogo[pid_pe],
+                        "veredicto_conjunto": "DESCARTADO",
+                        "nota_mercado": nota_pe,
+                        "razon": nota_pe,
+                        "auditoria_estado": "VETADO",
+                        "auditoria_nota": nota_pe,
+                    }
+                if pk_pe not in partidos_rescatados:
+                    ya_alert = any(str(a.get("partido") or "").strip().upper() == pk_pe for a in alertas)
+                    if not ya_alert:
+                        alertas.insert(0, {
+                            "partido": pick_estrella["partido"],
+                            "partido_completo": pick_estrella.get("partido_completo") or pick_estrella["partido"],
+                            "motivo": f"Descartado tras verificación ({pick_estrella['seleccion']}): {nota_pe}",
+                        })
                 pick_estrella = None
 
             # Ordenar selecciones priorizando Consenso Doble IA + Confianza ALTA + banda de cuota saludable
@@ -2013,7 +2065,8 @@ def generar_picks_agente(
 
             if es_evitar:
                 verd_f = "DESCARTADO"
-                nota_f = mot_evitar or "Partido descartado en la revisión conjunta."
+                nota_ev_esp = str((ev_ia or {}).get("nota_mercado") or (ev_ia or {}).get("auditoria_nota") or "").strip()
+                nota_f = nota_ev_esp or mot_evitar or "Partido descartado en la revisión conjunta."
             elif es_of_este:
                 verd_f = "APROBADO"
                 nota_f = (pick_of.get("razon") or (ev_ia or {}).get("nota_mercado") or "").strip()

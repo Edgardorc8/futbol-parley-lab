@@ -144,6 +144,83 @@ describe("<MatchesTable> consenso unificado", () => {
     expect(screen.queryByText("Evitar hoy")).not.toBeInTheDocument();
   });
 
+  it("en pestañas específicas solo bloquea el mercado descartado y permite apostar en mercados aprobados", async () => {
+    const user = userEvent.setup();
+    const onToggle = vi.fn();
+    const centroGranular: CentroPronosticosResponse = {
+      fecha: "2026-12-26",
+      partidos_cards: FIXTURE_CARDS,
+      agente_cache: {
+        ok: true,
+        por_partido: {
+          epl_101: {
+            game_id: "epl_101",
+            partido: "Arsenal vs Chelsea",
+            liga: "eng.1",
+            evitar: false,
+            pick_oficial: {
+              game_id: "epl_101",
+              partido: "Arsenal vs Chelsea",
+              mercado: "Total OVER 2.5",
+              seleccion: "Over 2.5 Goles",
+              probabilidad: 0.64,
+              cuota_ejecutable: 1.85,
+            },
+            mercados: [
+              {
+                mercado: "1X2",
+                seleccion: "Arsenal",
+                veredicto_conjunto: "DESCARTADO",
+                nota_mercado: "1X2 de alto riesgo en derbi.",
+              },
+              {
+                mercado: "Total OVER 2.5",
+                seleccion: "Over 2.5 Goles",
+                veredicto_conjunto: "APROBADO",
+                nota_mercado: "Ritmo ofensivo alto.",
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const { rerender } = render(
+      <MatchesTable
+        cards={FIXTURE_CARDS}
+        centro={centroGranular}
+        marketTab="1x2"
+        onChangeMarketTab={vi.fn()}
+        getLeagueMeta={(s) => LEAGUES[s] ?? { slug: s, nombre: s, pais: "Europa", code: "EUR" }}
+        onOpenMatch={vi.fn()}
+        onToggleLeg={onToggle}
+        hasLeg={() => false}
+        selectedDate="2026-12-26"
+      />,
+    );
+
+    // En 1X2 (DESCARTADO) no se permite agregar a boleta
+    expect(screen.getByText("Evitar")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Agregar Arsenal a la boleta/i })).not.toBeInTheDocument();
+
+    // En Menos/Más de 2.5 (APROBADO) sí se permite agregar normalmente
+    rerender(
+      <MatchesTable
+        cards={FIXTURE_CARDS}
+        centro={centroGranular}
+        marketTab="ou25"
+        onChangeMarketTab={vi.fn()}
+        getLeagueMeta={(s) => LEAGUES[s] ?? { slug: s, nombre: s, pais: "Europa", code: "EUR" }}
+        onOpenMatch={vi.fn()}
+        onToggleLeg={onToggle}
+        hasLeg={() => false}
+        selectedDate="2026-12-26"
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /Agregar Más de 2.5 Goles a la boleta/i }));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  });
+
   it("usa los campos unificados por el backend cuando no hay agente_cache", () => {
     const trapCard: CentroMatchCard = {
       ...CARD_TRAP,

@@ -489,8 +489,17 @@ export function MatchesTable({
                       );
                       const isCellDiscarded = Boolean(
                         !card.completado &&
-                          (isTrap || cellEval?.veredicto_conjunto === "DESCARTADO"),
+                          (marketTab === "best"
+                            ? isTrap
+                            : cellEval
+                              ? cellEval.veredicto_conjunto === "DESCARTADO"
+                              : isTrap),
                       );
+                      const blockAction = marketTab === "best" ? isTrap : isCellDiscarded;
+                      const blockReason =
+                        (marketTab !== "best" ? cellEval?.nota_mercado : undefined) ||
+                        consensus.motivoEvitar ||
+                        undefined;
                       const hintPick = consensus.pickOficial
                         ? consensus.pickOficial
                         : card.pick_duro?.disponible
@@ -608,7 +617,7 @@ export function MatchesTable({
                           <td>
                             <span
                               className={`pred-pill ${cell.predMid || isCellDiscarded ? "is-mid" : ""}`}
-                              title={isTrap ? consensus.motivoEvitar || undefined : cellEval?.nota_mercado || undefined}
+                              title={blockReason}
                             >
                               {cell.predLabel}
                             </span>
@@ -651,8 +660,8 @@ export function MatchesTable({
                               ) : (
                                 <span className="team-meta">FIN</span>
                               )
-                            ) : isTrap ? (
-                              <span title={consensus.motivoEvitar || undefined}>
+                            ) : blockAction ? (
+                              <span title={blockReason}>
                                 <Badge variant="warning">
                                   <IconAlertTriangle size={16} stroke={2} aria-hidden="true" />
                                   <span>Evitar</span>

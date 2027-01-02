@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import math
+import re
 import time
 
 import enriquecimiento_api as EA
@@ -1414,6 +1415,26 @@ def tipo_apuesta_bucket(mkt_name: str) -> str:
     return "HANDICAP"
 
 
+def _extraer_linea_ou(mercado_u: str) -> float | None:
+    """Extrae la línea numérica (ej. 'TOTAL OVER 1.5' -> 1.5) para comprobar contradicción real."""
+    m = re.search(r"(\d+(?:\.\d+)?)\s*$", mercado_u.strip())
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return None
+
+
+def _over_under_contradictorios(m_over: str, m_under: str) -> bool:
+    """OVER x y UNDER y se contradicen solo si x >= y (ej. Over 1.5 y Under 3.5 NO son opuestos)."""
+    lo = _extraer_linea_ou(m_over)
+    lu = _extraer_linea_ou(m_under)
+    if lo is None or lu is None:
+        return True
+    return lo >= lu
+
+
 def contradice_seleccion_partido(cand: dict, oficial: dict | None) -> bool:
     """Invariante determinista anti-contradicción intra-partido entre dos selecciones del mismo encuentro."""
     if not oficial or not cand:
@@ -1425,26 +1446,32 @@ def contradice_seleccion_partido(cand: dict, oficial: dict | None) -> bool:
     if m_c == m_o and s_c == s_o:
         return False
 
-    # 1. Goles opuestos (OVER vs UNDER en el mismo partido)
+    # 1. Goles opuestos (OVER x vs UNDER y solo se contradicen si x >= y)
     if m_c.startswith("TOTAL OVER") and m_o.startswith("TOTAL UNDER"):
-        return True
+        if _over_under_contradictorios(m_c, m_o):
+            return True
     if m_c.startswith("TOTAL UNDER") and m_o.startswith("TOTAL OVER"):
-        return True
+        if _over_under_contradictorios(m_o, m_c):
+            return True
     # BTTS SÍ es matemáticamente imposible junto a Total UNDER 1.5
     if ("AMBOS MARCAN" in m_c and "SÍ" in s_c and m_o == "TOTAL UNDER 1.5") or (
         "AMBOS MARCAN" in m_o and "SÍ" in s_o and m_c == "TOTAL UNDER 1.5"
     ):
         return True
 
-    # 2. Córners opuestos (OVER vs UNDER)
+    # 2. Córners opuestos (OVER x vs UNDER y solo se contradicen si x >= y)
     if ("CÓRNERS OVER" in m_c or "CORNERS OVER" in m_c) and ("CÓRNERS UNDER" in m_o or "CORNERS UNDER" in m_o):
-        return True
+        if _over_under_contradictorios(m_c, m_o):
+            return True
     if ("CÓRNERS UNDER" in m_c or "CORNERS UNDER" in m_c) and ("CÓRNERS OVER" in m_o or "CORNERS OVER" in m_o):
-        return True
+        if _over_under_contradictorios(m_o, m_c):
+            return True
 
-    # 3. Tarjetas opuestas (OVER vs UNDER)
+    # 3. Tarjetas opuestas (OVER x vs UNDER y solo se contradicen si x >= y)
     if "TARJETA" in m_c and "TARJETA" in m_o:
-        if ("OVER" in m_c and "UNDER" in m_o) or ("UNDER" in m_c and "OVER" in m_o):
+        if "OVER" in m_c and "UNDER" in m_o and _over_under_contradictorios(m_c, m_o):
+            return True
+        if "UNDER" in m_c and "OVER" in m_o and _over_under_contradictorios(m_o, m_c):
             return True
 
     # 4. BTTS opuesto
