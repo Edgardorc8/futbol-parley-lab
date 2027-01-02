@@ -557,6 +557,61 @@ def migrar_esquema(db_path: Path | None = None) -> dict:
         c.execute("CREATE INDEX IF NOT EXISTS idx_ev_stats_home ON evento_estadisticas_reales(home_nombre, fecha)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_ev_stats_away ON evento_estadisticas_reales(away_nombre, fecha)")
 
+        c.execute("""CREATE TABLE IF NOT EXISTS analisis_partido_ia (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fecha TEXT NOT NULL,
+            game_id TEXT NOT NULL,
+            liga TEXT NOT NULL,
+            partido TEXT NOT NULL,
+            partido_completo TEXT NOT NULL DEFAULT '',
+            perfil TEXT NOT NULL DEFAULT 'seguro',
+            modo TEXT NOT NULL DEFAULT 'consenso',
+            fingerprint TEXT NOT NULL,
+            evitar INTEGER NOT NULL DEFAULT 0,
+            motivo_evitar TEXT NOT NULL DEFAULT '',
+            pick_mercado TEXT,
+            pick_seleccion TEXT,
+            pick_cuota REAL,
+            pick_probabilidad REAL,
+            accion_ia TEXT,
+            confianza TEXT,
+            auditoria_estado TEXT,
+            razon TEXT NOT NULL DEFAULT '',
+            riesgo TEXT NOT NULL DEFAULT '',
+            modelo_analista TEXT NOT NULL DEFAULT '',
+            modelo_auditor TEXT NOT NULL DEFAULT '',
+            prompt_version TEXT NOT NULL DEFAULT 'v3.0',
+            congelado INTEGER NOT NULL DEFAULT 0,
+            veredicto_partido_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (fecha, game_id, perfil, modo)
+        )""")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_analisis_ia_fecha_perfil_modo ON analisis_partido_ia(fecha, perfil, modo)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_analisis_ia_fecha_liga_perfil ON analisis_partido_ia(fecha, liga, perfil, modo)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_analisis_ia_game_fecha ON analisis_partido_ia(game_id, fecha)")
+
+        c.execute("""CREATE TABLE IF NOT EXISTS calibracion_modelo_mercado (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            mercado_canonico TEXT NOT NULL,
+            liga TEXT NOT NULL DEFAULT 'GLOBAL',
+            n_muestra INTEGER NOT NULL DEFAULT 0,
+            acierto_real REAL,
+            prob_modelo_media REAL,
+            prob_novig_media REAL,
+            brier_modelo REAL,
+            brier_novig REAL,
+            shrinkage_novig REAL NOT NULL DEFAULT 0.0,
+            sesgo_pp REAL NOT NULL DEFAULT 0.0,
+            roi_flat_pct REAL,
+            estado_calibracion TEXT NOT NULL DEFAULT 'NEUTRO',
+            ventana_dias INTEGER NOT NULL DEFAULT 90,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (mercado_canonico, liga)
+        )""")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_calibracion_mkt_liga ON calibracion_modelo_mercado(mercado_canonico, liga)")
+
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_fecha ON picks(fecha)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_cat ON picks(categoria, es_recomendado)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_picks_mkt_canon ON picks(mercado_canonico)")

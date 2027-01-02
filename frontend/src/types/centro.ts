@@ -293,6 +293,8 @@ export interface AgenteCachePayload {
   resumen_jornada?: string;
   duracion_seg?: number;
   from_cache?: boolean;
+  from_db?: boolean;
+  bloque_global?: AgenteCachePayload | null;
   pick_estrella?: CentroPickDestacado | null;
   combinada_ia?: (CentroCombinada & { titulo?: string; razon?: string }) | null;
   combinada_alt_ia?: (CentroCombinada & { titulo?: string; razon?: string }) | null;

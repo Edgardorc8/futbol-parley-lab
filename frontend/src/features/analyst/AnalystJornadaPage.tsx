@@ -131,12 +131,12 @@ export function AnalystJornadaPage() {
   const [manualResult, setManualResult] = useState<AgenteCachePayload | null>(null);
   const [runError, setRunError] = useState<ApiClientError | null>(null);
 
-  // Al cambiar de fecha, limpiar resultado local anterior para reflejar caché de la nueva jornada
+  // Al cambiar de fecha o competición, limpiar resultado manual parcial para leer el bloque unificado de BD
   useEffect(() => {
     setManualResult(null);
     setActiveJobId(null);
     setRunError(null);
-  }, [selectedDate]);
+  }, [selectedDate, selectedLeague]);
 
   const startMutation = useMutation<
     AgentePicksStartResponse,
@@ -165,7 +165,7 @@ export function AnalystJornadaPage() {
         return;
       }
       setActiveJobId(null);
-      setManualResult(res);
+      setManualResult(res.bloque_global?.ok ? res.bloque_global : res);
       void queryClient.invalidateQueries({ queryKey: ["centro-pronosticos", selectedDate] });
     },
     onError: (err) => {
@@ -202,7 +202,8 @@ export function AnalystJornadaPage() {
   useEffect(() => {
     if (!activeJobId || !jobQuery.data) return;
     if (jobQuery.data.status === "DONE") {
-      setManualResult(jobQuery.data.result ?? null);
+      const doneRes = jobQuery.data.result ?? null;
+      setManualResult(doneRes?.bloque_global?.ok ? doneRes.bloque_global : doneRes);
       setActiveJobId(null);
       void queryClient.invalidateQueries({ queryKey: ["centro-pronosticos", selectedDate] });
     } else if (jobQuery.data.status === "ERROR") {
@@ -372,7 +373,9 @@ export function AnalystJornadaPage() {
   const handleAnalyzeSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isAnalyzing) return;
-    startMutation.mutate({ perfil: profile, refrescar: true });
+    // Si la liga aún tiene partidos sin analizar y no hay petición custom, usar Análisis Delta (reutiliza BD)
+    const forceRefresh = Boolean(prompt.trim()) || leagueAlreadyAnalyzed;
+    startMutation.mutate({ perfil: profile, refrescar: forceRefresh });
   };
 
   const handleSelectProfile = (nextProfile: AnalystProfileId) => {
@@ -732,7 +735,7 @@ export function AnalystJornadaPage() {
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => startMutation.mutate({ perfil: profile, refrescar: true })}
+                    onClick={() => startMutation.mutate({ perfil: profile, refrescar: false })}
                   >
                     <IconCpu size={16} stroke={2} aria-hidden="true" />
                     <span>Completar jornada</span>

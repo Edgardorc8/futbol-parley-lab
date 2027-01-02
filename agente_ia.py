@@ -27,7 +27,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-CACHE_DIR = Path(__file__).parent / "cache"
+_DEFAULT_CACHE_DIR = Path(__file__).parent / "cache"
+CACHE_DIR = _DEFAULT_CACHE_DIR
 CACHE_DIR.mkdir(exist_ok=True)
 MAX_PARTIDOS_POR_LOTE = 8
 MAX_WORKERS_LOTES = 3
@@ -1143,6 +1144,59 @@ def _escribir_json_atomico(path: Path, payload: dict) -> None:
                 pass
 
 
+def calcular_fingerprints_por_partido(dossier: dict, catalogo: dict[str, dict]) -> dict[str, str]:
+    """Calcula una huella determinista por partido (cuotas paso 0.05 + bajas + alineaciones) para Análisis Delta."""
+    opts_por_gid: dict[str, list[tuple]] = {}
+    for item in catalogo.values():
+        gid = str(item.get("game_id") or "").strip()
+        if not gid:
+            continue
+        c_q = round(float(item.get("cuota_ejecutable") or 0.0) * 20.0) / 20.0
+        opts_por_gid.setdefault(gid, []).append((item.get("mercado"), item.get("seleccion"), c_q))
+
+    fps: dict[str, str] = {}
+    for p in dossier.get("partidos") or []:
+        gid = str(p.get("game_id") or "").strip()
+        if not gid:
+            continue
+        payload = {
+            "g": gid,
+            "al": bool(p.get("alineaciones_confirmadas")),
+            "bl": sorted(str(x) for x in (p.get("bajas_local") or [])),
+            "bv": sorted(str(x) for x in (p.get("bajas_visita") or [])),
+            "o": sorted(opts_por_gid.get(gid, [])),
+        }
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        fps[gid] = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    return fps
+
+
+def _persistir_analisis_en_bd(
+    fecha: str,
+    resultado: dict,
+    *,
+    fingerprints_por_gid: dict[str, str] | None = None,
+    congelados_por_gid: dict[str, dict] | None = None,
+) -> int:
+    """Guarda el análisis por partido en `analisis_partido_ia` (SQLite / PostgreSQL 16) de forma segura."""
+    if not isinstance(resultado, dict) or not resultado.get("ok"):
+        return 0
+    if str(resultado.get("instruccion") or "").strip():
+        return 0
+    try:
+        from app.repositories.agent_analysis_repository import AgentAnalysisRepository
+
+        cong_ids = set(congelados_por_gid.keys()) if isinstance(congelados_por_gid, dict) else set()
+        return AgentAnalysisRepository().guardar_analisis_partidos(
+            fecha,
+            resultado,
+            fingerprints_por_gid=fingerprints_por_gid,
+            congelados_ids=cong_ids,
+        )
+    except Exception:
+        return 0
+
+
 def generar_picks_agente(
     centro: dict,
     hist_resumen: dict | None = None,
@@ -1160,6 +1214,7 @@ def generar_picks_agente(
     on_progress=None,
     _es_sublote: bool = False,
     _game_ids_permitidos: set[str] | None = None,
+    usar_persistencia_bd: bool | None = None,
 ) -> dict:
     """Genera análisis y picks verificados con LLMRouter + Consejo de 2 Agentes + guardrail estricto + congelamiento V12."""
     t_ini = time.perf_counter()
@@ -1208,11 +1263,118 @@ def generar_picks_agente(
             "alertas_trampa": [],
         }
 
-    # Caché inteligente V12 por huella real de cuotas (paso 0.05) + bajas + alineaciones + partidos abiertos (>30m)
+    # Caché inteligente V12 + Persistencia BD (`analisis_partido_ia`) + Análisis Delta por huella de partido
     fp_jornada = calcular_fingerprint_jornada(dossier, catalogo)
+    fp_por_gid = calcular_fingerprints_por_partido(dossier, catalogo)
+    usar_bd = (CACHE_DIR == _DEFAULT_CACHE_DIR) if usar_persistencia_bd is None else bool(usar_persistencia_bd)
     sig_raw = f"v12|{dossier['fecha']}|{liga}|{perf_norm}|{modo_norm}|{instr_limpia}|{fp_jornada}"
     cache_id = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()[:16]
     cache_p = CACHE_DIR / f"agente_ia_{cache_id}.json"
+
+    ligas_dossier = sorted(
+        {str(it.get("liga") or "").strip().lower() for it in catalogo.values() if it.get("liga")}
+    )
+
+    # Sprint A: Fuente de verdad persistente en PostgreSQL/SQLite + Análisis Delta incremental (< 50 ms si nada cambió)
+    if usar_bd and not _es_sublote and not instr_limpia and not refrescar and fp_por_gid:
+        try:
+            from app.repositories.agent_analysis_repository import AgentAnalysisRepository
+
+            repo_ia = AgentAnalysisRepository()
+            guardados_bd = repo_ia.obtener_analisis_por_fecha(
+                str(dossier["fecha"]),
+                perfil=perf_norm,
+                modo=modo_norm,
+                liga=liga,
+            )
+            gids_vigentes: set[str] = set()
+            gids_delta: set[str] = set()
+            for gid_cur, fp_cur in fp_por_gid.items():
+                row_bd = guardados_bd.get(gid_cur)
+                if row_bd and (row_bd.get("congelado") or row_bd.get("fingerprint") == fp_cur):
+                    gids_vigentes.add(gid_cur)
+                else:
+                    gids_delta.add(gid_cur)
+
+            if gids_vigentes and not gids_delta:
+                # 100% vigente en BD: responder en < 50 ms con 0 llamadas LLM
+                desde_bd = repo_ia.ensamblar_resultado_desde_bd(
+                    str(dossier["fecha"]),
+                    perfil=perf_norm,
+                    modo=modo_norm,
+                    liga=liga,
+                    ligas_esperadas=ligas_dossier if liga == "TODAS" else None,
+                    game_ids_filtro=set(fp_por_gid.keys()),
+                )
+                if desde_bd and desde_bd.get("ok"):
+                    desde_bd["fingerprint"] = fp_jornada
+                    desde_bd["delta_reutilizados"] = len(gids_vigentes)
+                    desde_bd["delta_analizados"] = 0
+                    return integrar_veredictos_congelados(
+                        desde_bd, congelados_por_gid, centro=centro, liga=liga
+                    ) or desde_bd
+
+            if gids_vigentes and gids_delta:
+                # Análisis Delta: SOLO invocar a los especialistas sobre los partidos nuevos/modificados
+                if callable(on_progress):
+                    try:
+                        on_progress(
+                            2,
+                            f"Actualizando {len(gids_delta)} partido(s) con cambios...",
+                            f"Reutilizando {len(gids_vigentes)} partido(s) vigentes desde base de datos",
+                            40,
+                        )
+                    except Exception:
+                        pass
+                res_delta = generar_picks_agente(
+                    centro,
+                    hist_resumen,
+                    perfil=perf_norm,
+                    instruccion="",
+                    liga=liga,
+                    modo=modo_norm,
+                    refrescar=True,
+                    ttl_seg=ttl_seg,
+                    bajas_por_partido=bajas_por_partido,
+                    agente_hist=agente_hist,
+                    memoria_sistema=memoria_sistema,
+                    congelados_por_gid=None,
+                    on_progress=on_progress,
+                    _es_sublote=True if len(gids_delta) <= MAX_PARTIDOS_POR_LOTE else False,
+                    _game_ids_permitidos=gids_delta,
+                    usar_persistencia_bd=False,
+                )
+                if res_delta and res_delta.get("ok"):
+                    _persistir_analisis_en_bd(
+                        str(dossier["fecha"]),
+                        res_delta,
+                        fingerprints_por_gid=fp_por_gid,
+                        congelados_por_gid=congelados_por_gid,
+                    )
+                combinado_bd = repo_ia.ensamblar_resultado_desde_bd(
+                    str(dossier["fecha"]),
+                    perfil=perf_norm,
+                    modo=modo_norm,
+                    liga=liga,
+                    ligas_esperadas=ligas_dossier if liga == "TODAS" else None,
+                    game_ids_filtro=set(fp_por_gid.keys()),
+                )
+                if combinado_bd and combinado_bd.get("ok"):
+                    combinado_bd["fingerprint"] = fp_jornada
+                    combinado_bd["from_cache"] = False
+                    combinado_bd["delta_reutilizados"] = len(gids_vigentes)
+                    combinado_bd["delta_analizados"] = len(gids_delta)
+                    combinado_bd["duracion_seg"] = round(time.perf_counter() - t_ini, 1)
+                    try:
+                        _escribir_json_atomico(cache_p, combinado_bd)
+                    except Exception:
+                        pass
+                    return integrar_veredictos_congelados(
+                        combinado_bd, congelados_por_gid, centro=centro, liga=liga
+                    ) or combinado_bd
+        except Exception:
+            pass
+
     if not _es_sublote and not refrescar and cache_p.exists() and (time.time() - cache_p.stat().st_mtime) < ttl_seg:
         try:
             cached = json.loads(cache_p.read_text(encoding="utf-8"))
@@ -1223,9 +1385,6 @@ def generar_picks_agente(
 
     # Fase 1: Si la jornada supera MAX_PARTIDOS_POR_LOTE, dividir en micro-lotes paralelos por liga
     # para garantizar 100% de cobertura en todas las ligas (evita que un prompt gigante omita partidos).
-    ligas_dossier = sorted(
-        {str(it.get("liga") or "").strip().lower() for it in catalogo.values() if it.get("liga")}
-    )
     if not _es_sublote and len(dossier.get("partidos") or []) > MAX_PARTIDOS_POR_LOTE:
         lotes = _particionar_partidos_en_lotes(
             dossier.get("partidos") or [],
@@ -1304,6 +1463,13 @@ def generar_picks_agente(
                     fusionado["generado_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
                     fusionado["lotes_procesados"] = len(res_lotes)
                     fusionado["lotes_totales"] = len(lotes)
+                    if usar_bd:
+                        _persistir_analisis_en_bd(
+                            str(dossier["fecha"]),
+                            fusionado,
+                            fingerprints_por_gid=fp_por_gid,
+                            congelados_por_gid=congelados_por_gid,
+                        )
                     try:
                         _escribir_json_atomico(cache_p, fusionado)
                     except Exception:
@@ -1988,6 +2154,13 @@ def generar_picks_agente(
         "alertas_trampa": alertas[:MAX_ALERTAS_TRAMPA],
     }
     if not _es_sublote:
+        if usar_bd:
+            _persistir_analisis_en_bd(
+                str(dossier["fecha"]),
+                resultado,
+                fingerprints_por_gid=fp_por_gid,
+                congelados_por_gid=congelados_por_gid,
+            )
         try:
             _escribir_json_atomico(cache_p, resultado)
         except Exception:
@@ -2614,54 +2787,77 @@ def obtener_cache_agente_reciente(
     modo: str = "consenso",
     ttl_seg: int = 3600,
     ligas_esperadas: list[str] | set[str] | None = None,
+    usar_bd: bool | None = None,
 ) -> dict | None:
-    """Lee de disco (<1ms, cero llamadas externas) y fusiona los análisis V12 vigentes para la fecha.
+    """Lee análisis vigente (< 50 ms, 0 llamadas externas) priorizando BD persistente (`analisis_partido_ia`).
 
-    Si se solicita `liga='TODAS'` y se proporciona `ligas_esperadas`, exige cobertura real de todas
-    esas ligas para evitar devolver una caché parcial (ej. sin Liga Portugal).
+    - Fuente primaria: tabla `analisis_partido_ia` en PostgreSQL 16 / SQLite (no caduca por reloj ni al reiniciar Docker).
+    - Respaldo: archivos `cache/agente_ia_*.json` recientes fusionados cuando faltan registros en BD.
+    - Si se solicita `liga='TODAS'` con `ligas_esperadas`, exige cobertura real de todas las ligas activas.
     """
-    if not fecha or not CACHE_DIR.exists():
+    if not fecha:
         return None
+    check_bd = (CACHE_DIR == _DEFAULT_CACHE_DIR) if usar_bd is None else bool(usar_bd)
+    bd_res: dict | None = None
+    if check_bd:
+        try:
+            from app.repositories.agent_analysis_repository import AgentAnalysisRepository
+
+            bd_res = AgentAnalysisRepository().ensamblar_resultado_desde_bd(
+                str(fecha),
+                perfil=perfil,
+                modo=modo,
+                liga=liga,
+                ligas_esperadas=ligas_esperadas,
+            )
+        except Exception:
+            bd_res = None
+
     ahora = time.time()
     hallados: list[tuple[float, dict]] = []
-    try:
-        for p in CACHE_DIR.glob("agente_ia_*.json"):
-            try:
-                mt = p.stat().st_mtime
-                if (ahora - mt) > ttl_seg:
+    if CACHE_DIR.exists():
+        try:
+            for p in CACHE_DIR.glob("agente_ia_*.json"):
+                try:
+                    mt = p.stat().st_mtime
+                    if (ahora - mt) > ttl_seg:
+                        continue
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    if not isinstance(data, dict) or not data.get("ok"):
+                        continue
+                    if str(data.get("fecha") or "") != str(fecha):
+                        continue
+                    if data.get("version") != "v12":
+                        continue
+                    if str(data.get("perfil") or "seguro") != str(perfil):
+                        continue
+                    if str(data.get("modo") or "consenso") != str(modo):
+                        continue
+                    if str(data.get("instruccion") or "").strip():
+                        continue
+                    lg_d = str(data.get("liga") or "TODAS").upper()
+                    if str(liga).upper() != "TODAS" and lg_d not in (str(liga).upper(), "TODAS"):
+                        continue
+                    data["from_cache"] = True
+                    hallados.append((mt, data))
+                except Exception:
                     continue
-                data = json.loads(p.read_text(encoding="utf-8"))
-                if not isinstance(data, dict) or not data.get("ok"):
-                    continue
-                if str(data.get("fecha") or "") != str(fecha):
-                    continue
-                if data.get("version") != "v12":
-                    continue
-                if str(data.get("perfil") or "seguro") != str(perfil):
-                    continue
-                if str(data.get("modo") or "consenso") != str(modo):
-                    continue
-                if str(data.get("instruccion") or "").strip():
-                    continue
-                lg_d = str(data.get("liga") or "TODAS").upper()
-                if str(liga).upper() != "TODAS" and lg_d not in (str(liga).upper(), "TODAS"):
-                    continue
-                data["from_cache"] = True
-                hallados.append((mt, data))
-            except Exception:
-                continue
-    except Exception:
-        return None
-    if not hallados:
+        except Exception:
+            pass
+
+    if not bd_res and not hallados:
         return None
     hallados.sort(key=lambda x: -x[0])
+    fuentes_merge = ([bd_res] if bd_res else []) + [d for _, d in hallados]
     fusion = fusionar_resultados_agente(
-        [d for _, d in hallados],
+        fuentes_merge,
         liga_objetivo=liga if str(liga).upper() != "TODAS" else None,
         ligas_esperadas=ligas_esperadas,
     )
     if not fusion:
         return None
+    if bd_res and bd_res.get("from_db"):
+        fusion["from_db"] = True
     if str(liga).upper() == "TODAS" and ligas_esperadas:
         esp_set = {str(x).strip().lower() for x in ligas_esperadas if str(x).strip()}
         cub_set = {str(x).strip().lower() for x in (fusion.get("ligas_analizadas") or []) if str(x).strip()}
