@@ -1826,7 +1826,7 @@ def construir_centro_pronosticos(
         snap = cong_map.get(gid_str) if gid_str else None
         if isinstance(snap, dict) and isinstance(snap.get("card_motor"), dict) and snap["card_motor"].get("game_id"):
             card_f = copy.deepcopy(snap["card_motor"])
-            # Actualizar únicamente estado/marcador real del partido y escudos visuales faltantes (nunca cuotas, probabilidades ni pick_duro)
+            # Actualizar únicamente estado/marcador real del partido y escudos visuales (nunca cuotas, probabilidades ni pick_duro)
             card_f["estado"] = g.get("estado", card_f.get("estado"))
             card_f["hora"] = g.get("hora", card_f.get("hora"))
             card_f["completado"] = bool(g.get("completado"))
@@ -1837,9 +1837,9 @@ def construir_centro_pronosticos(
             card_f["congelado_at"] = snap.get("congelado_at")
             for side_k in ("home", "away"):
                 if isinstance(card_f.get(side_k), dict) and isinstance(g.get(side_k), dict):
-                    if not card_f[side_k].get("logo") and g[side_k].get("logo"):
+                    if g[side_k].get("logo"):
                         card_f[side_k]["logo"] = g[side_k]["logo"]
-                    if not card_f[side_k].get("logo_alt") and g[side_k].get("logo_alt"):
+                    if g[side_k].get("logo_alt"):
                         card_f[side_k]["logo_alt"] = g[side_k]["logo_alt"]
             if not card_f.get("proyecciones_tarjetas"):
                 srh_f = stats_reales_map.get(str((g.get("home") or {}).get("nombre") or "").strip().lower())

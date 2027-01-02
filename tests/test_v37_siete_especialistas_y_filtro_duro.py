@@ -694,3 +694,40 @@ def test_buscar_logo_desambigua_homonimos_europa_vs_conmebol() -> None:
     assert F._buscar_logo_equipo("Barcelona", liga="conmebol.libertadores").endswith("/2686.png")
     assert F._buscar_logo_equipo("Nacional", liga="por.1").endswith("/3472.png")
     assert F._buscar_logo_equipo("Nacional", liga="conmebol.libertadores").endswith("/2684.png")
+
+    # Tarjeta congelada con escudo viejo (5492.png) hereda el escudo oficial actualizado (364.png) sin tocar pick_duro
+    import centro_pronosticos as CP
+
+    analisis = [
+        {
+            "g": {
+                "id": "209721",
+                "liga": "eng.1",
+                "liga_nombre": "Premier League",
+                "partido": "LIV vs COV",
+                "hora": "11:00 AM",
+                "estado": "Programado",
+                "completado": False,
+                "home": {"id": "364", "nombre": "Liverpool FC", "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/364.png"},
+                "away": {"id": "388", "nombre": "Coventry City", "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/388.png"},
+            }
+        }
+    ]
+    congelados = {
+        "209721": {
+            "congelado_at": "2027-01-02T14:30:00Z",
+            "card_motor": {
+                "game_id": "209721",
+                "liga": "eng.1",
+                "partido": "LIV vs COV",
+                "home": {"id": "364", "nombre": "Liverpool FC", "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/5492.png"},
+                "away": {"id": "388", "nombre": "Coventry City", "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/388.png"},
+                "pick_duro": {"disponible": True, "mercado": "Hándicap -1.5", "seleccion": "Liverpool -1.5 Goles"},
+                "mercados": [],
+            },
+        }
+    }
+    centro_out = CP.construir_centro_pronosticos(analisis, {}, memoria_sistema={}, congelados_por_gid=congelados)
+    card_out = centro_out["partidos_cards"][0]
+    assert card_out["home"]["logo"].endswith("/364.png")
+    assert card_out["pick_duro"]["mercado"] == "Hándicap -1.5"
