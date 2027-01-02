@@ -18,8 +18,18 @@ import historial as H
 import main as P
 import motor as M
 
+import pytest  # noqa: E402
+
 NOW = dt.datetime(2026, 11, 24, 16, 0, tzinfo=dt.timezone.utc)
 CAP = "2026-11-24T15:30:00Z"
+
+
+@pytest.fixture(autouse=True)
+def _aislar_calibracion_empirica(monkeypatch):
+    """Evita que la calibración aprendida de la historial.db local altere estas pruebas sintéticas deterministas."""
+    from app.services import calibration_service as CS
+
+    monkeypatch.setattr(CS.CalibrationService, "obtener_mapa_calibracion", lambda self, **_kw: {})
 
 
 def _juego_base(linea=2.5, dk_override=None):
