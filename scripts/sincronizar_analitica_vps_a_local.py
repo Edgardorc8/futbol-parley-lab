@@ -100,18 +100,34 @@ def exportar_analitica_a_jsonl_gz(salida: Path) -> dict[str, int]:
     """Exporta las 5 tablas analíticas desde la BD activa (PostgreSQL 16 o SQLite) a JSONL gzip."""
     salida.parent.mkdir(parents=True, exist_ok=True)
     conteos: dict[str, int] = {}
+    tablas_con_id = {"picks", "agente_picks", "odds_snapshots", "calibracion_modelo_mercado"}
     with H._conn() as c, gzip.open(salida, "wt", encoding="utf-8", compresslevel=6) as gz:
         for tabla, cols in TABLAS_ANALITICAS.items():
             cols_sql = ", ".join(cols)
-            cur = c.execute(f"SELECT {cols_sql} FROM {tabla}")
             n = 0
-            while True:
-                batch = cur.fetchmany(5000)
-                if not batch:
-                    break
-                for row in batch:
+            if tabla in tablas_con_id:
+                last_id = 0
+                while True:
+                    batch = c.execute(
+                        f"SELECT id, {cols_sql} FROM {tabla} WHERE id > ? ORDER BY id ASC LIMIT 10000",
+                        (last_id,),
+                    ).fetchall()
+                    if not batch:
+                        break
+                    for row in batch:
+                        last_id = int(row["id"])
+                        vals = [_normalizar_valor_sqlite(row[col]) for col in cols]
+                        gz.write(
+                            json.dumps([tabla, vals], ensure_ascii=False, separators=(",", ":")) + "\n"
+                        )
+                        n += 1
+            else:
+                rows = c.execute(f"SELECT {cols_sql} FROM {tabla}").fetchall()
+                for row in rows:
                     vals = [_normalizar_valor_sqlite(row[col]) for col in cols]
-                    gz.write(json.dumps([tabla, vals], ensure_ascii=False, separators=(",", ":")) + "\n")
+                    gz.write(
+                        json.dumps([tabla, vals], ensure_ascii=False, separators=(",", ":")) + "\n"
+                    )
                     n += 1
             conteos[tabla] = n
     return conteos
