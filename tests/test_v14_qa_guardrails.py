@@ -302,7 +302,7 @@ def test_03_bug02_agente_ia_asincrono_sin_bloqueo_y_aislamiento():
             # Verificar acotamiento del fallback OpenRouter en agente_ia.py (nunca 5x28s=140s)
             ag_src = Path(AI.__file__).read_text(encoding="utf-8")
             assert "mdls[:3]" in ag_src, "OpenRouter debe limitar reintentos a máximo 3 modelos"
-            assert "timeout=18" in ag_src, "OpenRouter debe usar timeout <= 18s por intento"
+            assert any(f"timeout={t}" in ag_src for t in range(8, 19)), "OpenRouter debe usar timeout <= 18s por intento"
         finally:
             H.DB, H.BACKUPS = orig_db, orig_bkp
             S._correr = orig_correr

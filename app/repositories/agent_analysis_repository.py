@@ -407,3 +407,44 @@ class AgentAnalysisRepository(BaseRepository):
             "por_partido": por_partido,
             "alertas_trampa": trampas[:24],
         }
+
+    def obtener_ranking_modelos_ia(self, *, min_muestra: int = 3) -> list[dict[str, Any]]:
+        """Telemetría interna (Admin/CLI): rendimiento real por par `(modelo_analista, modelo_auditor)`."""
+        try:
+            with self._connect() as c:
+                rows = c.execute(
+                    """SELECT COALESCE(modelo_analista, 'desconocido') AS analista,
+                              COALESCE(modelo_auditor, '') AS auditor,
+                              COUNT(*) AS total,
+                              SUM(CASE WHEN UPPER(resultado) = 'GANADA' THEN 1 ELSE 0 END) AS ganadas,
+                              SUM(CASE WHEN UPPER(resultado) = 'PERDIDA' THEN 1 ELSE 0 END) AS perdidas,
+                              SUM(CASE WHEN consenso_estado = 'CONSENSO_DOBLE_IA' THEN 1 ELSE 0 END) AS doble_ia,
+                              SUM(COALESCE(beneficio_u, 0.0)) AS beneficio_u
+                       FROM agente_picks
+                       WHERE UPPER(resultado) IN ('GANADA', 'PERDIDA')
+                       GROUP BY COALESCE(modelo_analista, 'desconocido'), COALESCE(modelo_auditor, '')"""
+                ).fetchall()
+        except Exception:
+            return []
+
+        ranking: list[dict[str, Any]] = []
+        for r in rows:
+            g = int(r["ganadas"] or 0)
+            p = int(r["perdidas"] or 0)
+            dec = g + p
+            if dec < max(1, int(min_muestra)):
+                continue
+            prof = round(float(r["beneficio_u"] or 0.0), 2)
+            ranking.append({
+                "modelo_analista": str(r["analista"] or ""),
+                "modelo_auditor": str(r["auditor"] or ""),
+                "liquidados": dec,
+                "ganadas": g,
+                "perdidas": p,
+                "acierto_pct": round((g / dec) * 100.0, 1),
+                "beneficio_u": prof,
+                "roi_pct": round((prof / dec) * 100.0, 2),
+                "doble_ia_pct": round((int(r["doble_ia"] or 0) / dec) * 100.0, 1),
+            })
+        ranking.sort(key=lambda x: (-float(x["roi_pct"]), -int(x["liquidados"])))
+        return ranking

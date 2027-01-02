@@ -329,9 +329,11 @@ def main() -> None:
     args = parser.parse_args()
     rep = ejecutar_backtest(fecha_desde=args.desde, fecha_hasta=args.hasta)
     if args.calibracion:
+        from app.repositories.agent_analysis_repository import AgentAnalysisRepository
         from app.services.calibration_service import CalibrationService
 
         rep["calibracion_ab"] = CalibrationService().evaluar_impacto_calibracion(ventana_dias=90)
+        rep["ranking_modelos_ia"] = AgentAnalysisRepository().obtener_ranking_modelos_ia(min_muestra=3)
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))
     else:
@@ -344,6 +346,14 @@ def main() -> None:
                 f"(Mkt={cab['brier_mercado']}, mejora={cab['mejora_brier']:+.5f}) | "
                 f"LogLoss {cab['logloss_antes']} -> {cab['logloss_despues']} (mejora={cab['mejora_logloss']:+.5f})"
             )
+        if args.calibracion and rep.get("ranking_modelos_ia"):
+            print("\n--- RANKING REAL POR PAR DE MODELOS IA (agente_picks) ---")
+            for rk in rep["ranking_modelos_ia"][:8]:
+                print(
+                    f"  {rk['modelo_analista']} + {rk['modelo_auditor'] or 'sin_auditor'}: "
+                    f"{rk['ganadas']}G/{rk['perdidas']}P ({rk['acierto_pct']}%) | "
+                    f"{rk['beneficio_u']:+.2f}u (ROI {rk['roi_pct']:+.2f}%) | DobleIA={rk['doble_ia_pct']}%"
+                )
 
 
 if __name__ == "__main__":

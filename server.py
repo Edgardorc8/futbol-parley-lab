@@ -1741,7 +1741,7 @@ def api_agente_estado(user: dict = Depends(require_active_subscription)):
         res_ag = H.resumen_agente_ia()
     except Exception:
         res_ag = None
-    return {
+    out_est = {
         **estado,
         "rendimiento": res_ag,
         "eta_por_modo": {
@@ -1750,6 +1750,14 @@ def api_agente_estado(user: dict = Depends(require_active_subscription)):
             "local": _eta_estimado_modo("local"),
         },
     }
+    if str(user.get("role") or "").lower() == "admin":
+        try:
+            from app.repositories.agent_analysis_repository import AgentAnalysisRepository
+
+            out_est["ranking_modelos_ia"] = AgentAnalysisRepository().obtener_ranking_modelos_ia(min_muestra=3)
+        except Exception:
+            out_est["ranking_modelos_ia"] = []
+    return out_est
 
 
 _AGENTE_JOBS_LOCK = threading.Lock()
@@ -2580,7 +2588,7 @@ def excel(fecha: str = None, user: dict = Depends(require_active_subscription)):
 
 
 def _reanalizar_agente_bg_si_cambio(fecha_hoy: dt.date, banca: float) -> bool:
-    """Ejecuta el análisis diario inicial del Agente IA si falta, o re-analiza silenciosamente si cambió la huella."""
+    """Sprint C: Pre-cómputo silencioso en BD y Análisis Delta solo de partidos nuevos o con huella modificada."""
     if _es_entorno_test():
         return False
     with _AGENTE_PROGRESO_LOCK:
@@ -2608,117 +2616,80 @@ def _reanalizar_agente_bg_si_cambio(fecha_hoy: dt.date, banca: float) -> bool:
     except Exception:
         bajas_map = {}
 
-    ahora_m = time.monotonic()
-
-    # Plan V20: Si hoy hay partidos jugables y todavía no existe análisis diario del Agente IA, ejecutar 1 vez automáticamente
-    if not cached_ag or not cached_ag.get("ok"):
-        k_init = (f_str, "__AUTO_INIT__")
-        if (ahora_m - float(_ULTIMO_REANALISIS_AGENTE_BG.get(k_init, 0.0))) < 1800.0:
-            return False
-        _, catalogo_init = AI._construir_dossier_jornada(
-            centro,
-            None,
-            liga="TODAS",
-            perfil="seguro",
-            bajas_por_partido=bajas_map,
-            memoria_sistema=mem_v9,
-        )
-        if not catalogo_init:
-            return False
-        _ULTIMO_REANALISIS_AGENTE_BG[k_init] = ahora_m
-        try:
-            hist_res = H.resumen(incluir_bloqueados=False)
-        except Exception:
-            hist_res = None
-        try:
-            ag_hist = H.resumen_agente_ia(fecha_antes_de=f_str)
-        except Exception:
-            ag_hist = None
-        try:
-            res_init = AI.generar_picks_agente(
-                centro,
-                hist_res,
-                perfil="seguro",
-                liga="TODAS",
-                modo="consenso",
-                refrescar=True,
-                bajas_por_partido=bajas_map,
-                agente_hist=ag_hist,
-                memoria_sistema=mem_v9,
-                congelados_por_gid=congelados,
-            )
-            if res_init.get("ok"):
-                try:
-                    H.registrar_picks_agente(f_str, res_init)
-                except Exception:
-                    pass
-                try:
-                    _construir_centro_congelado(
-                        fecha_hoy, partidos, riesgo, mem_v9, agente_cache=res_init, sellar=True
-                    )
-                except Exception:
-                    pass
-                _marcar_nueva_version(es_agente=True)
-                return True
-        except Exception as e:
-            print("Aviso en análisis automático inicial del Agente IA:", F._sanitizar_texto(e))
+    dossier, catalogo = AI._construir_dossier_jornada(
+        centro,
+        None,
+        liga="TODAS",
+        perfil="seguro",
+        bajas_por_partido=bajas_map,
+        memoria_sistema=mem_v9,
+    )
+    if not catalogo:
         return False
 
-    fps_prev = cached_ag.get("fingerprints_por_liga") or {}
-    if not fps_prev and cached_ag.get("fingerprint"):
-        fps_prev = {str(cached_ag.get("liga") or "TODAS"): str(cached_ag["fingerprint"])}
+    fp_por_gid = AI.calcular_fingerprints_por_partido(dossier, catalogo)
+    if not fp_por_gid:
+        return False
 
-    hubo_cambio = False
-    for lg_target, fp_viejo in list(fps_prev.items()):
-        k_cd = (f_str, lg_target)
-        if (ahora_m - float(_ULTIMO_REANALISIS_AGENTE_BG.get(k_cd, 0.0))) < _AGENTE_BG_COOLDOWN_SEG:
-            continue
-        dossier, catalogo = AI._construir_dossier_jornada(
+    from app.repositories.agent_analysis_repository import AgentAnalysisRepository
+
+    guardados_bd = AgentAnalysisRepository().obtener_analisis_por_fecha(
+        f_str, perfil="seguro", modo="consenso", liga="TODAS"
+    )
+    gids_pend = {
+        gid
+        for gid, fp in fp_por_gid.items()
+        if gid not in guardados_bd
+        or (not guardados_bd[gid].get("congelado") and guardados_bd[gid].get("fingerprint") != fp)
+    }
+    if not gids_pend:
+        return False
+
+    ahora_m = time.monotonic()
+    k_cd = (f_str, "__DELTA_BG__")
+    if (ahora_m - float(_ULTIMO_REANALISIS_AGENTE_BG.get(k_cd, 0.0))) < _AGENTE_BG_COOLDOWN_SEG:
+        return False
+    _ULTIMO_REANALISIS_AGENTE_BG[k_cd] = ahora_m
+
+    try:
+        hist_res = H.resumen(incluir_bloqueados=False)
+    except Exception:
+        hist_res = None
+    try:
+        ag_hist = H.resumen_agente_ia(fecha_antes_de=f_str)
+    except Exception:
+        ag_hist = None
+
+    try:
+        # refrescar=False activa Análisis Delta: solo procesa `gids_pend` y reutiliza el resto desde BD
+        res_bg = AI.generar_picks_agente(
             centro,
-            None,
-            liga=lg_target,
+            hist_res,
             perfil="seguro",
+            liga="TODAS",
+            modo="consenso",
+            refrescar=False,
             bajas_por_partido=bajas_map,
+            agente_hist=ag_hist,
             memoria_sistema=mem_v9,
+            congelados_por_gid=congelados,
         )
-        if not catalogo:
-            continue
-        fp_nuevo = AI.calcular_fingerprint_jornada(dossier, catalogo)
-        if fp_nuevo == fp_viejo:
-            continue
-        # La huella de cuotas/bajas/alineaciones cambió realmente -> re-analizar silenciosamente
-        _ULTIMO_REANALISIS_AGENTE_BG[k_cd] = ahora_m
-        try:
-            hist_res = H.resumen(incluir_bloqueados=False)
-        except Exception:
-            hist_res = None
-        try:
-            ag_hist = H.resumen_agente_ia(fecha_antes_de=f_str)
-        except Exception:
-            ag_hist = None
-        try:
-            res_bg = AI.generar_picks_agente(
-                centro,
-                hist_res,
-                perfil="seguro",
-                liga=lg_target,
-                modo="consenso",
-                refrescar=True,
-                bajas_por_partido=bajas_map,
-                agente_hist=ag_hist,
-                memoria_sistema=mem_v9,
-                congelados_por_gid=congelados,
-            )
-            if res_bg.get("ok"):
-                try:
-                    H.registrar_picks_agente(f_str, res_bg)
-                except Exception:
-                    pass
-                _marcar_nueva_version(es_agente=True)
-                hubo_cambio = True
-        except Exception as e:
-            print(f"Aviso en re-análisis asíncrono ({lg_target}):", F._sanitizar_texto(e))
-    return hubo_cambio
+        if res_bg.get("ok"):
+            try:
+                H.registrar_picks_agente(f_str, res_bg)
+            except Exception:
+                pass
+            try:
+                _construir_centro_congelado(
+                    fecha_hoy, partidos, riesgo, mem_v9, agente_cache=res_bg, sellar=True
+                )
+            except Exception:
+                pass
+            _marcar_nueva_version(es_agente=True)
+            return True
+    except Exception as e:
+        print(f"Aviso en pre-cómputo delta del Agente IA ({f_str}):", F._sanitizar_texto(e))
+    return False
 
 
 def _hay_partidos_activos_o_proximos(hoy: dt.date) -> bool:
@@ -2764,12 +2735,24 @@ def programador():
                 ERR.registrar_error("worker", "WORKER_SELLAR_CONGELADOS_ERROR", str(e_sel), endpoint_o_vista="programador.sellar_congelados", severidad="WARN", exc=e_sel)
             if ciclo % 5 == 0:
                 try:
-                    _correr(hoy + dt.timedelta(days=1), bankroll=banca)
+                    manana = hoy + dt.timedelta(days=1)
+                    _correr(manana, bankroll=banca)
+                    _reanalizar_agente_bg_si_cambio(manana, banca)
                 except Exception:
                     pass
             try:
                 liq = H.verificar_resultados()
                 if liq and int(liq) > 0:
+                    try:
+                        H.backfill_estadisticas_reales_desde_cache()
+                    except Exception:
+                        pass
+                    try:
+                        from app.services.calibration_service import CalibrationService
+
+                        CalibrationService().recalcular_calibracion_mercados(ventana_dias=90)
+                    except Exception:
+                        pass
                     _marcar_nueva_version()
             except Exception as e_v:
                 ERR.registrar_error("worker", "WORKER_LIQUIDACION_ERROR", str(e_v), endpoint_o_vista="programador.verificar_resultados", severidad="WARN", exc=e_v)
@@ -2806,8 +2789,18 @@ def _iniciar_auto_sync_si_corresponde():
         except Exception:
             pass
         try:
+            from app.services.calibration_service import CalibrationService
+
+            svc_cal = CalibrationService()
+            if not svc_cal.obtener_mapa_calibracion():
+                svc_cal.recalcular_calibracion_mercados(ventana_dias=90)
+        except Exception:
+            pass
+        try:
             hoy = GR.fecha_operativa_hoy()
-            _correr(hoy, bankroll=_obtener_banca_canonica())
+            banca_ini = _obtener_banca_canonica()
+            _correr(hoy, bankroll=banca_ini)
+            _reanalizar_agente_bg_si_cambio(hoy, banca_ini)
         except Exception:
             pass
         try:
