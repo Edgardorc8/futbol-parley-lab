@@ -83,9 +83,9 @@ def ejecutar_juez_esceptico(
 
     prompt_aud = construir_prompt_juez(paquete_audit)
     gem_alt = (
-        ("gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite")
-        if "3.5-flash" in modelo_analista and "lite" not in modelo_analista
-        else ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite")
+        ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview")
+        if "3-flash-preview" in modelo_analista
+        else ("gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
     )
 
     raw_aud, mdl_aud, prov_aud = llamar_router(

@@ -237,3 +237,65 @@ def test_guardrail_confianza_media_no_desplaza_alta_en_estrella_ni_combinada() -
     assert comb is not None
     assert len(comb["piernas"]) == 2
     assert all(p["confianza"] == "ALTA" for p in comb["piernas"])
+
+
+def test_circuit_breaker_y_dedup_canonico_trampas(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    AI._marcar_modelo_cooldown("gemini:gemini-3.5-flash", 60.0)
+    orden = AI._ordenar_modelos_activos(
+        "gemini", ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite")
+    )
+    assert orden[0] == "gemini-3-flash-preview"
+    assert orden[-1] == "gemini-3.5-flash"
+
+    # Verificar que una trampa con nombre completo ("Arsenal vs Chelsea") se canoniza y NO duplica ni contradice un pick oficial ("ARS1 vs CHE1")
+    monkeypatch.setattr(AI, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(
+        AI,
+        "detectar_proveedores_disponibles",
+        lambda check_local=True: {
+            "proveedores": {"gemini": {"disponible": True}},
+            "activos": ["gemini"],
+            "doble_proveedor_real": False,
+            "local_disponible": False,
+            "nube_disponible": True,
+        },
+    )
+
+    def _fake_router(prompt: str, *, cadena, rol="analista", temperatura=0.22, gemini_modelos=None, on_progress=None):
+        payload = json.loads(prompt.split("DATOS REALES DE LA JORNADA:\n", 1)[1].strip())
+        dom = payload.get("especialista_dominio")
+        if dom == "resultado":
+            p0 = payload["partidos"][0]
+            return {
+                "resumen_jornada": "OK",
+                "selecciones": [{"id": p0["opciones"][0]["id"], "accion_ia": "CONFIRMAR", "confianza": "ALTA", "razon": "OK", "riesgo": "Bajo"}],
+                "por_mercado_ia": [],
+                "alertas_trampa": [{"partido": "Benfica vs Porto", "motivo": "Trampa nombre largo"}],
+            }, "gemini:gemini-3-flash-preview", "gemini"
+        return {
+            "resumen_jornada": "OK",
+            "selecciones": [],
+            "por_mercado_ia": [],
+            "alertas_trampa": [
+                {"partido": "Arsenal vs Chelsea", "motivo": "No debe aparecer porque tiene pick oficial"},
+                {"partido": "BEN2 vs POR2", "motivo": "Trampa duplicada en código corto"},
+            ],
+        }, "gemini:gemini-3-flash-preview", "gemini"
+
+    monkeypatch.setattr(AI, "_llamar_router_json", _fake_router)
+    centro = {
+        "fecha": "2027-01-02",
+        "partidos_cards": [
+            _mk_card_multi_familia("1", "eng.1", "Arsenal", "Chelsea"),
+            _mk_card_multi_familia("2", "por.1", "Benfica", "Porto"),
+        ],
+    }
+    res = AI.generar_picks_agente(centro, None, liga="TODAS", perfil="seguro", modo="auto", refrescar=True)
+    trampas = res["alertas_trampa"]
+    # "Arsenal vs Chelsea" tiene pick oficial -> NO puede estar en trampas
+    assert all(t["partido"] != "ARS1 vs CHE1" and t["partido"] != "Arsenal vs Chelsea" for t in trampas)
+    # "Benfica vs Porto" + "BEN2 vs POR2" deben haberse unificado en 1 sola trampa canónica
+    assert len([t for t in trampas if t["partido"] == "BEN2 vs POR2"]) == 1

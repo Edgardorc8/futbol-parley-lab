@@ -150,6 +150,17 @@ def ejecutar_especialistas_en_paralelo(
     trampas_por_partido: dict[str, tuple[int, dict[str, Any]]] = {}
     resumenes: list[str] = []
 
+    alias_a_canon: dict[str, str] = {}
+    for p_doc in dossier.get("partidos") or []:
+        if not isinstance(p_doc, dict):
+            continue
+        p_c = str(p_doc.get("partido") or "").strip()
+        eq_c = str(p_doc.get("equipos") or "").strip()
+        if p_c:
+            alias_a_canon[p_c.upper()] = p_c
+        if eq_c and p_c:
+            alias_a_canon[eq_c.upper()] = p_c
+
     for r_spec in resultados:
         raw = r_spec["raw"]
         dom_n = r_spec["dominio"]
@@ -223,10 +234,12 @@ def ejecutar_especialistas_en_paralelo(
         for al in raw.get("alertas_trampa") or []:
             if not isinstance(al, dict) or not al.get("partido") or not al.get("motivo"):
                 continue
-            pk_al = str(al["partido"]).strip().upper()
+            p_raw = str(al["partido"]).strip()
+            p_canon = alias_a_canon.get(p_raw.upper(), p_raw)
+            pk_al = p_canon.upper()
             cnt_prev, obj_prev = trampas_por_partido.get(pk_al, (0, {}))
             if cnt_prev == 0:
-                trampas_por_partido[pk_al] = (1, {"partido": str(al["partido"]).strip(), "motivo": str(al["motivo"]).strip()})
+                trampas_por_partido[pk_al] = (1, {"partido": p_canon, "motivo": str(al["motivo"]).strip()})
             else:
                 trampas_por_partido[pk_al] = (cnt_prev + 1, obj_prev)
 

@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -28,16 +29,39 @@ from pathlib import Path
 
 CACHE_DIR = Path(__file__).parent / "cache"
 CACHE_DIR.mkdir(exist_ok=True)
-MAX_PARTIDOS_POR_LOTE = 6
+MAX_PARTIDOS_POR_LOTE = 8
 MAX_WORKERS_LOTES = 3
 MAX_ALERTAS_TRAMPA = 24
 MAX_AUDITOR_POR_LOTE = 20
 
+# Circuit-breaker ligero por modelo (evita reintentar modelos con HTTP 404/429/503 durante 120s)
+_MODEL_COOLDOWN_LOCK = threading.Lock()
+_MODEL_COOLDOWN_UNTIL: dict[str, float] = {}
+_LLM_CONCURRENCY_SEM = threading.Semaphore(4)
+
+
+def _modelo_en_cooldown(clave: str) -> bool:
+    with _MODEL_COOLDOWN_LOCK:
+        exp = _MODEL_COOLDOWN_UNTIL.get(clave, 0.0)
+        return time.monotonic() < exp
+
+
+def _marcar_modelo_cooldown(clave: str, segundos: float = 120.0) -> None:
+    with _MODEL_COOLDOWN_LOCK:
+        _MODEL_COOLDOWN_UNTIL[clave] = time.monotonic() + segundos
+
+
+def _ordenar_modelos_activos(etiqueta: str, modelos: tuple[str, ...] | list[str]) -> list[str]:
+    """Coloca primero los modelos fuera de cooldown; mantiene los enfriados al final como último recurso."""
+    activos = [m for m in modelos if not _modelo_en_cooldown(f"{etiqueta}:{m}")]
+    enfriados = [m for m in modelos if _modelo_en_cooldown(f"{etiqueta}:{m}")]
+    return activos + enfriados
+
 GEMINI_MODELS = (
-    "gemini-3.5-flash",
     "gemini-3-flash-preview",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
 )
 
 GROQ_MODELS = (
@@ -257,11 +281,11 @@ def _llamar_gemini_json(
     }).encode("utf-8")
 
     ultimo_err = "Sin respuesta del modelo"
-    for mdl in modelos:
+    for mdl in _ordenar_modelos_activos("gemini", modelos):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={api_key}"
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=16) as resp:
+            with _LLM_CONCURRENCY_SEM, urllib.request.urlopen(req, timeout=12) as resp:
                 raw = json.loads(resp.read().decode("utf-8", "ignore"))
             cands = raw.get("candidates") or []
             parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
@@ -272,9 +296,13 @@ def _llamar_gemini_json(
             return _extraer_json_limpio(txt), f"gemini:{mdl}"
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", "ignore")[:220]
+            if e.code in (404, 429, 503):
+                _marcar_modelo_cooldown(f"gemini:{mdl}", 180.0 if e.code == 404 else 120.0)
             ultimo_err = f"{mdl} HTTP {e.code}: {_sanitizar(err_body)}"
             continue
         except Exception as e:
+            if "timed out" in str(e).lower():
+                _marcar_modelo_cooldown(f"gemini:{mdl}", 45.0)
             ultimo_err = f"{mdl}: {_sanitizar(e)}"
             continue
     raise RuntimeError(f"Gemini no disponible: {ultimo_err}")
@@ -305,7 +333,7 @@ def _llamar_openai_compatible_json(
         hdrs.update(extra_headers)
 
     ultimo_err = f"{etiqueta}: sin modelos disponibles"
-    for mdl in modelos:
+    for mdl in _ordenar_modelos_activos(etiqueta, modelos):
         payload: dict = {
             "model": mdl,
             "temperature": temperatura,
@@ -323,7 +351,7 @@ def _llamar_openai_compatible_json(
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", data=body, headers=hdrs, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _LLM_CONCURRENCY_SEM, urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = json.loads(resp.read().decode("utf-8", "ignore"))
             choices = raw.get("choices") or []
             msg = (choices[0].get("message") or {}) if choices else {}
@@ -334,12 +362,14 @@ def _llamar_openai_compatible_json(
             return _extraer_json_limpio(txt), f"{etiqueta}:{mdl}"
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", "ignore")[:220]
+            if e.code in (404, 429, 503):
+                _marcar_modelo_cooldown(f"{etiqueta}:{mdl}", 180.0 if e.code == 404 else 120.0)
             # Si el modelo no soporta response_format=json_object, reintentar 1 vez sin él
             if usar_response_format and e.code == 400 and "response_format" in err_body.lower():
                 try:
                     payload.pop("response_format", None)
                     req2 = urllib.request.Request(f"{base_url.rstrip('/')}/chat/completions", data=json.dumps(payload).encode("utf-8"), headers=hdrs, method="POST")
-                    with urllib.request.urlopen(req2, timeout=timeout) as resp2:
+                    with _LLM_CONCURRENCY_SEM, urllib.request.urlopen(req2, timeout=timeout) as resp2:
                         raw2 = json.loads(resp2.read().decode("utf-8", "ignore"))
                     txt2 = str((((raw2.get("choices") or [{}])[0]).get("message") or {}).get("content") or "").strip()
                     if txt2:
@@ -349,6 +379,8 @@ def _llamar_openai_compatible_json(
             ultimo_err = f"{mdl} HTTP {e.code}: {_sanitizar(err_body)}"
             continue
         except Exception as e:
+            if "timed out" in str(e).lower():
+                _marcar_modelo_cooldown(f"{etiqueta}:{mdl}", 45.0)
             ultimo_err = f"{mdl}: {_sanitizar(e)}"
             continue
     raise RuntimeError(f"{etiqueta} no disponible: {ultimo_err}")
@@ -1406,13 +1438,26 @@ def generar_picks_agente(
         str(p.get("partido") or "").strip().upper(): str(p.get("equipos") or p.get("partido") or "").strip()
         for p in (dossier.get("partidos") or [])
     }
+    alias_a_partido: dict[str, str] = {}
+    for p in dossier.get("partidos") or []:
+        p_can = str(p.get("partido") or "").strip()
+        eq_can = str(p.get("equipos") or "").strip()
+        if p_can:
+            alias_a_partido[p_can.upper()] = p_can
+        if eq_can and p_can:
+            alias_a_partido[eq_can.upper()] = p_can
+
+    def _canon_partido_alerta(txt: str) -> str:
+        t = str(txt or "").strip()
+        return alias_a_partido.get(t.upper(), t)
+
     alertas = []
     for al in (raw_ia.get("alertas_trampa") or [])[:MAX_ALERTAS_TRAMPA]:
         if isinstance(al, dict) and al.get("partido") and al.get("motivo"):
-            p_al = str(al["partido"]).strip()
+            p_al = _canon_partido_alerta(str(al["partido"]))
             alertas.append({
                 "partido": p_al,
-                "partido_completo": mapa_completo.get(p_al.upper(), p_al),
+                "partido_completo": mapa_completo.get(p_al.upper(), str(al["partido"]).strip()),
                 "motivo": str(al["motivo"]).strip(),
             })
 
@@ -1477,11 +1522,11 @@ def generar_picks_agente(
                     }
             for al_f in (raw_falt.get("alertas_trampa") or [])[:MAX_ALERTAS_TRAMPA]:
                 if isinstance(al_f, dict) and al_f.get("partido") and al_f.get("motivo"):
-                    p_af = str(al_f["partido"]).strip()
+                    p_af = _canon_partido_alerta(str(al_f["partido"]))
                     if p_af.upper() not in {str(s["partido"]).strip().upper() for s in selecciones}:
                         alertas.append({
                             "partido": p_af,
-                            "partido_completo": mapa_completo.get(p_af.upper(), p_af),
+                            "partido_completo": mapa_completo.get(p_af.upper(), str(al_f["partido"]).strip()),
                             "motivo": str(al_f["motivo"]).strip(),
                         })
             if not pick_estrella and selecciones:
