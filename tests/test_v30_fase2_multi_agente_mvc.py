@@ -151,9 +151,15 @@ def test_multi_agente_4_especialistas_en_paralelo_y_juez_con_reemplazo(
             return {"resumen_jornada": f"Resumen {dom}.", "selecciones": sels, "por_mercado_ia": [], "alertas_trampa": []}, "gemini:gemini-3.5-flash", "gemini"
 
         payload = json.loads(prompt.split("PAQUETE A AUDITAR:\n", 1)[1].strip())
+        assert "contexto_partidos" in payload
+        assert "alternativas_por_partido" in payload
         evals = []
         for pk in payload["picks_propuestos"]:
-            alts = pk.get("alternativas_partido") or []
+            alts = [
+                a
+                for a in (payload.get("alternativas_por_partido") or {}).get(pk["partido"], [])
+                if a.get("id") != pk["id"]
+            ]
             if alts:
                 juez_recibio_alternativas = True
             # Si el pick propuesto tiene cuota < 1.30 y hay alternativa de Goles @1.62, pedir REEMPLAZAR

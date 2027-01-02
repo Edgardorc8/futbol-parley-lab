@@ -53,5 +53,5 @@ DEVUELVE ÚNICAMENTE UN JSON CON ESTA ESTRUCTURA EXACTA:
 }}
 
 DATOS REALES DE LA JORNADA:
-{json.dumps(paquete, ensure_ascii=False)}
+{json.dumps(paquete, ensure_ascii=False, separators=(",", ":"))}
 """

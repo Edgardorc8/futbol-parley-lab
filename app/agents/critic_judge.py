@@ -28,22 +28,36 @@ def ejecutar_juez_esceptico(
     cadena_eff = distintos + [p for p in cadena_auditor if p == prov_analista]
     doble_prov_esperado = bool(distintos)
 
-    partidos_idx = {
-        str(p.get("partido") or ""): {k: v for k, v in p.items() if k != "opciones"}
-        for p in (dossier.get("partidos") or [])
-        if isinstance(p, dict)
+    partidos_unicos = {str(p.get("partido") or "") for p in candidatos_auditar if p.get("partido")}
+    partidos_con_tarjetas = {
+        str(p.get("partido") or "")
+        for p in candidatos_auditar
+        if "TARJETA" in str(p.get("mercado") or "").upper() or "ROJA" in str(p.get("mercado") or "").upper()
     }
-    alternativas_idx = extraer_alternativas_por_partido(dossier, max_alternativas=4)
+    contexto_partidos: dict[str, dict[str, Any]] = {}
+    for p_doc in dossier.get("partidos") or []:
+        if not isinstance(p_doc, dict):
+            continue
+        pk_d = str(p_doc.get("partido") or "")
+        if pk_d in partidos_unicos:
+            omitir = {"opciones", "game_id", "pick_oficial_motor_id", "hora"}
+            if pk_d not in partidos_con_tarjetas:
+                omitir.add("tarjetas_modelo")
+            contexto_partidos[pk_d] = {
+                k: v for k, v in p_doc.items() if k not in omitir and v is not None
+            }
+
+    alternativas_idx = extraer_alternativas_por_partido(dossier, max_alternativas=3)
+    alternativas_por_partido = {
+        pk: alternativas_idx[pk][:4]
+        for pk in partidos_unicos
+        if pk in alternativas_idx
+    }
 
     picks_propuestos: list[dict[str, Any]] = []
     for p in candidatos_auditar:
         pk_str = str(p.get("partido") or "")
         pid_cur = str(p.get("pick_id") or "")
-        alts = [
-            a
-            for a in alternativas_idx.get(pk_str, [])
-            if str(a.get("id") or "") != pid_cur
-        ][:4]
         item_p: dict[str, Any] = {
             "id": pid_cur,
             "partido": pk_str,
@@ -53,9 +67,7 @@ def ejecutar_juez_esceptico(
             "cuota": p.get("cuota_ejecutable"),
             "ev_pct": round(float(p.get("ev_real") or 0.0) * 100.0, 1),
             "confianza": p.get("confianza") or "MEDIA",
-            "razon_analista": p.get("razon"),
-            "alternativas_partido": alts,
-            "contexto_partido": partidos_idx.get(pk_str, {}),
+            "razon_analista": str(p.get("razon") or "")[:180],
         }
         if p.get("prob_mercado_novig") is not None:
             item_p["prob_novig_pct"] = round(float(p["prob_mercado_novig"]) * 100.0, 1)
@@ -73,6 +85,8 @@ def ejecutar_juez_esceptico(
         "patrones_fallo_7d": dossier.get("patrones_fallo_7d"),
         "calibracion_cuotas": dossier.get("calibracion_cuotas"),
         "apuestas_aceptadas_usuario": dossier.get("apuestas_aceptadas_usuario"),
+        "contexto_partidos": contexto_partidos,
+        "alternativas_por_partido": alternativas_por_partido,
         "picks_propuestos": picks_propuestos,
         "combinada_propuesta": [
             pt["pick_id"] for pt in (combinada_ia.get("piernas") or [])
@@ -80,6 +94,7 @@ def ejecutar_juez_esceptico(
         if combinada_ia
         else [],
     }
+    paquete_audit = {k: v for k, v in paquete_audit.items() if v is not None}
 
     prompt_aud = construir_prompt_juez(paquete_audit)
     gem_alt = (

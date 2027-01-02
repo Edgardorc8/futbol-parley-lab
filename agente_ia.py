@@ -58,9 +58,9 @@ def _ordenar_modelos_activos(etiqueta: str, modelos: tuple[str, ...] | list[str]
     return activos + enfriados
 
 GEMINI_MODELS = (
-    "gemini-3-flash-preview",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
     "gemini-3.5-flash",
 )
 
@@ -73,8 +73,8 @@ GROQ_MODELS = (
 OPENROUTER_MODELS = (
     "nvidia/nemotron-3-ultra-550b-a55b:free",
     "nvidia/nemotron-3.5-super-vl:free",
-    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
     "nvidia/nemotron-3.5-lightning:free",
+    "google/gemma-4-31b-it:free",
     "openrouter/free",
 )
 
@@ -476,8 +476,9 @@ def _llamar_proveedor_json(
             modelos=mdls[:3],
             etiqueta="openrouter",
             temperatura=temperatura,
-            timeout=18,
-            extra_body={"reasoning": {"effort": "low"}},
+            timeout=16,
+            max_tokens=2048,
+            extra_body={"reasoning": {"enabled": False}},
             extra_headers={"HTTP-Referer": "http://127.0.0.1:8001", "X-Title": "Futbol Parley Lab"},
         )
     if p == "ollama":
@@ -1539,7 +1540,7 @@ def generar_picks_agente(
     tipo_auditoria = "DESACTIVADA"
     auditoria_resumen = None
     if modo_norm in ("consenso", "local") and cadena_auditor:
-        # Sin tope silencioso en picks principales; agregar además hasta 16 aprobados extra de por_mercado_ia
+        # Auditar 100% de los picks principales + hasta 4 mercados secundarios top (mantiene el prompt del Juez compacto y veloz)
         unicos_aud: dict[str, dict] = {}
         if pick_estrella:
             unicos_aud[pick_estrella["pick_id"]] = pick_estrella
@@ -1549,7 +1550,7 @@ def generar_picks_agente(
             unicos_aud.setdefault(pt["pick_id"], pt)
         extra_mkt_aud = 0
         for pid_m, obj_m in eval_mercados_raw.items():
-            if extra_mkt_aud >= 16:
+            if extra_mkt_aud >= 4:
                 break
             if obj_m.get("veredicto_conjunto") == "APROBADO" and pid_m not in unicos_aud:
                 unicos_aud[pid_m] = obj_m
