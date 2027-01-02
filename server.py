@@ -1204,6 +1204,16 @@ def _bg_verificar_resultados():
     try:
         H.verificar_resultados()
         _LAST_VERIFY_TS = time.time()
+        try:
+            H.backfill_estadisticas_reales_desde_cache()
+        except Exception:
+            pass
+        try:
+            from app.services.calibration_service import CalibrationService
+
+            CalibrationService().recalcular_calibracion_mercados(ventana_dias=90)
+        except Exception:
+            pass
     except Exception as e:
         print("Aviso verificando resultados en background:", F._sanitizar_texto(e))
     finally:

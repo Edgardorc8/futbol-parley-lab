@@ -325,12 +325,25 @@ def main() -> None:
     parser.add_argument("--desde", default=None, help="Fecha inicio YYYY-MM-DD")
     parser.add_argument("--hasta", default=None, help="Fecha fin YYYY-MM-DD")
     parser.add_argument("--json", action="store_true", help="Imprimir reporte completo en JSON")
+    parser.add_argument("--calibracion", action="store_true", help="Mostrar impacto A/B de calibracion_modelo_mercado")
     args = parser.parse_args()
     rep = ejecutar_backtest(fecha_desde=args.desde, fecha_hasta=args.hasta)
+    if args.calibracion:
+        from app.services.calibration_service import CalibrationService
+
+        rep["calibracion_ab"] = CalibrationService().evaluar_impacto_calibracion(ventana_dias=90)
     if args.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))
     else:
         _imprimir_resumen(rep)
+        if args.calibracion and rep.get("calibracion_ab"):
+            cab = rep["calibracion_ab"]
+            print("\n--- IMPACTO A/B AUTO-CALIBRACIÓN CONTINUA (90d) ---")
+            print(
+                f"  n={cab['n']} | Brier {cab['brier_antes']} -> {cab['brier_despues']} "
+                f"(Mkt={cab['brier_mercado']}, mejora={cab['mejora_brier']:+.5f}) | "
+                f"LogLoss {cab['logloss_antes']} -> {cab['logloss_despues']} (mejora={cab['mejora_logloss']:+.5f})"
+            )
 
 
 if __name__ == "__main__":

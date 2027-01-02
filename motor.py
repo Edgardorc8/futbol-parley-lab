@@ -757,8 +757,21 @@ def _armar_registro_seleccion(
 ) -> dict:
     """Construye una selección con todos los campos estructurados de las Tareas 9 y 10 sin inventar precios."""
     p_cons = min(float(p_esc1), float(p_esc2))
+    w_mod_eff = float(w_mod)
     if prob_novig is not None and 0.0 < float(prob_novig) < 1.0:
-        p_final = round(w_mod * p_cons + (1.0 - w_mod) * float(prob_novig), 4)
+        try:
+            from app.services.calibration_service import aplicar_calibracion_probabilidad
+
+            liga_cal = str((extra or {}).get("liga") or "GLOBAL")
+            p_final, w_mod_eff = aplicar_calibracion_probabilidad(
+                p_cons,
+                float(prob_novig),
+                w_mod_eff,
+                mercado_canonico=tipo,
+                liga=liga_cal,
+            )
+        except Exception:
+            p_final = round(w_mod_eff * p_cons + (1.0 - w_mod_eff) * float(prob_novig), 4)
         edge_pp = round(p_final - float(prob_novig), 4)
     else:
         p_final = round(p_cons, 4)
