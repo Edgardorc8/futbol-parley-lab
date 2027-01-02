@@ -119,6 +119,25 @@ def _filtrar_memoria_por_dominio(
     return out or list(filas)[:8]
 
 
+_CAMPOS_STATS_REALES_POR_DOMINIO: dict[SpecialistDomain, tuple[str, ...]] = {
+    "resultado": ("n", "xg_f", "xg_c", "goles_vs_xg", "pos_pct"),
+    "goles": ("n", "xg_f", "xg_c", "goles_vs_xg", "sot_p", "go_p"),
+    "corners": ("n", "cor_f", "cor_c", "rem_p", "pos_pct"),
+    "tarjetas": ("n", "tarj_p", "rojas_p", "faltas_p"),
+}
+
+
+def _proyectar_stats_reales(
+    st: Any,
+    dominio: SpecialistDomain,
+) -> dict[str, Any] | None:
+    if not isinstance(st, dict):
+        return None
+    claves = _CAMPOS_STATS_REALES_POR_DOMINIO[dominio]
+    out = {k: st[k] for k in claves if k in st and st[k] is not None}
+    return out if len(out) > 1 else None
+
+
 def filtrar_dossier_por_dominio(
     dossier: dict[str, Any],
     dominio: SpecialistDomain,
@@ -141,7 +160,12 @@ def filtrar_dossier_por_dominio(
         item: dict[str, Any] = {}
         for k in campos_ok:
             if k in p and p[k] is not None:
-                item[k] = p[k]
+                if k in ("stats_reales_local", "stats_reales_visita"):
+                    sr_proj = _proyectar_stats_reales(p[k], dominio)
+                    if sr_proj:
+                        item[k] = sr_proj
+                else:
+                    item[k] = p[k]
         ids_dom = {str(o.get("id") or "") for o in opts_dom}
         pm_id = str(p.get("pick_oficial_motor_id") or "")
         item["pick_oficial_motor_id"] = pm_id if pm_id in ids_dom else str(opts_dom[0].get("id") or "")

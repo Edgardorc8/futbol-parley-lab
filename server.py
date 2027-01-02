@@ -2792,6 +2792,10 @@ def _iniciar_auto_sync_si_corresponde():
     def _warmup_inicial():
         time.sleep(2)
         try:
+            H.backfill_estadisticas_reales_desde_cache()
+        except Exception:
+            pass
+        try:
             hoy = GR.fecha_operativa_hoy()
             _correr(hoy, bankroll=_obtener_banca_canonica())
         except Exception:

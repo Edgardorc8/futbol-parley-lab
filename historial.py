@@ -2489,11 +2489,28 @@ def registrar_estadisticas_reales_partido(
 
 
 def backfill_estadisticas_reales_desde_cache(cache_dir: Path | str | None = None) -> int:
-    """Puebla `evento_estadisticas_reales` de forma idempotente desde archivos `bzzoiro_stats_*.json` ya en caché."""
+    """Puebla `evento_estadisticas_reales` de forma idempotente desde `bzzoiro_stats_*.json` en caché.
+
+    Cruza metadatos desde `picks`, `bzzoiro_season_*.json`, `bzzoiro_202*.json` y `bzzoiro_ref_*.json`
+    para no perder ningún partido histórico con xG, remates, posesión, córners, tarjetas o árbitro real.
+    """
     cdir = Path(cache_dir) if cache_dir else (Path(__file__).resolve().parent / "cache")
     if not cdir.exists():
         return 0
+    import catalogo_ligas as CL
+
+    bzz_id_a_slug = CL.mapa_bzzoiro_id_a_slug()
     mapa_meta: dict[str, dict] = {}
+    mapa_arbitros: dict[str, str] = {}
+
+    for rf in sorted(cdir.glob("bzzoiro_ref_*.json")):
+        try:
+            rd = json.loads(rf.read_text(encoding="utf-8"))
+            if isinstance(rd, dict) and rd.get("id") and rd.get("name"):
+                mapa_arbitros[str(rd["id"]).strip()] = str(rd["name"]).strip()
+        except Exception:
+            continue
+
     with _conn() as c:
         rows_pk = c.execute(
             """SELECT game_id, odds_event_id, fecha, liga, partido, home_nombre, away_nombre, marcador
@@ -2511,11 +2528,60 @@ def backfill_estadisticas_reales_desde_cache(cache_dir: Path | str | None = None
                 "home_nombre": r["home_nombre"],
                 "away_nombre": r["away_nombre"],
                 "marcador_raw": str(r["marcador"] or ""),
+                "arbitro_nombre": None,
             }
             if meta["odds_event_id"] and meta["odds_event_id"] not in mapa_meta:
                 mapa_meta[meta["odds_event_id"]] = meta
             if meta["game_id"] not in mapa_meta:
                 mapa_meta[meta["game_id"]] = meta
+
+    # Enriquecer metadatos con todos los eventos cacheados de temporada y diarios de Bzzoiro
+    ev_files = list(sorted(cdir.glob("bzzoiro_season_*.json"))) + list(sorted(cdir.glob("bzzoiro_20*.json")))
+    for ef in ev_files:
+        try:
+            raw_ev = json.loads(ef.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        evs_list = (
+            raw_ev
+            if isinstance(raw_ev, list)
+            else (raw_ev.get("results") if isinstance(raw_ev, dict) and isinstance(raw_ev.get("results"), list) else [])
+        )
+        for ev in evs_list:
+            if not isinstance(ev, dict) or not ev.get("id"):
+                continue
+            eid_s = str(ev["id"]).strip()
+            f_ev = str(ev.get("event_date") or ev.get("date") or "")[:10]
+            if not f_ev:
+                continue
+            h_nom = str(ev.get("home_team") or "").strip() or None
+            a_nom = str(ev.get("away_team") or "").strip() or None
+            hs = ev.get("home_score")
+            as_ = ev.get("away_score")
+            marc_ev = f"{int(hs)}-{int(as_)}" if (hs is not None and as_ is not None) else ""
+            ref_id = str(ev.get("referee_id") or "").strip()
+            arb_nom = mapa_arbitros.get(ref_id)
+            if not arb_nom and isinstance(ev.get("referee"), dict):
+                arb_nom = str(ev["referee"].get("name") or "").strip() or None
+            lid = ev.get("league_id")
+            lg_slug = bzz_id_a_slug.get(int(lid), "desconocida") if lid is not None else "desconocida"
+            if eid_s in mapa_meta:
+                if arb_nom and not mapa_meta[eid_s].get("arbitro_nombre"):
+                    mapa_meta[eid_s]["arbitro_nombre"] = arb_nom
+                if marc_ev and not mapa_meta[eid_s].get("marcador_raw"):
+                    mapa_meta[eid_s]["marcador_raw"] = marc_ev
+                continue
+            mapa_meta[eid_s] = {
+                "game_id": f"bzz_{eid_s}",
+                "odds_event_id": eid_s,
+                "fecha": f_ev,
+                "liga": lg_slug,
+                "partido": f"{h_nom} vs {a_nom}" if (h_nom and a_nom) else f"bzz_{eid_s}",
+                "home_nombre": h_nom,
+                "away_nombre": a_nom,
+                "marcador_raw": marc_ev,
+                "arbitro_nombre": arb_nom,
+            }
 
     guardados = 0
     with _conn() as c:
@@ -2546,6 +2612,7 @@ def backfill_estadisticas_reales_desde_cache(cache_dir: Path | str | None = None
                 away_nombre=meta["away_nombre"],
                 marcador=marc_t,
                 stats=st,
+                arbitro_nombre=meta.get("arbitro_nombre"),
                 fuente="bzzoiro_cache_backfill",
                 odds_event_id=eid,
             ):
@@ -2604,6 +2671,12 @@ def obtener_steam_moves_jornada(game_ids: list[str] | set[str]) -> dict[tuple[st
             it["cuota_actual"] = float(r["cuota"])
             it["actual_at"] = str(r["captured_at_utc"] or "")
 
+    por_sel_bms: dict[tuple[str, str], dict[str, float]] = {}
+    for (gid, sel_k, bm), it in por_serie.items():
+        c_ac_bm = float(it.get("cuota_actual") or 0.0)
+        if c_ac_bm > 1.0:
+            por_sel_bms.setdefault((gid, sel_k), {})[bm.lower()] = c_ac_bm
+
     out: dict[tuple[str, str], dict] = {}
     for (gid, sel_k, _bm), it in por_serie.items():
         c_ap = float(it.get("cuota_apertura") or 0.0)
@@ -2621,6 +2694,13 @@ def obtener_steam_moves_jornada(game_ids: list[str] | set[str]) -> dict[tuple[st
         prev = out.get((gid, sel_k))
         # Si hay varios bookmakers para la misma selección, preferir la serie con más snapshots
         if prev is None or n_sn > int(prev.get("n_snaps") or 0):
+            bms_sel = por_sel_bms.get((gid, sel_k)) or {}
+            cuo_pin = bms_sel.get("pinnacle")
+            otras_c = [v for k_b, v in bms_sel.items() if k_b != "pinnacle" and v > 1.0]
+            pin_vs_mkt_pp = None
+            if cuo_pin and cuo_pin > 1.0 and otras_c:
+                media_otras = sum(otras_c) / len(otras_c)
+                pin_vs_mkt_pp = round(((1.0 / cuo_pin) - (1.0 / media_otras)) * 100.0, 1)
             out[(gid, sel_k)] = {
                 "cuota_apertura": round(c_ap, 2),
                 "cuota_actual": round(c_ac, 2),
@@ -2628,6 +2708,9 @@ def obtener_steam_moves_jornada(game_ids: list[str] | set[str]) -> dict[tuple[st
                 "n_snaps": n_sn,
                 "estado_steam": est,
                 "bookmaker": it["bookmaker"],
+                "num_bookmakers": len(bms_sel),
+                "cuota_pinnacle": round(cuo_pin, 2) if cuo_pin else None,
+                "pinnacle_vs_mercado_pp": pin_vs_mkt_pp,
             }
     return out
 
@@ -2651,9 +2734,15 @@ def obtener_perfil_stats_reales_equipos(
                 ph = ",".join("?" for _ in eq_list)
                 rows = c.execute(
                     f"""SELECT fecha, home_nombre, away_nombre,
+                               goles_home, goles_away,
                                corners_home, corners_away,
                                amarillas_home, amarillas_away, rojas_home, rojas_away,
-                               faltas_home, faltas_away, xg_home, xg_away
+                               faltas_home, faltas_away,
+                               remates_home, remates_away,
+                               remates_puerta_home, remates_puerta_away,
+                               grandes_ocasiones_home, grandes_ocasiones_away,
+                               posesion_home, posesion_away,
+                               xg_home, xg_away
                         FROM evento_estadisticas_reales
                         WHERE fecha < ?
                           AND (LOWER(home_nombre) IN ({ph}) OR LOWER(away_nombre) IN ({ph}))
@@ -2663,9 +2752,15 @@ def obtener_perfil_stats_reales_equipos(
             else:
                 rows = c.execute(
                     """SELECT fecha, home_nombre, away_nombre,
+                              goles_home, goles_away,
                               corners_home, corners_away,
                               amarillas_home, amarillas_away, rojas_home, rojas_away,
-                              faltas_home, faltas_away, xg_home, xg_away
+                              faltas_home, faltas_away,
+                              remates_home, remates_away,
+                              remates_puerta_home, remates_puerta_away,
+                              grandes_ocasiones_home, grandes_ocasiones_away,
+                              posesion_home, posesion_away,
+                              xg_home, xg_away
                        FROM evento_estadisticas_reales
                        WHERE fecha < ?
                        ORDER BY fecha DESC
@@ -2677,7 +2772,7 @@ def obtener_perfil_stats_reales_equipos(
 
     acum: dict[str, dict] = {}
 
-    def _add(eq_raw: str | None, cf, ca, yh, ya, rh, ra, fh, xgf, xga):
+    def _add(eq_raw: str | None, gf, ga, cf, ca, yh, ya, rh, ra, fh, rem_f, sot_f, go_f, pos_f, xgf, xga):
         k = str(eq_raw or "").strip().lower()
         if not k or (eq_norm and k not in eq_norm):
             return
@@ -2685,15 +2780,24 @@ def obtener_perfil_stats_reales_equipos(
             k,
             {
                 "n": 0,
+                "g_n": 0, "g_f": 0.0, "g_a": 0.0,
                 "c_n": 0, "c_f": 0.0, "c_a": 0.0,
                 "t_n": 0, "t_f": 0.0, "t_tot": 0.0, "r_f": 0.0,
                 "f_n": 0, "f_f": 0.0,
+                "rem_n": 0, "rem_f": 0.0,
+                "sot_n": 0, "sot_f": 0.0,
+                "go_n": 0, "go_f": 0.0,
+                "pos_n": 0, "pos_f": 0.0,
                 "x_n": 0, "x_f": 0.0, "x_a": 0.0,
             },
         )
         if st["n"] >= limite_partidos:
             return
         st["n"] += 1
+        if gf is not None and ga is not None:
+            st["g_n"] += 1
+            st["g_f"] += float(gf)
+            st["g_a"] += float(ga)
         if cf is not None and ca is not None:
             st["c_n"] += 1
             st["c_f"] += float(cf)
@@ -2708,6 +2812,18 @@ def obtener_perfil_stats_reales_equipos(
         if fh is not None:
             st["f_n"] += 1
             st["f_f"] += float(fh)
+        if rem_f is not None:
+            st["rem_n"] += 1
+            st["rem_f"] += float(rem_f)
+        if sot_f is not None:
+            st["sot_n"] += 1
+            st["sot_f"] += float(sot_f)
+        if go_f is not None:
+            st["go_n"] += 1
+            st["go_f"] += float(go_f)
+        if pos_f is not None:
+            st["pos_n"] += 1
+            st["pos_f"] += float(pos_f)
         if xgf is not None and xga is not None:
             st["x_n"] += 1
             st["x_f"] += float(xgf)
@@ -2715,20 +2831,33 @@ def obtener_perfil_stats_reales_equipos(
 
     for r in rows:
         _add(
-            r["home_nombre"], r["corners_home"], r["corners_away"],
+            r["home_nombre"], r["goles_home"], r["goles_away"],
+            r["corners_home"], r["corners_away"],
             r["amarillas_home"], r["amarillas_away"], r["rojas_home"], r["rojas_away"],
-            r["faltas_home"], r["xg_home"], r["xg_away"],
+            r["faltas_home"], r["remates_home"], r["remates_puerta_home"],
+            r["grandes_ocasiones_home"], r["posesion_home"],
+            r["xg_home"], r["xg_away"],
         )
         _add(
-            r["away_nombre"], r["corners_away"], r["corners_home"],
+            r["away_nombre"], r["goles_away"], r["goles_home"],
+            r["corners_away"], r["corners_home"],
             r["amarillas_away"], r["amarillas_home"], r["rojas_away"], r["rojas_home"],
-            r["faltas_away"], r["xg_away"], r["xg_home"],
+            r["faltas_away"], r["remates_away"], r["remates_puerta_away"],
+            r["grandes_ocasiones_away"], r["posesion_away"],
+            r["xg_away"], r["xg_home"],
         )
 
     out: dict[str, dict] = {}
     for k, st in acum.items():
+        gf_pp = round(st["g_f"] / st["g_n"], 2) if st["g_n"] > 0 else None
+        ga_pp = round(st["g_a"] / st["g_n"], 2) if st["g_n"] > 0 else None
+        xgf_pp = round(st["x_f"] / st["x_n"], 2) if st["x_n"] > 0 else None
+        xga_pp = round(st["x_a"] / st["x_n"], 2) if st["x_n"] > 0 else None
+        diff_g_xg = round(gf_pp - xgf_pp, 2) if (gf_pp is not None and xgf_pp is not None) else None
         entry = {
             "n_partidos": st["n"],
+            "goles_favor_pp": gf_pp,
+            "goles_contra_pp": ga_pp,
             "n_corners": st["c_n"],
             "corners_favor_pp": round(st["c_f"] / st["c_n"], 2) if st["c_n"] > 0 else None,
             "corners_contra_pp": round(st["c_a"] / st["c_n"], 2) if st["c_n"] > 0 else None,
@@ -2738,9 +2867,14 @@ def obtener_perfil_stats_reales_equipos(
             "rojas_pp": round(st["r_f"] / st["t_n"], 3) if st["t_n"] > 0 else None,
             "n_faltas": st["f_n"],
             "faltas_pp": round(st["f_f"] / st["f_n"], 1) if st["f_n"] > 0 else None,
+            "remates_pp": round(st["rem_f"] / st["rem_n"], 1) if st["rem_n"] > 0 else None,
+            "remates_puerta_pp": round(st["sot_f"] / st["sot_n"], 1) if st["sot_n"] > 0 else None,
+            "grandes_ocasiones_pp": round(st["go_f"] / st["go_n"], 2) if st["go_n"] > 0 else None,
+            "posesion_pct": round(st["pos_f"] / st["pos_n"], 1) if st["pos_n"] > 0 else None,
             "n_xg": st["x_n"],
-            "xg_favor_pp": round(st["x_f"] / st["x_n"], 2) if st["x_n"] > 0 else None,
-            "xg_contra_pp": round(st["x_a"] / st["x_n"], 2) if st["x_n"] > 0 else None,
+            "xg_favor_pp": xgf_pp,
+            "xg_contra_pp": xga_pp,
+            "diff_goles_vs_xg": diff_g_xg,
         }
         out[k] = entry
     return out

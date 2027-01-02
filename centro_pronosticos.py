@@ -1719,15 +1719,33 @@ def construir_centro_pronosticos(
     cong_map = congelados_por_gid if isinstance(congelados_por_gid, dict) else {}
     now_ref = ahora_utc or F._ahora_utc()
 
-    # Sprint 3: Cargar Steam Moves prepartido (apertura -> última cuota) en una sola lectura rápida
+    # Sprint 3 / Fase 3: Cargar Steam Moves + Stats reales históricas de equipos (xG, córners, tarjetas, remates)
     gids_steam = [str((a.get("g") or {}).get("id") or "").strip() for a in (analisis or []) if (a.get("g") or {}).get("id")]
     steam_map: dict[tuple[str, str], dict] = {}
-    if gids_steam:
+    stats_reales_map: dict[str, dict] = {}
+    equipos_jornada: set[str] = set()
+    fecha_corte_stats: str | None = None
+    for a_eq in analisis or []:
+        g_eq = a_eq.get("g") or {}
+        if not fecha_corte_stats and a_eq.get("fecha"):
+            fecha_corte_stats = str(a_eq["fecha"])[:10]
+        for side_k in ("home", "away"):
+            nom_s = str((g_eq.get(side_k) or {}).get("nombre") or "").strip()
+            if nom_s:
+                equipos_jornada.add(nom_s)
+    if gids_steam or equipos_jornada:
         try:
             import historial as H
-            steam_map = H.obtener_steam_moves_jornada(gids_steam)
+            if gids_steam:
+                steam_map = H.obtener_steam_moves_jornada(gids_steam)
+            if equipos_jornada:
+                stats_reales_map = H.obtener_perfil_stats_reales_equipos(
+                    equipos_jornada,
+                    fecha_corte=fecha_corte_stats,
+                )
         except Exception:
             steam_map = {}
+            stats_reales_map = {}
 
     for a in analisis or []:
         g = a.get("g") or {}
@@ -1756,7 +1774,15 @@ def construir_centro_pronosticos(
                     if not card_f[side_k].get("logo_alt") and g[side_k].get("logo_alt"):
                         card_f[side_k]["logo_alt"] = g[side_k]["logo_alt"]
             if not card_f.get("proyecciones_tarjetas"):
-                ctx_f = a.get("contexto_ampliado") or M.proyectar_contexto_ampliado(a.get("proy") or {}, a.get("contexto_bzzoiro"), liga=g.get("liga"))
+                srh_f = stats_reales_map.get(str((g.get("home") or {}).get("nombre") or "").strip().lower())
+                sra_f = stats_reales_map.get(str((g.get("away") or {}).get("nombre") or "").strip().lower())
+                ctx_f = a.get("contexto_ampliado") or M.proyectar_contexto_ampliado(
+                    a.get("proy") or {},
+                    a.get("contexto_bzzoiro"),
+                    liga=g.get("liga"),
+                    stats_reales_home=srh_f,
+                    stats_reales_away=sra_f,
+                )
                 card_f["contexto_ampliado"] = ctx_f
                 if isinstance(card_f.get("resumen_tabla"), dict):
                     card_f["resumen_tabla"].update({
@@ -1921,9 +1947,17 @@ def construir_centro_pronosticos(
                     return None
             return None
 
-        ctx_amp = a.get("contexto_ampliado") or M.proyectar_contexto_ampliado(a.get("proy") or {}, a.get("contexto_bzzoiro"), liga=g.get("liga"))
         h_nom_c = (g.get("home") or {}).get("nombre") or "Local"
         a_nom_c = (g.get("away") or {}).get("nombre") or "Visitante"
+        srh_c = stats_reales_map.get(h_nom_c.strip().lower())
+        sra_c = stats_reales_map.get(a_nom_c.strip().lower())
+        ctx_amp = a.get("contexto_ampliado") or M.proyectar_contexto_ampliado(
+            a.get("proy") or {},
+            a.get("contexto_bzzoiro"),
+            liga=g.get("liga"),
+            stats_reales_home=srh_c,
+            stats_reales_away=sra_c,
+        )
 
         # Proyecciones estadísticas calibradas de Tarjetas (sin inventar cuotas; si existe cuota directa en mercados_eval se vincula)
         arb_ctx = ctx_amp.get("arbitro") if isinstance(ctx_amp.get("arbitro"), dict) else None
@@ -2054,6 +2088,8 @@ def construir_centro_pronosticos(
             "props": a.get("props") or [],
             "contexto_bzzoiro": a.get("contexto_bzzoiro") or {},
             "contexto_ampliado": ctx_amp,
+            "stats_reales_local": srh_c,
+            "stats_reales_visita": sra_c,
             "proyecciones_tarjetas": proyecciones_tarjetas,
             "completado": bool(g.get("completado")),
             "congelado_prepartido": congelado_pre,

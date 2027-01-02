@@ -677,6 +677,22 @@ def _construir_dossier_jornada(
             if es_of_motor:
                 pick_oficial_id = mid
             bucket_m = CP.tipo_apuesta_bucket(m.get("mercado"))
+            prob_mod_f = round(float(m.get("probabilidad") or 0.0), 4)
+            cuo_ej_f = round(float(m["cuota_ejecutable"]), 2)
+            prob_nv_raw = m.get("prob_novig") if m.get("prob_novig") is not None else m.get("prob_mercado_novig")
+            if prob_nv_raw is not None and 0.0 < float(prob_nv_raw) < 1.0:
+                prob_nv_f = round(float(prob_nv_raw), 4)
+            elif cuo_ej_f > 1.0:
+                # Aproximación conservadora de probabilidad de mercado sin margen (~4% overround típico)
+                prob_nv_f = round(min(0.95, (1.0 / cuo_ej_f) * 0.96), 4)
+            else:
+                prob_nv_f = None
+            gap_mkt_pp = (
+                round((prob_mod_f - prob_nv_f) * 100.0, 1)
+                if prob_nv_f is not None
+                else None
+            )
+            alerta_sobreconf = bool(gap_mkt_pp is not None and gap_mkt_pp > 15.0)
             catalogo[mid] = {
                 "pick_id": mid,
                 "game_id": c.get("game_id"),
@@ -692,8 +708,11 @@ def _construir_dossier_jornada(
                 "tipo_apuesta": bucket_m,
                 "seleccion": m.get("seleccion"),
                 "linea": m.get("linea"),
-                "probabilidad": round(float(m.get("probabilidad") or 0.0), 4),
-                "cuota_ejecutable": round(float(m["cuota_ejecutable"]), 2),
+                "probabilidad": prob_mod_f,
+                "prob_mercado_novig": prob_nv_f,
+                "gap_vs_mercado_pp": gap_mkt_pp,
+                "alerta_sobreconfianza": alerta_sobreconf,
+                "cuota_ejecutable": cuo_ej_f,
                 "ev_real": round(float(m.get("ev_real") or 0.0), 4),
                 "score_pick_duro": round(float(pd_c.get("score_pick_duro") or 0.0), 4) if es_of_motor else 0.0,
                 "coherencia": (m.get("coherencia") or {}).get("estado"),
@@ -705,19 +724,39 @@ def _construir_dossier_jornada(
                 "tipo": bucket_m,
                 "mercado": m.get("mercado"),
                 "seleccion": m.get("seleccion"),
-                "prob_pct": round(float(m.get("probabilidad") or 0.0) * 100, 1),
-                "cuota": round(float(m["cuota_ejecutable"]), 2),
+                "prob_pct": round(prob_mod_f * 100, 1),
+                "cuota": cuo_ej_f,
                 "ev_pct": round(float(m.get("ev_real") or 0.0) * 100, 1),
             }
+            if prob_nv_f is not None:
+                opt_doc["prob_mercado_novig_pct"] = round(prob_nv_f * 100, 1)
+                opt_doc["gap_vs_mercado_pp"] = gap_mkt_pp
+            if alerta_sobreconf:
+                opt_doc["alerta_sobreconfianza"] = True
             if es_of_motor:
                 opt_doc["pick_motor"] = True
             st_mv = m.get("steam_move")
-            if isinstance(st_mv, dict) and st_mv.get("estado_steam") in ("STEAM_A_FAVOR", "CONTRA_STEAM"):
-                etq_st = "SHARP" if st_mv["estado_steam"] == "STEAM_A_FAVOR" else "CONTRA"
-                opt_doc["mov_cuota"] = (
-                    f"@{float(st_mv['cuota_apertura']):.2f}->@{float(st_mv['cuota_actual']):.2f} "
-                    f"({float(st_mv['delta_prob_pp']):+.1f}pp {etq_st})"
-                )
+            if isinstance(st_mv, dict):
+                if st_mv.get("estado_steam") in ("STEAM_A_FAVOR", "CONTRA_STEAM"):
+                    etq_st = "SHARP" if st_mv["estado_steam"] == "STEAM_A_FAVOR" else "CONTRA"
+                    opt_doc["mov_cuota"] = (
+                        f"@{float(st_mv['cuota_apertura']):.2f}->@{float(st_mv['cuota_actual']):.2f} "
+                        f"({float(st_mv['delta_prob_pp']):+.1f}pp {etq_st})"
+                    )
+                n_bm = int(st_mv.get("num_bookmakers") or 0)
+                c_pin = st_mv.get("cuota_pinnacle")
+                p_diff = st_mv.get("pinnacle_vs_mercado_pp")
+                if c_pin or n_bm >= 2:
+                    partes_cm: list[str] = []
+                    if n_bm >= 2:
+                        partes_cm.append(f"{n_bm} casas")
+                    if c_pin:
+                        pin_txt = f"Pinnacle @{float(c_pin):.2f}"
+                        if p_diff is not None and abs(float(p_diff)) >= 1.0:
+                            pin_txt += f" ({float(p_diff):+.1f}pp)"
+                        partes_cm.append(pin_txt)
+                    if partes_cm:
+                        opt_doc["consenso_mercado"] = " · ".join(partes_cm)
             coh_est = (m.get("coherencia") or {}).get("estado")
             if coh_est and coh_est != "COHERENTE":
                 opt_doc["coherencia"] = coh_est
@@ -784,6 +823,36 @@ def _construir_dossier_jornada(
                 item_p["bajas_visita"] = bajas_ev["bajas_visita"][:4]
             if bajas_ev.get("alineaciones_confirmadas"):
                 item_p["alineaciones_confirmadas"] = True
+
+        # Fase 3: Inyectar telemetría real histórica (xG, remates a puerta, grandes ocasiones, posesión, córners, tarjetas)
+        def _compact_stats_real(st_r: dict | None) -> dict | None:
+            if not isinstance(st_r, dict) or int(st_r.get("n_partidos") or 0) < 2:
+                return None
+            out_r = {"n": int(st_r["n_partidos"])}
+            for k_src, k_dst in (
+                ("xg_favor_pp", "xg_f"),
+                ("xg_contra_pp", "xg_c"),
+                ("diff_goles_vs_xg", "goles_vs_xg"),
+                ("remates_pp", "rem_p"),
+                ("remates_puerta_pp", "sot_p"),
+                ("grandes_ocasiones_pp", "go_p"),
+                ("posesion_pct", "pos_pct"),
+                ("corners_favor_pp", "cor_f"),
+                ("corners_contra_pp", "cor_c"),
+                ("tarjetas_pp", "tarj_p"),
+                ("rojas_pp", "rojas_p"),
+                ("faltas_pp", "faltas_p"),
+            ):
+                if st_r.get(k_src) is not None:
+                    out_r[k_dst] = st_r[k_src]
+            return out_r if len(out_r) > 1 else None
+
+        sr_loc = _compact_stats_real(c.get("stats_reales_local"))
+        sr_vis = _compact_stats_real(c.get("stats_reales_visita"))
+        if sr_loc:
+            item_p["stats_reales_local"] = sr_loc
+        if sr_vis:
+            item_p["stats_reales_visita"] = sr_vis
 
         # Memoria histórica V9 por equipo (solo si el equipo tiene >= 4 registros decididos en el sistema)
         def _fmt_mem_eq(nom_eq: str) -> str | None:
