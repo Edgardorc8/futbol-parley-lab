@@ -680,3 +680,17 @@ def test_fusion_y_cache_reciente_jamas_cuelan_pick_estrella_zombi_contradictorio
     assert rec["pick_estrella"]["mercado"] == "Total OVER 2.5"
     assert rec["pick_estrella"]["cuota_ejecutable"] == 1.32
     assert rec["por_partido"]["401879181"]["pick_oficial"]["mercado"] == "Total OVER 2.5"
+
+
+def test_buscar_logo_desambigua_homonimos_europa_vs_conmebol() -> None:
+    import fuentes as F
+
+    F._LOGOS_CACHE = None
+    F._LOGOS_NORM_CACHE = None
+    assert F._buscar_logo_equipo("Liverpool FC", liga="eng.1").endswith("/364.png")
+    assert F._buscar_logo_equipo("Liverpool").endswith("/364.png")
+    assert F._buscar_logo_equipo("Liverpool", liga="conmebol.libertadores").endswith("/5492.png")
+    assert F._buscar_logo_equipo("Barcelona", liga="esp.1").endswith("/83.png")
+    assert F._buscar_logo_equipo("Barcelona", liga="conmebol.libertadores").endswith("/2686.png")
+    assert F._buscar_logo_equipo("Nacional", liga="por.1").endswith("/3472.png")
+    assert F._buscar_logo_equipo("Nacional", liga="conmebol.libertadores").endswith("/2684.png")
